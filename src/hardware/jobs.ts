@@ -1,0 +1,407 @@
+// In-process async job worker for chat-driven hardware generation.
+//
+// 对话卡片走异步任务：入队后由这里轮询领取，用 KiCad 引擎（design.yaml →
+// Traceforge 编译 → kicad-cli ERC/DRC → 自动修复）生成，成功即落成正式版本。
+
+import type { AppConfig } from "../types";
+import { logger } from "../logger";
+import { autoGenerateKicad, type KicadAttempt, type KicadAutoResult } from "./kicadAuto";
+import { isHardwareCancelled } from "./cancellation";
+import {
+  assertKicadQuota,
+  kicadTokenUsage,
+  logKicadGeneration,
+  saveKicadPreviewAsDesign,
+} from "./kicadDesign";
+import {
+  createTokenUsageMeter,
+  usageModelName,
+  type HardwareTokenUsage,
+} from "./modelUsage";
+import { getHardwareProject, type HardwareDesignRow } from "../db/hardware";
+import {
+  appendHardwareJobLog,
+  claimNextHardwareJob,
+  getHardwareJob,
+  recoverStaleHardwareJobs,
+  updateHardwareJob,
+  type HardwareJobRow,
+} from "../db/hardwareJobs";
+
+const WORKER_INTERVAL_MS = 1500;
+
+/** 阶段 -> 给用户看的日志文案 */
+const PHASE_LOG: Record<string, string> = {
+  queued: "排队中，等待执行",
+  spec: "解析需求，生成 design.yaml",
+  compile: "编译 KiCad 工程，跑 ERC/DRC",
+  repair: "按 ERC/DRC 报告自动修复 design.yaml",
+  save: "保存设计版本",
+  done: "生成完成",
+};
+
+let timer: ReturnType<typeof setInterval> | null = null;
+let ticking = false;
+
+/** 正在跑的任务 -> 中断控制器：取消接口和轮询都通过它让 worker 尽快让出 */
+const activeRuns = new Map<number, AbortController>();
+
+/** 取消接口调用：立刻中断正在跑的任务（DB 状态已先改为 cancelled） */
+export function cancelHardwareJobRun(jobId: number): void {
+  activeRuns.get(jobId)?.abort();
+}
+
+function jobPrompt(job: HardwareJobRow, projectSourcePrompt: string | null): string {
+  const base = (projectSourcePrompt || "").trim();
+  const instruction = (job.instruction || "").trim();
+  if (job.kind === "revise") {
+    return [
+      base,
+      instruction ? `本次修改要求：${instruction}` : "",
+      "请在保留原有功能与主要器件的前提下，按修改要求重新输出完整的 design.yaml。",
+    ]
+      .filter(Boolean)
+      .join("\n\n")
+      .slice(0, 20_000);
+  }
+  return (job.prompt || base).trim().slice(0, 20_000);
+}
+
+async function failJob(job: HardwareJobRow, error: unknown): Promise<void> {
+  const message = error instanceof Error ? error.message : String(error);
+  logger.warn({ jobId: job.id, projectId: job.project_id, err: message }, "硬件任务失败");
+  await appendHardwareJobLog(job.id, `生成失败：${message.slice(0, 500)}`);
+  await updateHardwareJob(job.id, {
+    status: "failed",
+    phase: "failed",
+    error: message.slice(0, 1000),
+  }).catch(() => {});
+}
+
+/**
+ * 生成失败收尾：把尝试轨迹与已消耗的 token 写进任务结果，并落一条
+ * status=failed 的用量记录。
+ *
+ * 失败也要计次数和 token——模型调用已经发生、费用已经产生；每日额度按
+ * hardware_generation_logs 的记录数统计，不记这一条就等于失败白跑。
+ */
+async function finishFailedJob(
+  job: HardwareJobRow,
+  input: {
+    model?: string | null;
+    usage: HardwareTokenUsage | null;
+    durationMs: number | null;
+    attempts: KicadAttempt[];
+    error: string;
+    kind: "generate" | "repair";
+  },
+): Promise<void> {
+  await updateHardwareJob(job.id, {
+    resultJson: JSON.stringify({
+      attempts: input.attempts,
+      usage: input.usage,
+      durationMs: input.durationMs,
+      error: input.error,
+      status: "failed",
+    }),
+  }).catch(() => {});
+  await logKicadGeneration({
+    userId: job.user_id,
+    model: input.model || usageModelName(input.usage),
+    usage: input.usage,
+    durationMs: input.durationMs,
+    kind: input.kind,
+    status: "failed",
+    error: input.error,
+  });
+  await failJob(job, new Error(input.error));
+}
+
+function describeAttempt(attempt: KicadAttempt): string {
+  const action: Record<KicadAttempt["action"], string> = {
+    initial: "初次编译",
+    "enlarge-board": "扩板重试",
+    "ai-repair": "AI 修复",
+    "compile-error": "编译失败",
+  };
+  const bits = [`第 ${attempt.round} 轮 · ${action[attempt.action] ?? attempt.action}`];
+  if (attempt.board) bits.push(`板框 ${attempt.board}`);
+  if (typeof attempt.parts === "number") bits.push(`${attempt.parts} 器件`);
+  if (typeof attempt.ercErrors === "number") bits.push(`ERC ${attempt.ercErrors}`);
+  if (typeof attempt.drcErrors === "number") bits.push(`DRC ${attempt.drcErrors}`);
+  if (typeof attempt.unconnected === "number") bits.push(`未连接 ${attempt.unconnected}`);
+  if (attempt.error) bits.push(`错误：${String(attempt.error).replace(/\s+/g, " ").slice(0, 200)}`);
+  return bits.join(" · ");
+}
+
+async function processJob(config: AppConfig, job: HardwareJobRow): Promise<void> {
+  const project = await getHardwareProject(job.user_id, job.project_id);
+  if (!project) {
+    await failJob(job, new Error("硬件项目不存在或已归档"));
+    return;
+  }
+
+  const prompt = jobPrompt(job, project.source_prompt);
+  if (!prompt) {
+    await failJob(job, new Error("缺少生成提示词"));
+    return;
+  }
+
+  // 排队期间已被取消：不再占用 worker
+  if ((await getHardwareJob(job.id))?.status === "cancelled") {
+    await appendHardwareJobLog(job.id, "任务已取消，未开始执行").catch(() => {});
+    return;
+  }
+
+  await appendHardwareJobLog(
+    job.id,
+    job.kind === "preview"
+      ? "开始生成预览（不会自动保存版本）"
+      : job.kind === "revise"
+        ? "开始按修改要求重新生成"
+        : "开始生成硬件设计",
+  );
+
+  // 与同步接口共用每日额度，避免对话入口绕过限制。
+  // 额度不足时本次一次模型调用都没发生，不记账。
+  await assertKicadQuota(job.user_id);
+
+  const startedAt = Date.now();
+  // 逐笔累加 token：失败路径没有返回值，账必须边跑边记
+  const meter = createTokenUsageMeter();
+  const attempts: KicadAttempt[] = [];
+  // 取消要立刻生效：接口先改 DB 状态，这里每 2 秒轮询一次；AbortController 会中断
+  // 模型调用和 KiCad 子进程，让 worker 尽快空出来执行后面的任务。
+  const controller = new AbortController();
+  activeRuns.set(job.id, controller);
+  const cancelPoll = setInterval(() => {
+    void getHardwareJob(job.id)
+      .then((row) => {
+        if (row?.status === "cancelled") controller.abort();
+      })
+      .catch(() => {});
+  }, 2000);
+  cancelPoll.unref?.();
+
+  let result: KicadAutoResult;
+  try {
+    result = await autoGenerateKicad(config, prompt, undefined, {
+      signal: controller.signal,
+      onPhase: async (phase) => {
+        await updateHardwareJob(job.id, { phase }).catch(() => {});
+        void appendHardwareJobLog(job.id, `阶段：${PHASE_LOG[phase] || phase}`);
+      },
+      onAttempt: (attempt) => {
+        attempts.push(attempt);
+        void appendHardwareJobLog(job.id, describeAttempt(attempt));
+      },
+      onLog: (line) => {
+        void appendHardwareJobLog(job.id, line);
+      },
+      onTokenUsage: (call) => meter.add(call),
+    });
+  } catch (err) {
+    if (isHardwareCancelled(err) || controller.signal.aborted) {
+      await appendHardwareJobLog(job.id, "任务已被用户停止，已释放执行资源").catch(() => {});
+      return;
+    }
+    // 生成过程中抛错（模型报错、选型超时…）：已消耗的 token 照样要记账
+    const message = err instanceof Error ? err.message : String(err);
+    const usage = meter.snapshot();
+    await finishFailedJob(job, {
+      model: usageModelName(usage),
+      usage,
+      durationMs: Date.now() - startedAt,
+      attempts,
+      error: message,
+      kind: "generate",
+    });
+    return;
+  } finally {
+    clearInterval(cancelPoll);
+    activeRuns.delete(job.id);
+  }
+
+  // 用户在生成期间取消：保留任务状态，不创建新版本
+  const latest = await getHardwareJob(job.id);
+  if (latest?.status === "cancelled") {
+    await appendHardwareJobLog(job.id, "任务已被用户停止");
+    return;
+  }
+
+  const durationMs = Date.now() - startedAt;
+  // 采集器与终态使用同一份账；模型没回用量明细时退回 kicadAuto 的汇总值
+  const usage = meter.snapshot() ?? kicadTokenUsage(result.usage, result.model);
+  // 降级成功：没有全部通过 ERC/DRC，但有一版完整预览可给用户（例如最后一轮编译超时）
+  const degraded = Boolean(result.degraded && result.preview);
+  const usable = Boolean(result.preview) && (result.ok || degraded);
+  const errorText = result.error || "KiCad 生成未通过 ERC/DRC 检查";
+  // 一次就通过算 generate，靠修复轮才拿到结果（含降级）算 repair
+  const logKind: "generate" | "repair" = result.ok ? "generate" : "repair";
+  const failResult = (): Promise<void> =>
+    finishFailedJob(job, {
+      model: result.model,
+      usage,
+      durationMs,
+      attempts: result.attempts,
+      error: errorText,
+      kind: logKind,
+    });
+
+  // 工作台「生成预览」：只产出 preview，等用户点「保存版本」再落成设计版本。
+  // 任务行本身就是生成状态的持久化载体，切页面回来还能接着看进度。
+  if (job.kind === "preview") {
+    if (!usable || !result.preview) {
+      await failResult();
+      return;
+    }
+    const built = result.preview;
+    if (degraded) {
+      await appendHardwareJobLog(
+        job.id,
+        `⚠️ ${result.warning ?? "未通过 ERC/DRC，仅返回最佳一版"}`,
+      );
+    }
+    await appendHardwareJobLog(
+      job.id,
+      `预览生成完成（${Math.round(durationMs / 1000)}s）：${built.metrics.parts} 器件 · 板框 ${built.metrics.board.width}×${built.metrics.board.height}`,
+    );
+    await logKicadGeneration({
+      userId: job.user_id,
+      model: result.model,
+      usage,
+      kind: logKind,
+      durationMs,
+    });
+    await updateHardwareJob(job.id, {
+      status: "succeeded",
+      phase: "done",
+      resultJson: JSON.stringify({
+        previewId: built.id,
+        model: result.model,
+        usage,
+        durationMs,
+        attempts: result.attempts,
+        metrics: built.metrics,
+        ...(degraded ? { degraded: true, warning: result.warning ?? null } : {}),
+      }),
+    });
+    return;
+  }
+
+  if (!usable || !result.preview) {
+    await failResult();
+    return;
+  }
+
+  const preview = result.preview;
+  let design: HardwareDesignRow;
+  try {
+    await updateHardwareJob(job.id, { phase: "save" });
+    await appendHardwareJobLog(job.id, "保存为正式版本…");
+    design = await saveKicadPreviewAsDesign({
+      userId: job.user_id,
+      projectId: project.id,
+      preview,
+      model: result.model,
+      usage,
+      description: `${
+        job.kind === "revise"
+          ? `对话修改：${(job.instruction || "").slice(0, 60)}`
+          : "对话生成 · KiCad"
+      }${degraded ? "（未通过 DRC）" : ""}`,
+    });
+  } catch (err) {
+    if (isHardwareCancelled(err)) {
+      await appendHardwareJobLog(job.id, "任务已被用户停止").catch(() => {});
+      return;
+    }
+    // 模型已经跑完、只是落库失败：token 一样消耗掉了，按失败记账
+    const message = err instanceof Error ? err.message : String(err);
+    await appendHardwareJobLog(job.id, `保存失败：${message.slice(0, 300)}`).catch(() => {});
+    await finishFailedJob(job, {
+      model: result.model,
+      usage,
+      durationMs: Date.now() - startedAt,
+      attempts: result.attempts,
+      error: `保存设计版本失败：${message}`,
+      kind: logKind,
+    });
+    return;
+  }
+
+  await logKicadGeneration({
+    userId: job.user_id,
+    model: result.model,
+    usage,
+    kind: logKind,
+    durationMs,
+  });
+
+  if (degraded) {
+    await appendHardwareJobLog(
+      job.id,
+      `⚠️ ${result.warning ?? "未通过 ERC/DRC，仅保存最佳一版"}`,
+    );
+  }
+  await appendHardwareJobLog(
+    job.id,
+    `生成完成并保存为 v${design.revision}（${Math.round(durationMs / 1000)}s）：${preview.metrics.parts} 器件 · 板框 ${preview.metrics.board.width}×${preview.metrics.board.height}`,
+  );
+  await updateHardwareJob(job.id, {
+    status: "succeeded",
+    phase: "done",
+    designId: design.id,
+    resultJson: JSON.stringify({
+      model: result.model,
+      usage,
+      durationMs,
+      attempts: result.attempts,
+      metrics: preview.metrics,
+      previewId: preview.id,
+      ...(degraded ? { degraded: true, warning: result.warning ?? null } : {}),
+    }),
+  });
+}
+
+async function tick(config: AppConfig): Promise<void> {
+  if (ticking) return;
+  ticking = true;
+  try {
+    const job = await claimNextHardwareJob();
+    if (!job) return;
+    try {
+      await processJob(config, job);
+    } catch (err) {
+      if (isHardwareCancelled(err)) {
+        await appendHardwareJobLog(job.id, "任务已停止").catch(() => {});
+      } else {
+        await failJob(job, err);
+      }
+    }
+  } catch (err) {
+    logger.warn({ err }, "硬件任务轮询失败");
+  } finally {
+    ticking = false;
+  }
+}
+
+export async function startHardwareJobWorker(
+  config: AppConfig,
+  options: { recoverStale?: boolean } = {},
+): Promise<void> {
+  // 只有服务进程启动时才回收「上次残留的 running」；脚本/测试进程再起一个
+  // worker 时不能回收，否则会把正在跑的任务误判为中断。
+  if (options.recoverStale !== false) {
+    const recovered = await recoverStaleHardwareJobs().catch(() => 0);
+    if (recovered > 0) {
+      logger.warn({ count: recovered }, "启动时清理中断的硬件任务");
+    }
+  }
+  if (timer) return;
+  timer = setInterval(() => {
+    void tick(config);
+  }, WORKER_INTERVAL_MS);
+  timer.unref?.();
+  logger.info("硬件生成任务 worker 已启动（KiCad 引擎）");
+}

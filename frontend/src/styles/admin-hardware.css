@@ -1,0 +1,752 @@
+/* ── 管理后台 · 硬件工作台 ──
+ * 页面骨架（页头 / 分段标签）、KPI 卡片、列表面板与表单共用同一套样式，
+ * 三个子标签（硬件项目 / 运行配置 / Token 用量）只负责组织内容。
+ */
+
+.hwadmin-page {
+  max-width: 1180px;
+}
+
+/* ── 页头 ── */
+.hwadmin-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.hwadmin-head h1 {
+  margin: 0 0 5px;
+  color: var(--c-text);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+}
+
+.hwadmin-head p {
+  margin: 0;
+  max-width: 720px;
+  color: var(--c-text3);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.hwadmin-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.hwadmin-head-actions .el-button {
+  height: 34px;
+  padding: 0 14px;
+  font-weight: 600;
+}
+
+.hwadmin-refresh-ico {
+  width: 14px;
+  height: 14px;
+  margin-right: 5px;
+}
+
+/* ── 分段标签 ── */
+.hwadmin-tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 4px;
+  margin-bottom: 18px;
+  border: 1px solid var(--c-border);
+  border-radius: 12px;
+  background: var(--c-surface2);
+}
+
+.hwadmin-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--c-text2);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background var(--t-sm), color var(--t-sm), box-shadow var(--t-sm);
+}
+
+.hwadmin-tab svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.hwadmin-tab:hover {
+  color: var(--c-text);
+  background: color-mix(in srgb, var(--c-surface) 65%, transparent);
+}
+
+.hwadmin-tab[aria-selected="true"] {
+  background: var(--c-surface);
+  color: var(--c-primary);
+  box-shadow: var(--sh-sm);
+}
+
+.hwadmin-tab:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
+}
+
+/* ── 页面内容 ── */
+.hwadmin-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* ── KPI 卡片 ── */
+.hwadmin-kpis {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.hwadmin-kpi {
+  --hwadmin-kpi-color: var(--c-primary);
+  --hwadmin-kpi-soft: var(--c-primary-l);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 15px 17px 14px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-lg);
+  background: var(--c-surface);
+  box-shadow: var(--sh-sm);
+  transition: transform var(--t-sm), box-shadow var(--t-sm), border-color var(--t-sm);
+}
+
+.hwadmin-kpi:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--sh);
+  border-color: color-mix(in srgb, var(--hwadmin-kpi-color) 32%, var(--c-border));
+}
+
+.hwadmin-kpi-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+
+.hwadmin-kpi-label {
+  color: var(--c-text3);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.hwadmin-kpi-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--hwadmin-kpi-soft);
+  color: var(--hwadmin-kpi-color);
+  flex-shrink: 0;
+}
+
+.hwadmin-kpi-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.hwadmin-kpi strong {
+  color: var(--c-text);
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hwadmin-kpi-hint {
+  color: var(--c-text3);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.hwadmin-kpi.is-muted {
+  --hwadmin-kpi-color: var(--c-text2);
+  --hwadmin-kpi-soft: var(--c-surface2);
+}
+
+.hwadmin-kpi.is-info {
+  --hwadmin-kpi-color: var(--c-info);
+  --hwadmin-kpi-soft: var(--c-info-l);
+}
+
+.hwadmin-kpi.is-warning {
+  --hwadmin-kpi-color: var(--c-warning);
+  --hwadmin-kpi-soft: var(--c-warning-l);
+}
+
+.hwadmin-kpi.is-success {
+  --hwadmin-kpi-color: var(--c-success);
+  --hwadmin-kpi-soft: var(--c-success-l);
+}
+
+.hwadmin-kpi.is-danger {
+  --hwadmin-kpi-color: var(--c-danger);
+  --hwadmin-kpi-soft: var(--c-danger-l);
+}
+
+/* ── 面板 ── */
+.hwadmin-panel {
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-lg);
+  background: var(--c-surface);
+  box-shadow: var(--sh-sm);
+  overflow: hidden;
+}
+
+.hwadmin-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--c-border);
+  background: var(--c-surface2);
+}
+
+.hwadmin-panel-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hwadmin-panel-title h2 {
+  margin: 0;
+  color: var(--c-text);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.hwadmin-panel-title span {
+  color: var(--c-text3);
+  font-size: 12px;
+}
+
+.hwadmin-panel-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hwadmin-panel-tools .el-input,
+.hwadmin-panel-tools .el-select {
+  height: 32px;
+}
+
+.hwadmin-panel-body {
+  padding: 16px 18px;
+}
+
+.hwadmin-panel-body.is-flush {
+  padding: 0;
+}
+
+.hwadmin-panel-body.is-scroll {
+  max-height: 520px;
+  overflow: auto;
+}
+
+.hwadmin-panel-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 18px;
+  border-top: 1px solid var(--c-border);
+  background: var(--c-surface);
+}
+
+.hwadmin-panel-note {
+  color: var(--c-text3);
+  font-size: 12px;
+}
+
+.hwadmin-panel-note b {
+  color: var(--c-text2);
+  font-weight: 600;
+}
+
+/* ── 表格 ── */
+.hwadmin-table {
+  --el-table-border-color: var(--c-border);
+  --el-table-header-bg-color: var(--c-surface2);
+  --el-table-header-text-color: var(--c-text3);
+  --el-table-text-color: var(--c-text2);
+  --el-table-bg-color: transparent;
+  --el-table-tr-bg-color: transparent;
+  --el-table-row-hover-bg-color: var(--c-primary-l);
+  --el-table-expanded-cell-bg-color: transparent;
+  width: 100%;
+  font-size: 13px;
+}
+
+.hwadmin-table .el-table__inner-wrapper::before {
+  display: none;
+}
+
+.hwadmin-table th.el-table__cell {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.hwadmin-table td.el-table__cell {
+  padding: 12px 0;
+}
+
+.hwadmin-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hwadmin-name {
+  overflow: hidden;
+  color: var(--c-text);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hwadmin-cell-sub {
+  overflow: hidden;
+  color: var(--c-text3);
+  font-size: 11.5px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hwadmin-mono {
+  color: var(--c-text2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hwadmin-muted {
+  color: var(--c-text3);
+}
+
+.hwadmin-time {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+}
+
+.hwadmin-time span {
+  color: var(--c-text2);
+  font-size: 12.5px;
+}
+
+.hwadmin-time em {
+  color: var(--c-text3);
+  font-size: 11.5px;
+  font-style: normal;
+}
+
+.hwadmin-user {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.hwadmin-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--c-primary-l);
+  color: var(--c-primary);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+/* 状态胶囊 */
+.hwadmin-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--c-surface2);
+  color: var(--c-text2);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.hwadmin-status i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.hwadmin-status.is-ready {
+  background: var(--c-success-l);
+  color: var(--c-success);
+}
+
+.hwadmin-status.is-draft,
+.hwadmin-status.is-warning {
+  background: var(--c-warning-l);
+  color: var(--c-warning);
+}
+
+.hwadmin-status.is-failed {
+  background: var(--c-danger-l);
+  color: var(--c-danger);
+}
+
+.hwadmin-status.is-info {
+  background: var(--c-info-l);
+  color: var(--c-info);
+}
+
+.hwadmin-status.is-muted {
+  background: var(--c-surface2);
+  color: var(--c-text3);
+}
+
+.hwadmin-version-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  padding: 1px 8px;
+  border: 1px solid var(--c-border);
+  border-radius: 999px;
+  background: var(--c-surface2);
+  color: var(--c-text2);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.hwadmin-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.hwadmin-actions .el-button {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* 列表底部分页 */
+.hwadmin-list-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 18px;
+  border-top: 1px solid var(--c-border);
+}
+
+.hwadmin-list-foot .el-pagination {
+  padding: 0;
+}
+
+/* ── 空状态 ── */
+.hwadmin-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 44px 16px 46px;
+  color: var(--c-text3);
+  line-height: 1.5;
+}
+
+.hwadmin-empty-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  margin-bottom: 6px;
+  border-radius: 14px;
+  background: var(--c-surface2);
+  color: var(--c-text3);
+}
+
+.hwadmin-empty-icon svg {
+  width: 22px;
+  height: 22px;
+}
+
+.hwadmin-empty strong {
+  color: var(--c-text2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.hwadmin-empty span {
+  font-size: 12px;
+}
+
+.hwadmin-empty .el-button {
+  margin-top: 8px;
+}
+
+/* ── 运行配置表单 ── */
+.hwadmin-form {
+  max-width: 620px;
+  padding: 18px 20px 6px;
+}
+
+.hwadmin-form .el-form-item {
+  margin-bottom: 22px;
+}
+
+.hwadmin-form .el-form-item__label {
+  color: var(--c-text2);
+  font-weight: 600;
+}
+
+.hwadmin-form .el-input,
+.hwadmin-form .el-input-number {
+  width: 100%;
+  max-width: 420px;
+}
+
+.hwadmin-form .el-input-number {
+  max-width: 170px;
+}
+
+.hwadmin-help {
+  margin-top: 7px;
+  color: var(--c-text3);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.hwadmin-help code {
+  padding: 1px 5px;
+  border: 1px solid var(--c-border);
+  border-radius: 4px;
+  background: var(--c-surface2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+}
+
+/* ── 详情抽屉 / 弹窗 ── */
+.hwadmin-drawer .el-drawer__header {
+  margin: 0;
+  padding: 18px 22px;
+  border-bottom: 1px solid var(--c-border);
+  color: var(--c-text);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.hwadmin-drawer .el-drawer__body {
+  padding: 20px 22px;
+}
+
+.hwadmin-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.hwadmin-detail-head h3 {
+  margin: 0 0 4px;
+  color: var(--c-text);
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.hwadmin-detail-head p {
+  margin: 0;
+  color: var(--c-text3);
+  font-size: 12.5px;
+}
+
+.hwadmin-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.hwadmin-detail-item {
+  padding: 11px 14px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--r);
+  background: var(--c-surface2);
+}
+
+.hwadmin-detail-item dt {
+  margin-bottom: 3px;
+  color: var(--c-text3);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.hwadmin-detail-item dd {
+  margin: 0;
+  color: var(--c-text);
+  font-size: 13px;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.hwadmin-detail-block {
+  margin-bottom: 18px;
+}
+
+.hwadmin-detail-block h4 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 8px;
+  color: var(--c-text2);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.hwadmin-detail-block h4 span {
+  color: var(--c-text3);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.hwadmin-prompt {
+  max-height: 180px;
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  border: 1px solid var(--c-border);
+  border-radius: var(--r);
+  background: var(--c-surface2);
+  color: var(--c-text2);
+  font-size: 12.5px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Token 用量的范围切换行 */
+.hwadmin-usage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: -2px;
+}
+
+/* ── 布局辅助 ── */
+.hwadmin-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.hwadmin-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* ── 响应式 ── */
+@media (max-width: 1200px) {
+  .hwadmin-kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1024px) {
+  .hwadmin-grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 860px) {
+  .hwadmin-head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .hwadmin-tabs {
+    display: flex;
+    width: 100%;
+    overflow-x: auto;
+  }
+
+  .hwadmin-tab {
+    flex: 1;
+    justify-content: center;
+    white-space: nowrap;
+  }
+
+  .hwadmin-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .hwadmin-kpi:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .hwadmin-detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .hwadmin-kpis {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hwadmin-panel-head,
+  .hwadmin-panel-foot,
+  .hwadmin-list-foot {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+}

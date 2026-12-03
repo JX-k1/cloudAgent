@@ -1,0 +1,14 @@
+node_modules/
+dist/
+data/
+.env
+.env.prod
+*.log
+connector/certs/*.pfx
+connector/certs/*.cer
+# pip 在项目根目录运行/中断时遗留的临时目录
+pip-*
+# KiCad 生成器运行时（venv / 预览工作区 / 构建产物）
+deploy/kicad-generator/.venv/
+deploy/kicad-generator/previews/
+deploy/kicad-generator/build/

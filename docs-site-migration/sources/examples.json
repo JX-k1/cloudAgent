@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "module": "examples",
+  "sources": [
+    {
+      "id": "hardware-product-weather-clock-doc",
+      "kind": "local",
+      "localPath": "cloudAgent/docs/hardware-product-esp32-weather-clock.md",
+      "sha256": "06d62d209b833d0dcc53df9b56d3114ed1c2d1d367c614def852073e8fa00441",
+      "note": "ESP32 温湿度天气钟示例产品的需求、方案、BOM 与限制。"
+    },
+    {
+      "id": "hardware-reference-esp32-doc",
+      "kind": "local",
+      "localPath": "cloudAgent/docs/hardware-reference-esp32.md",
+      "sha256": "77ae2eb996f83ae33f920c01512c1a9a6ae8333b5edc9ce327246ad91081f602",
+      "note": "12 个 ESP32 参考设计与 15 个参考块的清单、来源与验证结果。"
+    }
+  ]
+}

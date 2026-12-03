@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "module": "platform",
+  "sources": [
+    {
+      "id": "cloud-agent-readme",
+      "kind": "local",
+      "localPath": "cloudAgent/readme.md",
+      "sha256": "b7bbe41a26a30c5a9ab1c4ad85d750a85c5bb5f0aad566aa76038fee64c11eaf",
+      "note": "平台功能、部署、模型、硬件工作台、KiCad 与工具说明的主来源。"
+    },
+    {
+      "id": "cloud-agent-capability-catalog",
+      "kind": "local",
+      "localPath": "cloudAgent/src/server/services/capabilityCatalog.ts",
+      "sha256": "a75d3e1a8f67bcc63917cb7ab39b3c6ff97fb12d9c67359a7d091bc3839befe1",
+      "note": "能力目录注入、平台范围说明与推荐校验。"
+    },
+    {
+      "id": "cloud-agent-chat-service",
+      "kind": "local",
+      "localPath": "cloudAgent/src/server/services/chatService.ts",
+      "sha256": "e77f335f186e33be4ca77272770880d06af7a9eb3f2455e7bc7d88e73428d6c9",
+      "note": "对话工具循环、工具调用与用量累计。"
+    },
+    {
+      "id": "cloud-agent-chip-docs",
+      "kind": "local",
+      "localPath": "cloudAgent/src/mcp/chipDocs.ts",
+      "sha256": "379f9024fa3d18f0e37038ab0ab670ebf84986e716a28a52b64af5132521d914",
+      "note": "文档站 MCP 客户端、工具封装、缓存与熔断。"
+    },
+    {
+      "id": "cloud-agent-kicad-service",
+      "kind": "local",
+      "localPath": "cloudAgent/src/kicad/service.ts",
+      "sha256": "0da7cd3ab2dc56a0869e08c5e5c4e17e185fecc6964caab6fc898e39e4f71ebb",
+      "note": "KiCad 后端分析/修改/DRC/导出服务。"
+    }
+  ]
+}

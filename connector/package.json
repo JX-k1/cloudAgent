@@ -1,0 +1,26 @@
+{
+  "name": "@jxagent/kicad-connector",
+  "version": "0.1.13",
+  "private": true,
+  "type": "module",
+  "description": "JxAgent KiCad connector (P0): outbound WSS + KiCad IPC bridge",
+  "license": "UNLICENSED",
+  "bin": {
+    "jxagent-kicad": "./src/index.mjs"
+  },
+  "scripts": {
+    "probe": "node src/index.mjs probe",
+    "run": "node src/index.mjs run",
+    "list": "node src/index.mjs list",
+    "mock": "node scripts/mock-cloud.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "jszip": "^3.10.1",
+    "ws": "8.21.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

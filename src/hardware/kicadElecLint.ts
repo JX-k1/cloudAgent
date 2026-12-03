@@ -1,0 +1,534 @@
+// P3：确定性电气 lint。
+// 这些规则不靠模型自觉，也不依赖 KiCad 跑完 ERC：在生成阶段就用结构化网表检查
+// 「电源有没有被驱动、压差够不够、上拉/去耦/舵机储能有没有、充电电流设得对不对」。
+//
+// severity=error 表示这块板在电气上站不住（会进修复轮）；
+// warning 表示能过但建议人工确认（只记录，不阻塞）。
+
+import type { BuiltDesign, DesignJson } from "./kicadDesignBuild";
+import { isGroundNet, isProtectiveEarth, type DesignDomain } from "./designDomain";
+
+export interface LintIssue {
+  severity: "error" | "warning";
+  code: string;
+  message: string;
+}
+
+export interface LintOptions {
+  /** 设计域：市电板的初/次级地是分开的，不能套低压板"地脚一律接 GND"的规则 */
+  domain?: DesignDomain;
+}
+
+const ESP32_LIB = /^RF_Module:ESP32/;
+/** ESP32-S3 模组的 UART0 与 strapping 引脚，不能当普通 GPIO 用 */
+const FORBIDDEN_ESP32_PINS = new Map([
+  ["36", "UART0 RX"],
+  ["37", "UART0 TX"],
+  ["15", "IO3 strapping"],
+  ["16", "IO46 strapping"],
+  ["26", "IO45 strapping"],
+]);
+
+/** 解析电阻值字符串（2k / 2.2k / 10000 / 10R）→ 欧姆 */
+export function parseResistance(value: string): number | null {
+  const text = String(value ?? "").trim().toLowerCase().replace(/,/g, ".");
+  const match = /^(\d+(?:\.\d+)?)\s*(k|kω|kohm|m|mω|mohm|r|ω|ohm|Ω)?/.exec(text);
+  if (!match) return null;
+  const number = Number(match[1]);
+  if (!Number.isFinite(number)) return null;
+  const unit = match[2] ?? "";
+  if (unit.startsWith("k")) return number * 1000;
+  if (unit === "m" || unit.startsWith("mω") || unit.startsWith("mohm")) return number / 1000;
+  return number;
+}
+
+/** 解析电容值（100uF / 100nF / 4.7uF / 10u）→ 微法 */
+export function parseCapacitance(value: string): number | null {
+  const text = String(value ?? "").trim().toLowerCase().replace(/,/g, ".");
+  const match = /^(\d+(?:\.\d+)?)\s*(u|µ|n|p|f)?/.exec(text);
+  if (!match) return null;
+  const number = Number(match[1]);
+  if (!Number.isFinite(number)) return null;
+  const unit = match[2] ?? "u";
+  if (unit === "u" || unit === "µ" || unit === "f") return number;
+  if (unit === "n") return number / 1000;
+  if (unit === "p") return number / 1_000_000;
+  return number;
+}
+
+function isCapacitor(libId: string): boolean {
+  return /^Device:C($|_)/.test(libId);
+}
+
+function isResistor(libId: string): boolean {
+  return /^Device:R($|_)/.test(libId);
+}
+
+function hasCapOnNet(
+  built: BuiltDesign,
+  net: string,
+  minMicroFarads: number,
+): boolean {
+  const entries = built.nets[net] ?? [];
+  for (const entry of entries) {
+    if (!isCapacitor(entry.libId)) continue;
+    const part = built.parts.find((item) => item.ref === entry.ref);
+    const uf = parseCapacitance(part?.value ?? "");
+    if (uf === null) continue;
+    if (uf >= minMicroFarads) return true;
+  }
+  return false;
+}
+
+function resistorBetween(built: BuiltDesign, netA: string, netB: string): boolean {
+  for (const part of built.parts) {
+    if (!isResistor(part.libId) || part.pins.length < 2) continue;
+    const nets = part.pins.map((pin) => pin.net);
+    if (nets.includes(netA) && nets.includes(netB)) return true;
+  }
+  return false;
+}
+
+/** 用了 +3V3 但没有任何 Regulator_* 时，返回 true（可自动补一颗通用 LDO） */
+export function needsRegulatorInjection(built: BuiltDesign): boolean {
+  const uses3V3 = (built.nets["+3V3"]?.length ?? 0) > 0;
+  return uses3V3 && !hasRegulatorOnNet(built, "+3V3");
+}
+
+/** 按前缀找下一个可用位号（Traceforge 要求「字母+数字」，U1/U2…） */
+export function nextPartRef(parts: Array<{ ref?: unknown }>, prefix = "U"): string {
+  let max = 0;
+  const pattern = new RegExp(`^${prefix}(\\d+)$`);
+  for (const part of parts) {
+    const match = pattern.exec(String(part?.ref ?? ""));
+    if (!match) continue;
+    max = Math.max(max, Number(match[1]));
+  }
+  return `${prefix}${max + 1}`;
+}
+
+/**
+ * 给自动补齐的 LDO 挑输入网络：优先 VCC/+5V，其次 5V 类命名（USB_5V/VBUS/FUSED），
+ * 再退到充电 IC 的 VDD 脚或 USB-C 的 VBUS 脚——模型经常自定义电源网名。
+ */
+export function pickRegulatorInputNet(built: BuiltDesign): string | null {
+  const nets = built.nets;
+  for (const net of ["VCC", "+5V"]) {
+    if ((nets[net]?.length ?? 0) > 0) return net;
+  }
+  const candidates = Object.keys(nets).filter((net) => (nets[net]?.length ?? 0) > 0);
+  const usbLike = candidates.find((net) => /USB|VBUS|FUSED|CHG|VIN/i.test(net));
+  if (usbLike) return usbLike;
+  const fiveLike = candidates.find((net) => /5V/i.test(net));
+  if (fiveLike) return fiveLike;
+
+  const charger = built.parts.find((part) =>
+    /^(Battery_Management|Power_Management):/.test(part.libId),
+  );
+  const chargerVdd = charger?.pins.find((pin) => /VDD|V_{DD}|VIN|V_{IN}/i.test(pin.name));
+  if (chargerVdd?.net) return chargerVdd.net;
+
+  const usb = built.parts.find((part) => /^Connector:USB_C/.test(part.libId));
+  const vbus = usb?.pins.find((pin) => /VBUS|^\+?5V$/i.test(pin.name));
+  return vbus?.net ?? null;
+}
+/** 生成一颗通用 LDO 的器件定义（AP2112K-3.3，输入接 inputNet） */
+export function buildRegulatorPart(inputNet: string, ref = "U1"): {
+  ref: string;
+  libId: string;
+  value: string;
+  pins: Record<string, string>;
+  nc: string[];
+} {
+  return {
+    ref,
+    libId: "Regulator_Linear:AP2112K-3.3",
+    value: "AP2112K-3.3",
+    pins: { "1": inputNet, "2": "GND", "3": inputNet, "5": "+3V3" },
+    nc: ["4"],
+  };
+}
+/** 引脚名像地（GND/VSS/V-/0） */
+const GROUND_PIN_RE = /^(GND|VSS|V_?\{?SS\}?|V-|0)$/i;
+
+/** 引脚名 ↔ 网络名 的功能别名（I2S/I2C 常见叫法差异） */
+const PIN_NET_ALIASES: Record<string, string[]> = {
+  SCK: ["BCLK", "SCLK", "SCK", "BITCLK"],
+  BCLK: ["BCLK", "SCLK", "SCK", "BITCLK"],
+  SCLK: ["BCLK", "SCLK", "SCK"],
+  WS: ["WS", "LRCLK", "LRCK", "WORD"],
+  LR: ["LR", "WS", "SEL", "LRCK"],
+  SEL: ["SEL", "LR", "WS"],
+  SD: ["SD", "DATA", "DOUT", "DIN", "AUDIO"],
+  DATA: ["DATA", "SD", "DOUT", "DIN"],
+  SDA: ["SDA"],
+  SCL: ["SCL"],
+};
+
+export function pinNetMatches(pinName: string, netName: string): boolean {
+  const pin = String(pinName ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (!pin) return false;
+  const segments = String(netName ?? "")
+    .toUpperCase()
+    .split(/[^A-Z0-9]+/)
+    .filter(Boolean);
+  const candidates = PIN_NET_ALIASES[pin] ?? [pin];
+  return segments.some((segment) => candidates.includes(segment));
+}
+
+export interface PinFixChange {
+  ref: string;
+  pin: string;
+  pinName: string;
+  from: string;
+  to: string;
+}
+
+/**
+ * 引脚名和网络名对不上时做确定性纠正（不依赖模型）：
+ *   1) 引脚名是 GND/VSS 的，强制接到 GND；
+ *   2) 引脚在 nc、但存在一条「名字对得上该引脚功能」的悬空网络（如 MIC_BCLK ↔ BCLK 脚）时接回去；
+ * 这样既能消掉 ERC 的 power_pin_not_driven，又不会把麦克风/屏幕的信号脚留在 nc。
+ */
+export function fixPinNetMismatch(
+  design: DesignJson,
+  built: BuiltDesign,
+  options: LintOptions = {},
+): { design: DesignJson; changes: PinFixChange[] } {
+  const mains = (options.domain ?? "low-voltage") === "mains";
+  const changes: PinFixChange[] = [];
+  const parts = Array.isArray(design.parts) ? (design.parts as Array<Record<string, unknown>>) : [];
+  const netPins = built.nets;
+
+  const next = {
+    ...design,
+    parts: parts.map((part) => {
+      const pins = (part.pins ?? {}) as Record<string, unknown>;
+      const nc = Array.isArray(part.nc) ? (part.nc as unknown[]).map((item) => String(item)) : [];
+      return { ...part, pins: { ...pins }, nc: [...nc] };
+    }),
+  };
+  const nextParts = next.parts as Array<Record<string, unknown>>;
+  const forcedByRef = new Map<string, Set<string>>();
+
+  for (const part of built.parts) {
+    const target = nextParts.find((item) => String(item.ref) === part.ref);
+    if (!target) continue;
+    const pins = target.pins as Record<string, string>;
+    const nc = target.nc as string[];
+
+    // 1) 地脚强制回 GND —— 仅低压板（单地系统）。
+    //    市电板有 PRI_GND / SEC_GND 两个独立地，把地脚统一改成 GND 会短接初-次级，
+    //    直接破坏加强绝缘，所以市电域只做「地脚不许接在非地网」的检查（见 lintDesign）。
+    if (!mains) {
+      for (const pin of part.pins) {
+        if (!GROUND_PIN_RE.test(pin.name) || pin.net === "GND") continue;
+        pins[pin.number] = "GND";
+        const forced = forcedByRef.get(part.ref) ?? new Set<string>();
+        forced.add(pin.number);
+        forcedByRef.set(part.ref, forced);
+        changes.push({ ref: part.ref, pin: pin.number, pinName: pin.name, from: pin.net, to: "GND" });
+      }
+    }
+
+    // 2) nc 的功能脚，若存在同名悬空网络就接回去
+    //    市电板不做：这一步只按"名字像"连网，不区分初级/次级，
+    //    初级控制器的 FB 脚可能被连到次级同名网络上，静默跨过隔离边界。
+    if (!mains) {
+      for (const pin of part.pins) {
+        if (GROUND_PIN_RE.test(pin.name)) continue;
+        const index = nc.indexOf(pin.number);
+        if (index < 0) continue; // 已经接了网络
+        const forced = forcedByRef.get(part.ref) ?? new Set<string>();
+        const candidates = Object.entries(netPins).filter(([net, entries]) => {
+          if (net === "GND" || partitions(net, entries)) return false;
+          // 本器件刚被强制改走的引脚不再占用旧网络
+          const live = entries.filter(
+            (entry) => !(entry.ref === part.ref && forced.has(entry.pin)),
+          );
+          if (!live.length || live.length > 2) return false;
+          if (live.some((entry) => entry.ref === part.ref)) return false;
+          return pinNetMatches(pin.name, net);
+        });
+        if (!candidates.length) continue;
+        const [net] = candidates[0];
+        pins[pin.number] = net;
+        nc.splice(index, 1);
+        changes.push({ ref: part.ref, pin: pin.number, pinName: pin.name, from: "(nc)", to: net });
+      }
+    }
+  }
+
+  // 清理没被引用的 nc（已被接回网络的脚）
+  for (const part of nextParts) {
+    const pins = part.pins as Record<string, string>;
+    part.nc = (part.nc as string[]).filter((number) => !(number in pins));
+  }
+
+  return { design: next, changes };
+}
+
+/** 电源/地网络不参与「功能脚回接」的候选 */
+function partitions(net: string, entries: BuiltDesign["nets"][string]): boolean {
+  if (/^(GND|VCC|\+?\d+V\d*|VDD|VBUS|BAT|CELL)/i.test(net)) return true;
+  return false;
+}
+/** 某网络上是否有稳压器的输出脚（不是「有稳压器」就算，要看它喂的是哪个网） */
+export function hasRegulatorOnNet(built: BuiltDesign, net: string): boolean {
+  return built.parts.some(
+    (part) => /^Regulator_/.test(part.libId) && part.pins.some((pin) => pin.net === net),
+  );
+}
+
+/** 允许跨越隔离边界的器件：变压器与光耦 */
+const ISOLATION_BARRIER_RE = /^(Isolator:|Device:Transformer|Transformer:)/;
+/** 划分初/次级只从变压器引脚出发（光耦的 A/K 引脚名会被误当成"初级"） */
+const TRANSFORMER_LIB_RE = /^(Device:Transformer|Transformer:)/;
+
+/**
+ * 加强绝缘检查：除了变压器/光耦，任何器件都不许同时连到初级与次级网络。
+ * 这是 3C / GB 4943.1 里最容易被"自动生成"破坏的一条——一个电阻/电容跨接，
+ * 板子看起来能编译能过 DRC，但初-次级已经直通。
+ *
+ * 划分方式：从变压器引脚名（AA/AB、PRI… → 初级；SA/SB、SEC… → 次级）出发，
+ * 沿非隔离器件做连通扩散；PE 不参与划分（Y 电容本来就把两侧接到 PE）。
+ */
+export function checkIsolation(built: BuiltDesign): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const transformers = built.parts.filter((part) => TRANSFORMER_LIB_RE.test(part.libId));
+  if (!transformers.length) return issues;
+  const barriers = built.parts.filter((part) => ISOLATION_BARRIER_RE.test(part.libId));
+
+  const primarySeeds = new Set<string>();
+  const secondarySeeds = new Set<string>();
+  for (const part of transformers) {
+    for (const pin of part.pins) {
+      const name = String(pin.name ?? "").trim().toLowerCase();
+      if (!name || !pin.net) continue;
+      if (/^(p|a)/.test(name) || name.includes("pri")) primarySeeds.add(pin.net);
+      else if (/^(s|k)/.test(name) || name.includes("sec")) secondarySeeds.add(pin.net);
+    }
+  }
+  if (!primarySeeds.size || !secondarySeeds.size) return issues;
+
+  const partByRef = new Map(built.parts.map((part) => [part.ref, part]));
+  const neighbors = (net: string, excluded: Set<string>): string[] => {
+    const out: string[] = [];
+    for (const entry of built.nets[net] ?? []) {
+      if (excluded.has(entry.ref)) continue;
+      if (ISOLATION_BARRIER_RE.test(entry.libId)) continue;
+      const part = partByRef.get(entry.ref);
+      if (!part) continue;
+      for (const pin of part.pins) {
+        if (!pin.net || pin.net === net) continue;
+        if (isProtectiveEarth(pin.net)) continue;
+        out.push(pin.net);
+      }
+    }
+    return out;
+  };
+  const expand = (seeds: Set<string>, excluded: Set<string>): Set<string> => {
+    const seen = new Set(seeds);
+    const queue = [...seeds];
+    while (queue.length) {
+      const net = queue.shift() as string;
+      for (const next of neighbors(net, excluded)) {
+        if (seen.has(next)) continue;
+        seen.add(next);
+        queue.push(next);
+      }
+    }
+    return seen;
+  };
+  const crosses = (part: (typeof built.parts)[number], primary: Set<string>, secondary: Set<string>): boolean => {
+    const nets = part.pins.map((pin) => pin.net).filter(Boolean);
+    if (!nets.length) return false;
+    return (
+      nets.some((net) => primary.has(net)) && nets.some((net) => secondary.has(net))
+    );
+  };
+
+  // 两阶段判定：先把"疑似跨接"的器件全部摘掉再划分初/次级。
+  // 否则一个跨接电阻会让两侧连成一片，旁边无辜的电容/电阻也全被判成跨接。
+  const wide = expand(primarySeeds, new Set());
+  const wideSecondary = expand(secondarySeeds, new Set());
+  const suspects = built.parts.filter((part) => {
+    if (ISOLATION_BARRIER_RE.test(part.libId)) return false;
+    return crosses(part, wide, wideSecondary);
+  });
+  const excluded = new Set(suspects.map((part) => part.ref));
+  const primary = expand(primarySeeds, excluded);
+  const secondary = expand(secondarySeeds, excluded);
+
+  for (const part of suspects) {
+    if (!crosses(part, primary, secondary)) continue;
+    issues.push({
+      severity: "error",
+      code: "ISOLATION_BRIDGED",
+      message: `${part.ref}（${part.libId}）同时连到初级与次级网络，跨过隔离边界、破坏加强绝缘；只能经变压器或光耦跨越`,
+    });
+  }
+  return issues;
+}
+
+export function lintDesign(built: BuiltDesign, options: LintOptions = {}): LintIssue[] {
+  const mains = (options.domain ?? "low-voltage") === "mains";
+  const issues: LintIssue[] = [];
+  const nets = built.nets;
+  const parts = built.parts;
+  const add = (severity: LintIssue["severity"], code: string, message: string) =>
+    issues.push({ severity, code, message });
+
+  // 1) 3.3V 必须有稳压器
+  if ((nets["+3V3"]?.length ?? 0) > 0 && !hasRegulatorOnNet(built, "+3V3")) {
+    add("error", "REGULATOR_MISSING", "用了 +3V3 但没有稳压器（Regulator_*），ERC 会报 power_pin_not_driven");
+  }
+
+  // 1.5) 引脚名与网络名对不上：地脚必须接地（市电板允许 PRI_GND/SEC_GND），电源脚不能接信号网
+  const SUPPLY_PIN_RE = /^(VDD|VCC|VIN|V_?\{?IN\}?|VBUS|\+?\d+V\d*|VDDA|VDDIO)$/i;
+  const SIGNALISH_RE = /SDA|SCL|BCLK|SCK|WS|SD$|DATA|PWM|TX|RX|MOSI|MISO|CLK|D\+|D-/i;
+  for (const part of parts) {
+    for (const pin of part.pins) {
+      const grounded = mains ? isGroundNet(pin.net) : pin.net === "GND";
+      if (GROUND_PIN_RE.test(pin.name) && !grounded) {
+        add(
+          "error",
+          "PIN_NET_MISMATCH",
+          mains
+            ? `${part.ref} 的引脚 ${pin.number} 名称为 ${pin.name}，却接在 ${pin.net}；地脚必须接某个独立地网（GND / PRI_GND / SEC_GND）`
+            : `${part.ref} 的引脚 ${pin.number} 名称为 ${pin.name}，却接在 ${pin.net}；地脚必须接 GND`,
+        );
+      } else if (SUPPLY_PIN_RE.test(pin.name) && SIGNALISH_RE.test(pin.net)) {
+        add(
+          "error",
+          "PIN_NET_MISMATCH",
+          `${part.ref} 的引脚 ${pin.number} 是电源脚 ${pin.name}，却接在信号网 ${pin.net}`,
+        );
+      }
+    }
+  }
+  // 1.6) 市电隔离：除变压器/光耦外，任何器件跨接初/次级都是安规错误
+  if (mains) {
+    issues.push(...checkIsolation(built));
+    for (const part of parts) {
+      for (const pin of part.pins) {
+        if (!GROUND_PIN_RE.test(pin.name) || !isProtectiveEarth(pin.net)) continue;
+        add(
+          "warning",
+          "GROUND_ON_PE",
+          `${part.ref} 的 ${pin.name} 脚直接接到 ${pin.net}；隔离电源的初级/次级地只能经 Y 电容与 PE 相连`,
+        );
+      }
+    }
+  }
+
+  // 2) ESP32 禁用引脚
+  for (const part of parts) {
+    if (!ESP32_LIB.test(part.libId)) continue;
+    for (const pin of part.pins) {
+      const reason = FORBIDDEN_ESP32_PINS.get(pin.number);
+      if (!reason) continue;
+      add(
+        "error",
+        "STRAPPING_PIN",
+        `${part.ref} 把引脚 ${pin.number}（${reason}）接到了 ${pin.net}，必须放进 nc`,
+      );
+    }
+  }
+
+  // 3) 锂电经肖特基进 LDO 的压差余量
+  const ldo = parts.find((part) => /^Regulator_Linear:/.test(part.libId));
+  const batteryCharger = parts.find(
+    (part) =>
+      /^(Battery_Management|Power_Management):/.test(part.libId) &&
+      part.pins.some((pin) => /VBAT|V_{BAT}|BAT/i.test(pin.name)),
+  );
+  if (ldo && batteryCharger) {
+    const inputPin = ldo.pins.find((pin) => /(^|[^A-Z])V?IN|V_{IN}|VIN/i.test(pin.name));
+    const inputNet = inputPin?.net;
+    if (inputNet) {
+      const diodeOnInput = parts.some(
+        (part) =>
+          /^Device:D_Schottky/.test(part.libId) && part.pins.some((pin) => pin.net === inputNet),
+      );
+      if (diodeOnInput) {
+        add(
+          "warning",
+          "LDO_DROPOUT",
+          `3.7V 锂电经肖特基后约 3.4V，再经 ${ldo.ref} 出 3.3V 时压差余量很小，低电量可能掉压`,
+        );
+      }
+    }
+  }
+
+  // 4) I2C 上拉
+  const i2cNets = new Set<string>();
+  for (const part of parts) {
+    for (const pin of part.pins) {
+      if (/^(SCL|SDA)$/i.test(pin.name) || /^(I2C_)?(SCL|SDA)$/i.test(pin.net)) {
+        i2cNets.add(pin.net);
+      }
+    }
+  }
+  for (const net of i2cNets) {
+    const pulled =
+      resistorBetween(built, net, "+3V3") || resistorBetween(built, net, "VCC") || resistorBetween(built, net, "+5V");
+    if (!pulled) add("warning", "I2C_NO_PULLUP", `I2C 网络 ${net} 没有上拉电阻到 +3V3`);
+  }
+
+  // 5) 充电电流设定（MCP73831 系列：I(mA) = 1000 / R(kΩ)）
+  for (const part of parts) {
+    if (!/^Battery_Management:MCP7383/.test(part.libId)) continue;
+    const progPin = part.pins.find((pin) => /PROG/i.test(pin.name));
+    if (!progPin) continue;
+    const resistor = parts.find(
+      (candidate) =>
+        isResistor(candidate.libId) && candidate.pins.some((pin) => pin.net === progPin.net),
+    );
+    const ohms = resistor ? parseResistance(resistor.value) : null;
+    if (!ohms) {
+      add("warning", "CHARGE_PROG_MISSING", `${part.ref} 的 PROG 脚没有设定电阻，充电电流未定义`);
+      continue;
+    }
+    const currentMa = 1000 / (ohms / 1000);
+    if (currentMa > 1000) {
+      add("error", "CHARGE_CURRENT_TOO_HIGH", `充电电流约 ${Math.round(currentMa)}mA，超过 1A，小电芯会过热`);
+    } else if (currentMa < 50) {
+      add("warning", "CHARGE_CURRENT_TOO_LOW", `充电电流约 ${Math.round(currentMa)}mA，充满时间会很长`);
+    }
+  }
+
+  // 6) 去耦
+  for (const net of ["+5V", "VCC", "+3V3"]) {
+    if ((nets[net]?.length ?? 0) < 2) continue;
+    if (!hasCapOnNet(built, net, 0.01)) {
+      add("warning", "NO_DECOUPLING", `电源网络 ${net} 上没有去耦电容`);
+    }
+  }
+
+  // 7) 舵机供电与储能
+  for (const part of parts) {
+    if (!/^Motor:/.test(part.libId)) continue;
+    const powerPin = part.pins.find((pin) => pin.name.trim() === "+");
+    if (!powerPin) continue;
+    // 允许专用升压轨（如 SERVO_5V）：只要该网络上有稳压器/充电 IC/USB 供电源头
+    const rail = powerPin.net;
+    const railEntries = nets[rail] ?? [];
+    const railHasSource = railEntries.some((entry) =>
+      /^(Regulator_|Battery_Management:|Power_Management:|Connector:USB_C)/.test(entry.libId),
+    );
+    if (!["VCC", "+5V"].includes(rail) && !railHasSource) {
+      add("warning", "SERVO_POWER_NET", `${part.ref} 的电源脚接到了 ${rail}，该网络没有稳压器/电源来源`);
+    }
+    if (!hasCapOnNet(built, powerPin.net, 100)) {
+      add("warning", "SERVO_NO_BULK_CAP", `舵机供电网络 ${powerPin.net} 上没有 ≥100uF 储能电容`);
+    }
+  }
+
+  // 8) 电池座
+  if (batteryCharger && !parts.some((part) => /^Connector_Generic:Conn_01x02$/.test(part.libId))) {
+    add("warning", "NO_BATTERY_CONNECTOR", "有充电 IC 但没有电池座（Connector_Generic:Conn_01x02）");
+  }
+
+  return issues;
+}

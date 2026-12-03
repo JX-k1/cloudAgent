@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  composeHardwareRequirement,
+  HARDWARE_REQUIREMENT_LIMIT,
+} from "../src/hardware/kicadAuto";
+import { HARDWARE_SCOPE_NOTE } from "../src/hardware/requirementScope";
+import { normalizeBrief } from "../src/server/services/requirementBrief";
+
+const NOTE_LEN = HARDWARE_SCOPE_NOTE.length;
+
+test("正常需求直接保留并追加范围说明", () => {
+  const prompt = "设计一个 220VAC 转 24VDC/1.5A 的开关电源，板子 50×50mm";
+  const requirement = composeHardwareRequirement(prompt);
+  assert.ok(requirement.startsWith(prompt));
+  assert.ok(requirement.endsWith(HARDWARE_SCOPE_NOTE));
+});
+
+test("超长需求截断后总长仍不超过 20k，不触发「需求过长」", () => {
+  const requirement = composeHardwareRequirement("x".repeat(50_000));
+  assert.equal(requirement.length, HARDWARE_REQUIREMENT_LIMIT);
+  assert.ok(requirement.endsWith(HARDWARE_SCOPE_NOTE));
+});
+
+test("用户可用长度 = 20000 - 范围说明", () => {
+  const budget = HARDWARE_REQUIREMENT_LIMIT - NOTE_LEN - 2;
+  assert.equal(budget, 19_923);
+  const requirement = composeHardwareRequirement("y".repeat(budget));
+  assert.equal(requirement.length, HARDWARE_REQUIREMENT_LIMIT);
+});
+
+test("空需求只保留范围说明", () => {
+  assert.equal(composeHardwareRequirement("   "), HARDWARE_SCOPE_NOTE);
+});
+
+test("对话带入的硬件需求字段上限 600 字", () => {
+  const brief = normalizeBrief({
+    id: "limit-1",
+    status: "awaiting_confirmation",
+    summary: "电源",
+    hardwareRequirement: "板".repeat(2000),
+  });
+  assert.equal((brief.hardwareRequirement || "").length, 600);
+});

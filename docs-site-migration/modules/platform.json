@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "platform",
+  "title": "平台指南",
+  "description": "平台能力、对话与需求简报、知识与工具、硬件工作台、模型配置、KiCad 与部署说明。",
+  "sidebar": [
+    "/platform",
+    "/platform/overview",
+    "/platform/chat-and-brief",
+    "/platform/knowledge-and-tools",
+    "/platform/hardware-workflow",
+    "/platform/models",
+    "/platform/kicad",
+    "/platform/deployment"
+  ]
+}

@@ -1,0 +1,507 @@
+// 器件选型：让模型自己调工具（search_parts / get_part）——这是唯一的选型路径。
+//
+// 循环：模型 → tool_calls → 服务端执行（只读本机 KiCad 库）→ ToolMessage → 模型 …
+// 收敛后模型输出设计 JSON，交给 kicadDesignBuild 回填与校验（服务端一次性检索已下线）。
+
+import {
+  AIMessage,
+  HumanMessage,
+  SystemMessage,
+  ToolMessage,
+  type BaseMessage,
+} from "@langchain/core/messages";
+import type { AppConfig } from "../types";
+import { getModelConfigForScopeSync } from "../db/modelConfigs";
+import { createModel, isTransientModelError, tokenCallFromMessage } from "./model";
+import type { HardwareTokenCall } from "./modelUsage";
+import {
+  createPartTools,
+  fetchLcscPartTool,
+  getPartTool,
+  importPartTool,
+  searchPartsMergedTool,
+  type ToolCallRecord,
+} from "./kicadPartTools";
+import { type FunctionalBlock } from "./kicadSpecPlan";
+import { boardRulesLines, genericPartLibIds, type DesignDomain } from "./designDomain";
+import { assertNotCancelled, HardwareJobCancelledError } from "./cancellation";
+import { getHardwareSettingsSync } from "../db/hardwareSettings";
+import { parseCandidateId } from "./partSearchHuaqiu";
+import { isPartImported } from "./partImportHuaqiu";
+
+export interface AgentUsage {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
+export interface AgentRunResult {
+  content: string;
+  model: string;
+  usage: AgentUsage;
+  steps: number;
+  toolCalls: number;
+  log: ToolCallRecord[];
+}
+
+
+/** 关掉工具循环：KICAD_SPEC_AGENT=0（不再有生成能力，调用方回退写死目录 catalog） */
+export function agentEnabled(): boolean {
+  const raw = String(process.env.KICAD_SPEC_AGENT ?? "").trim().toLowerCase();
+  return raw !== "0" && raw !== "false" && raw !== "off";
+}
+
+function agentPromptLines(domain: DesignDomain): string[] {
+  const mains = domain === "mains";
+  return [
+    "你是资深硬件工程师，要为需求设计一块能编译、能过 ERC/DRC 的 KiCad 板子。",
+    "",
+    "你可以调用两个工具（服务端已装好 KiCad 官方库，检索是离线的）：",
+    "- search_parts(query, limit?, minPins?)：按英文关键词找器件，返回 libId / 名称 / 封装 / 引脚数 / 简短描述；≤10 脚的小器件直接带引脚表，大器件需要 get_part 查；",
+    "- get_part(libId)：看某个器件的完整引脚表；",
+    "- fetch_lcsc_part(lcscId)：库里实在没有、但你知道 LCSC 料号时，现场转换入库（每次生成最多 2 次）。",
+    "",
+    "工作方式：",
+    "0) 你的第一个动作必须是调用 search_parts——在至少完成一次检索之前，不要输出任何 JSON 或解释；",
+    "1) 把需求拆成需要具体器件的功能块，逐个用 search_parts 检索（每个块 1 次；不限制工具调用次数，但整段选型有时间上限，超时会被中断）；",
+    "2) 命中为空或明显不相关时，换更宽的类别词重搜（INMP441 → MEMS microphone；USB-C → usb receptacle；buck boost → regulator）；",
+    "3) 写 pins 前先看 search_parts 是否带了引脚表；没带（大器件）就必须 get_part 拿完整引脚表，不要凭记忆写引脚号；",
+    "4) 只用工具返回或下面通用件列表里的 libId，禁止发明器件：模型凭记忆写出的料号（如 L7812CV、AMS1117-3.3）在 KiCad 库里通常不存在，服务端会直接判失败；",
+    "5) 收敛后输出一个 JSON 对象（不要再调工具），不要 Markdown、不要解释。",
+    "",
+    "输出 JSON 结构：",
+    mains
+      ? '{"name":"board-name","board":{"width":50,"height":50,"layers":2,"thickness":1.6,"corner_radius":2,"ground_plane":"GND","margin":3},'
+      : '{"name":"board-name","board":{"width":100,"height":80,"layers":2,"thickness":1.6,"corner_radius":2,"ground_plane":"GND","margin":3},',
+    mains
+      ? ' "power_nets":["+24V","GND","PE"],"net_classes":{"Power":{"nets":["+24V","GND"],"track_width":0.8}},'
+      : ' "power_nets":["+5V","VCC","GND"],"net_classes":{"Power":{"nets":["+5V","VCC","+3V3"],"track_width":0.8}},',
+    mains
+      ? ' "parts":[{"ref":"T1","libId":"Device:Transformer_1P_SS","value":"EI25 flyback xfmr","pins":{"1":"AC_RECT+","2":"AC_RECT-"},"nc":["3","4","5"]}]}'
+      : ' "parts":[{"ref":"U1","libId":"RF_Module:ESP32-S3-WROOM-1","value":"ESP32-S3-WROOM-1","pins":{"1":"GND","2":"+3V3"},"nc":["5"]}]}',
+    "",
+    "硬性规则：",
+    "- parts 里每个器件只允许 ref / libId / value / pins / nc 五个键，不要写 symbol、footprint、position 等字段；",
+    "- pins 的键必须是该器件真实存在的引脚号，值是网络名；未连接的引脚放进 nc；",
+    "- 每条 net 至少 2 个引脚；",
+    mains
+      ? "- 电源网用 +24V / +12V / GND / PE 这类真实轨名，不要硬套 +5V/+3V3；"
+      : "- 电源网只用 +5V / VCC / +3V3 / GND；",
+    mains
+      ? "- 需求提到的输入端保护、整流滤波、隔离变压器、光耦反馈、输出整流滤波、L/N/PE 与 24V/GND 端子必须各自落到具体器件上；"
+      : "- 需求提到的功能块必须落到具体器件上；电源输入按需求选 2P 端子/排针（Connector_Generic:Conn_01x02）或端子台，需求明确写了 USB 才用 usb receptacle；舵机接口用 servo 接口；",
+    mains
+      ? "- 板框严格按需求给的上限（如 50x50），不要自动放大；最多 48 个器件；"
+      : "- 器件 ≥28 个时板框用 100x80，否则 80x60；最多 48 个器件；",
+    ...(mains
+      ? [
+          "- 市电板禁止出现 USB-C / 锂电 / ESP32 等无关器件；",
+          "- 隔离变压器用 Device:Transformer_1P_SS（定制件，服务端补占位封装），反馈用 Isolator:PC817 + Reference_Voltage:TL431DBZ；",
+        ]
+      : [
+          "- 稳压器优先 SOT-23-5 的 LDO（如 AP2112K），避免带散热焊盘的 QFN/WSON；",
+          "- 屏幕优先 4 脚 I2C OLED 模块（SCL/SDA/VCC/GND）；30 脚裸屏/并口屏需要额外驱动电路，不要选；",
+        ]),
+    "- 必须输出 parts 数组，不允许输出 blockers / status / design_notes / firmware 等字段。",
+    "",
+    `通用件（无需检索，服务端回填引脚与封装）：${genericPartLibIds(domain).join("、")}`,
+    "",
+    ...boardRulesLines(domain),
+  ];
+}
+
+/** 系统提示词：工具调用次数/轮数不设上限，只受整段选型的时间上限约束 */
+export function buildAgentSystemPrompt(
+  domain: DesignDomain = "low-voltage",
+  options: { huaqiuSearch?: boolean } = {},
+): string {
+  const lines = agentPromptLines(domain);
+  if (options.huaqiuSearch) {
+    // 插在「硬性规则」之前：先讲清网络候选的用法，再给板级规则
+    const anchor = lines.findIndex((line) => line.startsWith("硬性规则"));
+    const extra = [
+      "网络器件库（本机库里没有的料）：",
+      "- search_parts 的结果里可能带 networkResults（candidateId、厂商、料号、封装、是否有 EDA 模型）；这些器件还没有下载到本机，不能直接写进 parts；",
+      "- 确定要用时调用 import_part(candidateId)：会下载 KiCad 符号/封装、重建索引并试跑校验，成功返回 libId 和引脚表；",
+      "- 每次生成有下载配额（管理后台可配），优先用本机库与通用件，配额留给确实搜不到的器件；",
+      "- import_part 返回 libId 后，写 parts 时直接用它，引脚号以返回的引脚表为准。",
+      "",
+    ];
+    lines.splice(anchor >= 0 ? anchor : lines.length, 0, ...extra);
+  }
+  return lines.join("\n");
+}
+
+/** 低压缩略（默认域）的系统提示词，保持与既有调用/测试兼容 */
+export const KICAD_AGENT_SYSTEM_PROMPT = buildAgentSystemPrompt("low-voltage");
+
+function textOf(message: AIMessage): string {
+  const content = message.content as unknown;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part === "string" ? part : (part as { text?: string })?.text ?? ""))
+      .join("");
+  }
+  return "";
+}
+
+function addUsage(total: AgentUsage, message: AIMessage): void {
+  const usage = (message as unknown as { usage_metadata?: Record<string, unknown> }).usage_metadata ?? {};
+  total.inputTokens += Number(usage.input_tokens ?? 0) || 0;
+  total.outputTokens += Number(usage.output_tokens ?? 0) || 0;
+  total.totalTokens += Number(usage.total_tokens ?? 0) || 0;
+}
+
+async function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function runTool(
+  name: string,
+  args: Record<string, unknown>,
+  state: {
+    fetchCalls: number;
+    maxFetches: number;
+    /** 网络库下载配额（来自管理后台） */
+    downloads: number;
+    maxDownloads: number;
+  },
+): Promise<{ output: string; record: ToolCallRecord }> {
+  try {
+    if (name === "search_parts") {
+      const output = await searchPartsMergedTool(
+        String(args.query ?? ""),
+        Number(args.limit ?? 5),
+        Number(args.minPins ?? 0),
+      );
+      const parsed = JSON.parse(output) as {
+        results?: unknown[];
+        networkResults?: unknown[];
+        networkError?: string;
+      };
+      const local = Array.isArray(parsed.results) ? parsed.results.length : 0;
+      const network = Array.isArray(parsed.networkResults) ? parsed.networkResults.length : 0;
+      const summary = [
+        local ? `本地 ${local} 个` : "",
+        network ? `网络 ${network} 个` : "",
+        !local && !network ? "无命中，已给建议" : "",
+        parsed.networkError ? `网络库：${parsed.networkError.slice(0, 40)}` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      return {
+        output,
+        record: { name, args, ok: true, summary: summary || "无命中，已给建议" },
+      };
+    }
+    if (name === "import_part") {
+      const candidateId = String(args.candidateId ?? "");
+      const parsedId = parseCandidateId(candidateId);
+      // 已导入过的器件走缓存，不占下载配额
+      const cached = parsedId ? isPartImported(parsedId.mpn) : false;
+      if (!cached && state.downloads >= state.maxDownloads) {
+        return {
+          output: JSON.stringify({
+            error:
+              state.maxDownloads > 0
+                ? `本次生成最多下载 ${state.maxDownloads} 颗网络器件（管理后台可调）；已导入过的器件重试不占配额`
+                : "本次生成已禁止下载网络器件，请只用本机库里已有的器件",
+          }),
+          record: { name, args, ok: false, summary: "超出下载配额" },
+        };
+      }
+      const output = await importPartTool(candidateId);
+      const parsed = JSON.parse(output) as {
+        ok?: boolean;
+        error?: string;
+        libId?: string;
+        fromCache?: boolean;
+      };
+      if (parsed.ok && !parsed.fromCache) state.downloads += 1;
+      return {
+        output,
+        record: {
+          name,
+          args,
+          ok: Boolean(parsed.ok),
+          summary: parsed.ok
+            ? `已导入 ${parsed.libId ?? candidateId}${parsed.fromCache ? "（缓存）" : ""}`
+            : (parsed.error ?? "导入失败").slice(0, 80),
+        },
+      };
+    }
+    if (name === "fetch_lcsc_part") {
+      const lcscId = String(args.lcscId ?? "");
+      if (state.fetchCalls >= state.maxFetches) {
+        return {
+          output: JSON.stringify({ error: `本次生成最多转换 ${state.maxFetches} 个 LCSC 料号` }),
+          record: { name, args, ok: false, summary: "超出转换预算" },
+        };
+      }
+      state.fetchCalls += 1;
+      const output = await fetchLcscPartTool(lcscId);
+      const parsed = JSON.parse(output) as { ok?: boolean; error?: string; libId?: string };
+      return {
+        output,
+        record: {
+          name,
+          args,
+          ok: Boolean(parsed.ok),
+          summary: parsed.ok ? `已入库 ${parsed.libId ?? lcscId}` : (parsed.error ?? "转换失败").slice(0, 80),
+        },
+      };
+    }
+    if (name === "get_part") {
+      const output = getPartTool(String(args.libId ?? ""));
+      const parsed = JSON.parse(output) as { error?: string; pinCount?: number };
+      return {
+        output,
+        record: {
+          name,
+          args,
+          ok: !parsed.error,
+          summary: parsed.error ? parsed.error.slice(0, 80) : `引脚 ${parsed.pinCount ?? "?"} 个`,
+        },
+      };
+    }
+    return {
+      output: JSON.stringify({ error: `未知工具 ${name}` }),
+      record: { name, args, ok: false, summary: "未知工具" },
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      output: JSON.stringify({ error: `工具执行失败：${message}` }),
+      record: { name, args, ok: false, summary: message.slice(0, 80) },
+    };
+  }
+}
+
+export interface AgentOptions {
+  /** 整个工具循环的墙钟上限，超时抛错（不再回退一次性检索，默认 5 分钟） */
+  deadlineMs?: number;
+  onTool?: (record: ToolCallRecord) => void;
+  /** 预规划出来的功能块清单：作为必须覆盖的检查表塞进系统提示词 */
+  blocks?: FunctionalBlock[];
+  /** 设计域：市电板与低压板的板级规则、通用件、电源网完全不同 */
+  domain?: DesignDomain;
+  /** 器件选型过程日志：同时打到服务端控制台和硬件任务日志（给用户看） */
+  onLog?: (line: string) => void;
+  /** 每步模型调用的用量回调：选型超时/失败时也靠它把已消耗的 token 记下来 */
+  onUsage?: (call: HardwareTokenCall) => void;
+  /** 用户停止任务时中断模型调用与工具循环 */
+  signal?: AbortSignal;
+}
+
+/** 把功能块清单渲染成「必须逐个检索并落地」的检查表 */
+export function renderBlockChecklist(blocks: FunctionalBlock[] | undefined): string {
+  if (!blocks?.length) return "";
+  const lines = [
+    "本次需求必须覆盖的功能块（逐块检索并落地，缺一个都算不合格）：",
+    ...blocks.map(
+      (block, index) =>
+        `${index + 1}. ${block.block} —— ${block.need}（建议检索词：${block.query}，至少 ${block.minPins} 脚）`,
+    ),
+    "每块至少 search_parts 一次；如果命中为空，换更宽的类别词再搜；确认引脚用 get_part。",
+  ];
+  return lines.join("\n");
+}
+
+/** 检索没发生过时最多催几次（每次都会强制模型先调 search_parts） */
+export const MAX_SEARCH_NUDGES = 2;
+/** 收尾输出不是 JSON 时最多催几次 */
+export const MAX_JSON_NUDGES = 2;
+export const JSON_NUDGE_MESSAGE = [
+  "请只输出最终设计 JSON：必须以 { 开头、以 } 结尾，不要 Markdown、表格或解释。",
+  '结构示例：{"name":"x","board":{"width":80,"height":60},"power_nets":["+5V","GND"],"parts":[{"ref":"U1","libId":"Real:Part","value":"x","pins":{"1":"GND"},"nc":[]}]}',
+  "器件只能来自你检索到的候选或通用件；引脚号必须真实存在。",
+].join("\n");
+
+/** 是否还需要催模型去检索：一次都没搜过、且还没催到上限 */
+export function shouldNudgeForSearch(state: { searchCalls: number; nudges: number }): boolean {
+  return state.searchCalls === 0 && state.nudges < MAX_SEARCH_NUDGES;
+}
+
+/** 是否还需要催模型输出 JSON：内容里没有 { 且还没催到上限 */
+export function shouldNudgeForJson(content: string, nudges: number): boolean {
+  return nudges < MAX_JSON_NUDGES && !String(content ?? "").includes("{");
+}
+
+/** 催检索的提示词（作为 HumanMessage 追加到对话里） */
+export const SEARCH_NUDGE_MESSAGE = [
+  "你还没有调用过 search_parts，不能直接输出设计。",
+  "请立刻调用 search_parts，按上面列出的功能块逐个检索（英文类别词），拿到真实 libId 和引脚后再继续。",
+].join("\n");
+
+/**
+ * 跑一轮「模型 + 工具」的选型对话，返回模型最终文本（期望是设计 JSON）。
+ *
+ * 强制第一步检索：
+ *   - 第一次调用用 tool_choice 强制 search_parts（模型若不支持会降级为普通 bindTools）；
+ *   - 运行中若一直没检索就想收尾，追加「先检索」提示最多 MAX_SEARCH_NUDGES 次；
+ *   - 催完仍不检索则抛错（本次生成失败，不再回退一次性检索）。
+ */
+export async function runPartSelectionAgent(
+  config: AppConfig,
+  requirement: string,
+  options: AgentOptions = {},
+): Promise<AgentRunResult> {
+  const modelConfig = getModelConfigForScopeSync("hardware");
+  if (!modelConfig?.modelName) {
+    throw new Error("没有可用的硬件模型，请先在管理后台启用模型");
+  }
+  const modelName = modelConfig.modelName;
+  // 墙钟上限来自管理后台「运行配置」；未显式传 deadlineMs 时用配置值（默认 600 秒）
+  const settings = getHardwareSettingsSync();
+  const configuredDeadlineMs = Math.max(
+    60_000,
+    Math.min(1_800_000, settings.specAgentDeadlineSeconds * 1000),
+  );
+  const startedAt = Date.now();
+  const deadlineMs = Math.max(60_000, options.deadlineMs ?? configuredDeadlineMs);
+  const deadline = startedAt + deadlineMs;
+  const elapsedSeconds = (): number => Math.round((Date.now() - startedAt) / 1000);
+  /** 同时打控制台与任务日志：用户能在「生成日志」里看到选型过程 */
+  const emitLog = (message: string, level: "info" | "warn" = "info"): void => {
+    const line = `[kicad-agent] ${message}`;
+    if (level === "warn") console.warn(line);
+    else console.log(line);
+    try {
+      options.onLog?.(message);
+    } catch {
+      // 日志失败不影响生成
+    }
+  };
+
+  const tools = createPartTools();
+  const baseLlm = createModel(config, modelName, { temperature: 0, maxTokens: 8000 });
+  const autoBound = baseLlm.bindTools(tools);
+  // 强制 search_parts：不支持 tool_choice 的服务端会报错，下面会降级
+  const forcedBound = baseLlm.bindTools(tools, {
+    tool_choice: { type: "function", function: { name: "search_parts" } },
+  } as never);
+
+  const messages: BaseMessage[] = [
+    new SystemMessage(
+      buildAgentSystemPrompt(options.domain ?? "low-voltage", {
+        huaqiuSearch: settings.huaqiuSearchEnabled && settings.partDownloadQuota > 0,
+      }),
+    ),
+    new HumanMessage(`用户需求：\n${requirement}`),
+  ];
+
+  const usage: AgentUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+  const log: ToolCallRecord[] = [];
+  let toolCalls = 0;
+  let searchCalls = 0;
+  let nudges = 0;
+  let jsonNudges = 0;
+  let forceNext = true;
+  const fetchState = {
+    fetchCalls: 0,
+    maxFetches: 2,
+    downloads: 0,
+    maxDownloads: settings.huaqiuSearchEnabled ? settings.partDownloadQuota : 0,
+  };
+
+  const invokeOnce = async (force: boolean): Promise<AIMessage> => {
+    const runner = force ? forcedBound : autoBound;
+    assertNotCancelled(options.signal);
+    try {
+      return (await runner.invoke(messages, { signal: options.signal })) as AIMessage;
+    } catch (err) {
+      if (options.signal?.aborted) throw new HardwareJobCancelledError();
+      if (!isTransientModelError(err)) throw err;
+      await sleep(1000);
+      return (await runner.invoke(messages, { signal: options.signal })) as AIMessage;
+    }
+  };
+
+  for (let step = 1; ; step += 1) {
+    assertNotCancelled(options.signal);
+    if (Date.now() > deadline) {
+      throw new Error(
+        `器件选型超时（已用 ${elapsedSeconds()}s，上限 ${Math.round(deadlineMs / 1000)}s）：可在管理后台调大「选型时间上限」后重试`,
+      );
+    }
+    let response: AIMessage;
+    if (forceNext) {
+      try {
+        response = await invokeOnce(true);
+      } catch (err) {
+        if (options.signal?.aborted || err instanceof HardwareJobCancelledError) throw err;
+        // 有些网关不支持 tool_choice，降级为普通调用（后面还有 nudge 兜底）
+        emitLog(
+          `器件选型：模型不支持强制工具调用，已降级为普通调用：${err instanceof Error ? err.message : err}`,
+          "warn",
+        );
+        response = await invokeOnce(false);
+      }
+      forceNext = false;
+    } else {
+      response = await invokeOnce(false);
+    }
+    addUsage(usage, response);
+    try {
+      // 逐步记账：工具循环后面超时/不收敛也不会把这几十步的 token 丢掉
+      options.onUsage?.(tokenCallFromMessage(response, "kicad_part_selection", modelName));
+    } catch {
+      // 记账失败不影响选型
+    }
+    messages.push(response);
+
+    const calls = response.tool_calls ?? [];
+    emitLog(
+      `器件选型第 ${step} 步：调用 ${calls.length} 个工具，已用 ${elapsedSeconds()}s`,
+    );
+
+    if (!calls.length) {
+      if (shouldNudgeForSearch({ searchCalls, nudges })) {
+        nudges += 1;
+        emitLog(`器件选型：模型未检索就想收尾，已提醒第 ${nudges} 次`, "warn");
+        messages.push(new HumanMessage(SEARCH_NUDGE_MESSAGE));
+        continue;
+      }
+      if (searchCalls === 0) {
+        throw new Error("模型始终没有调用 search_parts，放弃工具循环");
+      }
+      // 收尾输出不是 JSON（模型爱写方案/表格）时，先把格式掰回来再决定是否回退
+      if (shouldNudgeForJson(textOf(response), jsonNudges)) {
+        jsonNudges += 1;
+        emitLog(`器件选型：模型输出不是 JSON，已提醒第 ${jsonNudges} 次`, "warn");
+        messages.push(new HumanMessage(JSON_NUDGE_MESSAGE));
+        continue;
+      }
+      return {
+        content: textOf(response),
+        model: modelName,
+        usage,
+        steps: step,
+        toolCalls,
+        log,
+      };
+    }
+
+    for (const call of calls) {
+      toolCalls += 1;
+      if (call.name === "search_parts") searchCalls += 1;
+      const { output, record } = await runTool(call.name, (call.args ?? {}) as Record<string, unknown>, fetchState);
+      log.push(record);
+      try {
+        options.onTool?.(record);
+      } catch {
+        // 回调失败不影响主流程
+      }
+      messages.push(
+        new ToolMessage({
+          content: output,
+          tool_call_id: call.id ?? `tool-${toolCalls}`,
+          name: call.name,
+        }),
+      );
+    }
+  }
+
+      throw new Error(`模型在时间上限内没有收敛（工具调用 ${toolCalls} 次）`);
+}

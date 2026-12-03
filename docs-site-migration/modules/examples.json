@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "examples",
+  "title": "示例产品",
+  "description": "基于参考库的 ESP32 产品方案示例：天气钟、环境节点、显示节点、舵机控制、WS2812B 灯带。",
+  "sidebar": [
+    "/examples",
+    "/examples/esp32-weather-clock",
+    "/examples/esp32-env-sensor",
+    "/examples/esp32-display-node",
+    "/examples/esp32-servo-controller",
+    "/examples/esp32-ws2812-controller"
+  ]
+}

@@ -1,0 +1,163 @@
+/*
+ * highlight.js 语法高亮配色（亮色 / 暗色两套）
+ *
+ * 替代 highlight.js 内置的单一亮色主题 github.css：内置主题的
+ * .hljs 固定使用深色文字，在暗色模式下叠在深色代码块上几乎不可见。
+ * 这里把颜色收敛成 CSS 变量，暗色主题下自动切换为 GitHub Dark 色板。
+ */
+
+:root {
+  /* 浅色底代码配色（GitHub Light） */
+  --code-bg: #f6f8fa;
+  --code-fg: #24292e;
+  --code-keyword: #d73a49;
+  --code-entity: #6f42c1;
+  --code-constant: #005cc5;
+  --code-string: #032f62;
+  --code-variable: #e36209;
+  --code-comment: #6a737d;
+  --code-tag: #22863a;
+  --code-bullet: #735c0f;
+  --code-addition-fg: #22863a;
+  --code-addition-bg: #f0fff4;
+  --code-deletion-fg: #b31d28;
+  --code-deletion-bg: #ffeef0;
+}
+
+/*
+ * 深色底代码配色（GitHub Dark），用于两个场景：
+ * 1. 暗色主题下的所有代码块；
+ * 2. 用户气泡内的代码块——气泡本身是深色底，两种主题下都固定用亮色色板。
+ */
+[data-theme="dark"],
+.message.user .content .code-block {
+  --code-bg: #161b26;
+  --code-fg: #c9d1d9;
+  --code-keyword: #ff7b72;
+  --code-entity: #d2a8ff;
+  --code-constant: #79c0ff;
+  --code-string: #a5d6ff;
+  --code-variable: #ffa657;
+  --code-comment: #8b949e;
+  --code-tag: #7ee787;
+  --code-bullet: #f2cc60;
+  --code-addition-fg: #aff5b4;
+  --code-addition-bg: #033a16;
+  --code-deletion-fg: #ffdcd7;
+  --code-deletion-bg: #67060c;
+}
+
+/* 保留 highlight.js 主题里与配色无关的基础排版（代码块横向滚动） */
+pre code.hljs {
+  display: block;
+  overflow-x: auto;
+}
+
+.hljs {
+  color: var(--code-fg);
+  background: transparent;
+}
+
+/* 深色气泡面板上的注释 / 关键字在原色板上对比度偏低，提亮一档 */
+.message.user .content .code-block {
+  --code-keyword: #ff9b94;
+  --code-comment: #aeb7c4;
+}
+
+.hljs-doctag,
+.hljs-keyword,
+.hljs-meta .hljs-keyword,
+.hljs-template-tag,
+.hljs-template-variable,
+.hljs-type,
+.hljs-variable.language_ {
+  /* prettylights-syntax-keyword */
+  color: var(--code-keyword);
+}
+
+.hljs-title,
+.hljs-title.class_,
+.hljs-title.class_.inherited__,
+.hljs-title.function_ {
+  /* prettylights-syntax-entity */
+  color: var(--code-entity);
+}
+
+.hljs-attr,
+.hljs-attribute,
+.hljs-literal,
+.hljs-meta,
+.hljs-number,
+.hljs-operator,
+.hljs-variable,
+.hljs-selector-attr,
+.hljs-selector-class,
+.hljs-selector-id {
+  /* prettylights-syntax-constant */
+  color: var(--code-constant);
+}
+
+.hljs-regexp,
+.hljs-string,
+.hljs-meta .hljs-string {
+  /* prettylights-syntax-string */
+  color: var(--code-string);
+}
+
+.hljs-built_in,
+.hljs-symbol {
+  /* prettylights-syntax-variable */
+  color: var(--code-variable);
+}
+
+.hljs-comment,
+.hljs-code,
+.hljs-formula {
+  /* prettylights-syntax-comment */
+  color: var(--code-comment);
+}
+
+.hljs-name,
+.hljs-quote,
+.hljs-selector-tag,
+.hljs-selector-pseudo {
+  /* prettylights-syntax-entity-tag */
+  color: var(--code-tag);
+}
+
+.hljs-subst {
+  color: var(--code-fg);
+}
+
+.hljs-section {
+  /* prettylights-syntax-markup-heading */
+  color: var(--code-constant);
+  font-weight: bold;
+}
+
+.hljs-bullet {
+  /* prettylights-syntax-markup-list */
+  color: var(--code-bullet);
+}
+
+.hljs-emphasis {
+  color: var(--code-fg);
+  font-style: italic;
+}
+
+.hljs-strong {
+  color: var(--code-fg);
+  font-weight: bold;
+}
+
+.hljs-addition {
+  /* prettylights-syntax-markup-inserted */
+  color: var(--code-addition-fg);
+  background-color: var(--code-addition-bg);
+}
+
+.hljs-deletion {
+  /* prettylights-syntax-markup-deleted */
+  color: var(--code-deletion-fg);
+  background-color: var(--code-deletion-bg);
+}

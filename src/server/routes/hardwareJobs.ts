@@ -1,0 +1,279 @@
+// 对话内硬件设计（异步任务）接口。
+//
+// 对话卡片点「一键生成硬件」后走这里：建项目 → 入队 → 卡片轮询 job 状态。
+// 真正的生成由 src/hardware/jobs.ts 的 worker 用 KiCad 引擎完成。
+
+import { Router } from "express";
+import { requireAuth, type Session } from "../middleware";
+import { getCurrentHardwareDesign, getHardwareProject } from "../../db/hardware";
+import {
+  createHardwareJob,
+  getHardwareJobForUser,
+  getLatestHardwareJob,
+  listHardwareJobLogs,
+  updateHardwareJob,
+  type HardwareJobRow,
+} from "../../db/hardwareJobs";
+import {
+  enqueueHardwareRevise,
+  HardwareChatError,
+  startHardwareDesignFromBrief,
+} from "../../hardware/chatFlow";
+import { assertKicadQuota, kicadErrorStatus } from "../../hardware/kicadDesign";
+import { cancelHardwareJobRun } from "../../hardware/jobs";
+import { logger } from "../../logger";
+
+// MySQL 的 JSON 列由 mysql2 直接返回对象/数组，只有历史行或手工写入的才是字符串，
+// 两种都要兼容，否则卡片拿不到 spec / kicad_files。
+function parseJson(raw: unknown): unknown {
+  if (raw === null || raw === undefined || raw === "") return null;
+  if (typeof raw === "string") {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  return raw;
+}
+
+function publicJob(job: HardwareJobRow | null) {
+  if (!job) return null;
+  return {
+    id: job.id,
+    projectId: job.project_id,
+    kind: job.kind,
+    status: job.status,
+    phase: job.phase,
+    error: job.error,
+    designId: job.design_id,
+    result: parseJson(job.result_json),
+    createdAt: job.created_at,
+    updatedAt: job.updated_at,
+  };
+}
+
+function publicProject(project: {
+  id: number;
+  name: string;
+  description: string | null;
+  product_id: number | null;
+  status: string;
+  current_design_id: number | null;
+  source_brief_id: string | null;
+  source_conversation_id: number | null;
+  updated_at: string;
+}) {
+  return {
+    id: project.id,
+    name: project.name,
+    description: project.description,
+    productId: project.product_id,
+    status: project.status,
+    currentDesignId: project.current_design_id,
+    sourceBriefId: project.source_brief_id,
+    conversationId: project.source_conversation_id,
+    updatedAt: project.updated_at,
+  };
+}
+
+function errorStatus(err: unknown): number {
+  if (err instanceof HardwareChatError) return err.status;
+  return kicadErrorStatus(err, 500);
+}
+
+export function createHardwareJobsRouter(): Router {
+  const router = Router();
+  router.use(requireAuth);
+
+  /** 对话里点「一键生成硬件」：建项目 + 排队生成 + 落一条卡片消息 */
+  router.post("/chat/start", async (req, res) => {
+    const session = (req as any)._session as Session;
+    const conversationId = Number(req.body?.conversationId);
+    const briefId = String(req.body?.briefId || "").trim();
+    if (!Number.isInteger(conversationId) || conversationId <= 0 || !briefId) {
+      return res.status(400).json({ error: "缺少会话或需求简报" });
+    }
+    try {
+      const result = await startHardwareDesignFromBrief({
+        userId: session.userId,
+        conversationId,
+        briefId,
+        force: Boolean(req.body?.force),
+      });
+      res.status(201).json({
+        project: publicProject(result.project),
+        // 复用已有版本时不再回传历史 job，避免卡片把旧任务的状态当成这次的结果
+        job: result.reusedDesign
+          ? null
+          : publicJob(await getLatestHardwareJob(result.project.id, ["generate", "revise"])),
+        messageId: result.messageId,
+        reusedDesign: result.reusedDesign,
+      });
+    } catch (err) {
+      const status = errorStatus(err);
+      if (status >= 500) logger.error({ err }, "对话内启动硬件设计失败");
+      res.status(status).json({
+        error: err instanceof Error ? err.message : "启动硬件设计失败",
+      });
+    }
+  });
+
+  /** 手动重新生成 / 按对话指令修改 */
+  router.post("/projects/:id/jobs", async (req, res) => {
+    const session = (req as any)._session as Session;
+    const projectId = Number(req.params.id);
+    if (!Number.isInteger(projectId) || projectId <= 0) {
+      return res.status(400).json({ error: "无效的项目 ID" });
+    }
+    try {
+      const project = await getHardwareProject(session.userId, projectId);
+      if (!project) return res.status(404).json({ error: "硬件项目不存在" });
+
+      const rawKind = String(req.body?.kind || "generate");
+      const kind =
+        rawKind === "revise" ? "revise" : rawKind === "preview" ? "preview" : "generate";
+      const instruction = String(req.body?.instruction || "").trim();
+
+      // 预览任务与正式生成互不复用：聊天卡片看的是 generate/revise，
+      // 工作台看的是 preview，混用会让两边的「生成中」指向别的任务。
+      const latest = await getLatestHardwareJob(
+        project.id,
+        kind === "preview" ? ["preview"] : ["generate", "revise"],
+      );
+      if (latest && (latest.status === "queued" || latest.status === "running")) {
+        return res.status(200).json({ job: publicJob(latest), reused: true });
+      }
+
+      await assertKicadQuota(session.userId);
+
+      if (kind === "revise") {
+        const { jobId } = await enqueueHardwareRevise({
+          userId: session.userId,
+          project,
+          instruction,
+          conversationId: project.source_conversation_id ?? null,
+        });
+        const job = await getHardwareJobForUser(jobId, session.userId);
+        return res.status(201).json({ job: publicJob(job) });
+      }
+
+      const prompt =
+        String(req.body?.prompt || "").trim() ||
+        (project.source_prompt || "").trim() ||
+        [project.name, project.description].filter(Boolean).join("\n");
+      if (!prompt) return res.status(400).json({ error: "缺少设计需求" });
+
+      const job = await createHardwareJob({
+        userId: session.userId,
+        projectId: project.id,
+        conversationId: project.source_conversation_id ?? null,
+        kind,
+        prompt: prompt.slice(0, 20_000),
+      });
+      res.status(201).json({ job: publicJob(job) });
+    } catch (err) {
+      const status = errorStatus(err);
+      if (status >= 500) logger.error({ err }, "创建硬件任务失败");
+      res.status(status).json({
+        error: err instanceof Error ? err.message : "创建硬件任务失败",
+      });
+    }
+  });
+
+  /** 生成过程日志（增量）：afterId 之后的新日志 + 当前任务状态，供页面轮询 */
+  router.get("/jobs/:id/logs", async (req, res) => {
+    const session = (req as any)._session as Session;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: "无效的任务 ID" });
+    }
+    const job = await getHardwareJobForUser(id, session.userId);
+    if (!job) return res.status(404).json({ error: "任务不存在" });
+    const afterId = Number(req.query.afterId ?? 0);
+    try {
+      const logs = await listHardwareJobLogs(
+        job.id,
+        Number.isFinite(afterId) ? afterId : 0,
+      );
+      res.json({ job: publicJob(job), logs });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "读取生成日志失败",
+      });
+    }
+  });
+
+  router.get("/jobs/:id", async (req, res) => {
+    const session = (req as any)._session as Session;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: "无效的任务 ID" });
+    }
+    const job = await getHardwareJobForUser(id, session.userId);
+    if (!job) return res.status(404).json({ error: "任务不存在" });
+    res.json({ job: publicJob(job) });
+  });
+
+  router.post("/jobs/:id/cancel", async (req, res) => {
+    const session = (req as any)._session as Session;
+    const id = Number(req.params.id);
+    const job = Number.isInteger(id)
+      ? await getHardwareJobForUser(id, session.userId)
+      : null;
+    if (!job) return res.status(404).json({ error: "任务不存在" });
+    if (job.status !== "queued" && job.status !== "running") {
+      return res.status(409).json({ error: "任务已结束，无法取消" });
+    }
+    await updateHardwareJob(job.id, { status: "cancelled", phase: "cancelled" });
+    // 立刻中断正在跑的任务，让 worker 尽快执行后面的任务（否则新任务会长时间显示"排队中"）
+    cancelHardwareJobRun(job.id);
+    res.json({ ok: true });
+  });
+
+  /** 卡片加载/刷新：项目 + 当前版本（含 KiCad 预览信息）+ 最近任务 */
+  router.get("/projects/:id/card", async (req, res) => {
+    const session = (req as any)._session as Session;
+    const projectId = Number(req.params.id);
+    if (!Number.isInteger(projectId) || projectId <= 0) {
+      return res.status(400).json({ error: "无效的项目 ID" });
+    }
+    try {
+      const project = await getHardwareProject(session.userId, projectId);
+      if (!project) return res.status(404).json({ error: "硬件项目不存在" });
+      const [design, job, previewJob] = await Promise.all([
+        getCurrentHardwareDesign(project.id),
+        // 对话卡片只看正式生成/修改任务；工作台的「生成预览」单独回传
+        getLatestHardwareJob(project.id, ["generate", "revise"]),
+        getLatestHardwareJob(project.id, ["preview"]),
+      ]);
+      res.json({
+        project: publicProject(project),
+        design: design
+          ? {
+              id: design.id,
+              revision: design.revision,
+              status: design.status,
+              description: design.description,
+              designKind: design.design_kind,
+              spec: parseJson(design.spec_json),
+              kicadPreviewId: design.kicad_preview_id,
+              kicadFiles: parseJson(design.kicad_files_json),
+              componentCount: design.component_count,
+              model: design.model,
+              usage: parseJson(design.usage_json),
+              createdAt: design.created_at,
+            }
+          : null,
+        job: publicJob(job),
+        previewJob: publicJob(previewJob),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "加载硬件卡片失败",
+      });
+    }
+  });
+
+  return router;
+}

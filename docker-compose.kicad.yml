@@ -1,0 +1,31 @@
+# 硬件生成 / KiCad 预览部署覆盖文件
+#
+# 用法（在仓库根目录）：
+#   docker compose -f docker-compose.yml -f docker-compose.kicad.yml up -d --build
+#
+# 作用：把 app 镜像切换为带 KiCad 9 + Python venv（traceforge-pcb）+ kicad-cli 的版本，
+# 使 /api/kicad-preview/auto 与硬件生成流程可用。镜像明显更大、首次构建更久。
+# 不需要硬件生成时继续用默认 `docker compose up -d --build` 即可。
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: deploy/kicad-app/Dockerfile
+    # KiCad/Python 生成比普通 API 吃内存，默认 512M 容易 OOM
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+    volumes:
+      # 预览产物（原理图/PCB 渲染/报告）跨重建保留
+      - kicad_previews:/app/data/kicad-previews
+      # 额外库（自建模组 / LCSC / 网路导入）跨重建保留。
+      # 注意：卷一旦存在，镜像里新加的库不会自动出现——app 镜像的 entrypoint 会在
+      # 每次启动时把 /opt/kicad-curated-builtin 合并进来（默认只补缺失文件，
+      # KICAD_CURATED_SYNC_FORCE=1 时覆盖同名文件；KICAD_CURATED_SYNC=0 跳过）。
+      - kicad_curated:/app/data/kicad-curated
+
+volumes:
+  kicad_previews:
+  kicad_curated:

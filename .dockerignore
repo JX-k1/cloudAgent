@@ -1,0 +1,21 @@
+node_modules
+dist
+frontend
+public
+.env
+.git
+.gitignore
+*.md
+Dockerfile
+docker-compose.yml
+.dockerignore
+coverage
+.cache
+tmp
+pip-*
+# 测试记录（截图/报告/历史产物），不进运行时镜像
+test-report
+# KiCad 生成器运行时：Windows venv 与预览工作区在 Linux 镜像里无用且占空间
+deploy/kicad-generator/.venv
+deploy/kicad-generator/previews
+deploy/kicad-generator/build

@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>保存版本 CTA 预览</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+:root {
+  --bg: #ffffff;
+  --bg-secondary: #f8f9fb;
+  --bg-tertiary: #f1f3f6;
+  --border: #e5e7eb;
+  --text: #1f2937;
+  --text-secondary: #6b7280;
+  --text-muted: #9ca3af;
+  --accent: #4f46e5;
+  --accent-light: #eef2ff;
+  --accent-hover: #4338ca;
+  --danger: #ef4444;
+  --danger-light: #fef2f2;
+  --success: #22c55e;
+  --success-light: #f0fdf4;
+  --warning: #f59e0b;
+  --warning-light: #fffbeb;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.06);
+  --shadow-lg: 0 4px 16px rgba(0, 0, 0, 0.08);
+}
+[data-theme="dark"] {
+  --bg: #0f1117;
+  --bg-secondary: #1a1d2e;
+  --bg-tertiary: #141725;
+  --border: #2a2d3e;
+  --text: #e4e6ed;
+  --text-secondary: #9ca3b8;
+  --text-muted: #6b7187;
+  --accent: #818cf8;
+  --accent-light: rgba(99, 102, 241, 0.12);
+  --accent-hover: #6366f1;
+  --danger: #f87171;
+  --danger-light: rgba(248, 113, 113, 0.1);
+  --success: #34d399;
+  --success-light: rgba(52, 211, 153, 0.1);
+  --warning: #fbbf24;
+  --warning-light: rgba(251, 191, 36, 0.1);
+  --shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  --shadow-lg: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+
+body {
+  background: #eef0f4;
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans SC", sans-serif;
+  padding: 24px;
+  line-height: 1.5;
+}
+.wrap { display: flex; gap: 24px; align-items: flex-start; }
+.card { flex: 1; max-width: 720px; background: var(--bg); border-radius: 14px; padding: 18px; box-shadow: var(--shadow); color: var(--text); }
+.caption { margin-bottom: 10px; font-size: 12px; color: #6b7280; font-weight: 600; }
+
+/* ---- 以下为 HardwareKicadPanel.vue 中新增/相关的样式 ---- */
+.hw-kicad-toolbar {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 12px; padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid var(--border);
+}
+.hw-kicad-toolbar-title strong { display: block; margin-bottom: 3px; font-size: 16px; }
+.hw-kicad-toolbar span { color: var(--text-muted); font-size: 12px; }
+.hw-kicad-toolbar-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 3px; }
+.hw-kicad-toolbar-heading strong { margin-bottom: 0; }
+
+.hw-kicad-toolbar-title .hw-kicad-unsaved {
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
+  border-radius: 999px;
+  background: var(--warning-light);
+  color: var(--warning);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.7;
+  letter-spacing: 0.02em;
+}
+
+.hw-kicad-save-cta {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 14px;
+  margin-bottom: 12px; padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+  border-left: 3px solid var(--accent);
+  border-radius: 12px;
+  background: linear-gradient(100deg, color-mix(in srgb, var(--accent) 9%, var(--bg)) 0%, var(--bg) 72%);
+  animation: hw-cta-in 0.28s ease-out;
+}
+.hw-kicad-save-cta-copy { display: flex; flex-direction: column; gap: 2px; flex: 1 1 240px; min-width: 0; }
+.hw-kicad-save-cta-copy strong { color: var(--text); font-size: 13.5px; font-weight: 700; }
+.hw-kicad-save-cta-copy span { color: var(--text-secondary); font-size: 12px; line-height: 1.55; }
+.hw-kicad-save-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex: none;
+  height: 40px; padding: 0 22px; border: 1px solid transparent; border-radius: 10px;
+  background: var(--accent); color: #fff; font-family: inherit; font-size: 14px; font-weight: 700;
+  line-height: 1; white-space: nowrap; cursor: pointer;
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 32%, transparent);
+  transition: background 0.2s, transform 0.15s, box-shadow 0.2s;
+}
+.hw-kicad-save-btn svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.hw-kicad-save-btn:hover:not(:disabled) { background: var(--accent-hover); transform: translateY(-1px); box-shadow: 0 9px 22px color-mix(in srgb, var(--accent) 38%, transparent); }
+@keyframes hw-cta-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+
+/* 预览区（近似真实样式，用于判断 CTA 的视觉权重） */
+.hw-kicad-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.hw-kicad-chips span { padding: 6px 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-secondary); }
+.hw-kicad-chips small { display: block; color: var(--text-muted); font-size: 10px; }
+.hw-kicad-chips strong { font-size: 13px; }
+.hw-kicad-tabs { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; border-bottom: 1px solid var(--border); }
+.hw-kicad-tabs button { height: 30px; padding: 0 12px; border: none; border-bottom: 2px solid transparent; background: none; color: var(--text-muted); font-family: inherit; font-size: 12.5px; cursor: pointer; }
+.hw-kicad-tabs button.active { border-bottom-color: var(--accent); color: var(--accent); font-weight: 600; }
+.hw-kicad-tabs span { margin-left: auto; color: var(--text-muted); font-size: 11px; }
+.hw-kicad-stage { height: 210px; border: 1px solid var(--border); border-radius: 10px; background:
+  repeating-linear-gradient(45deg, var(--bg-secondary) 0 10px, var(--bg-tertiary) 10px 20px);
+  display: flex; align-items: center; justify-content: center; color: var(--text-muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card" id="light">
+    <div class="caption">浅色主题（生成成功后）</div>
+    <div class="hw-kicad-panel">
+      <div class="hw-kicad-toolbar">
+        <div class="hw-kicad-toolbar-title">
+          <div class="hw-kicad-toolbar-heading">
+            <strong>KiCad 设计</strong>
+            <span class="hw-kicad-unsaved">未保存</span>
+          </div>
+          <span>自动编译 · 扩板 · AI 修复</span>
+        </div>
+      </div>
+
+      <div class="hw-kicad-save-cta">
+        <div class="hw-kicad-save-cta-copy">
+          <strong>预览已生成，还没有保存成版本</strong>
+          <span>保存后才会写入版本历史，可导出制造文件、对比历史版本、发送到本地 KiCad 继续细化。</span>
+        </div>
+        <button class="hw-kicad-save-btn" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z" />
+            <path d="M8 3v6h8V3M8 21v-7h8v7" />
+          </svg>
+          保存版本
+        </button>
+      </div>
+
+      <div class="hw-kicad-chips">
+        <span><small>器件</small><strong>32</strong></span>
+        <span><small>板框</small><strong>50×50</strong></span>
+        <span><small>DRC</small><strong>0</strong></span>
+        <span><small>未连接</small><strong>2</strong></span>
+      </div>
+      <div class="hw-kicad-tabs">
+        <button class="active">原理图</button>
+        <button>PCB</button>
+        <button>文件</button>
+        <span>deepseek-v3 · 本次 386k tokens</span>
+      </div>
+      <div class="hw-kicad-stage">原理图预览</div>
+    </div>
+  </div>
+
+  <div class="card" data-theme="dark">
+    <div class="caption">深色主题（生成成功后）</div>
+    <div class="hw-kicad-panel">
+      <div class="hw-kicad-toolbar">
+        <div class="hw-kicad-toolbar-title">
+          <div class="hw-kicad-toolbar-heading">
+            <strong>KiCad 设计</strong>
+            <span class="hw-kicad-unsaved">未保存</span>
+          </div>
+          <span>自动编译 · 扩板 · AI 修复</span>
+        </div>
+      </div>
+
+      <div class="hw-kicad-save-cta">
+        <div class="hw-kicad-save-cta-copy">
+          <strong>预览已生成，还没有保存成版本</strong>
+          <span>保存后才会写入版本历史，可导出制造文件、对比历史版本、发送到本地 KiCad 继续细化。</span>
+        </div>
+        <button class="hw-kicad-save-btn" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z" />
+            <path d="M8 3v6h8V3M8 21v-7h8v7" />
+          </svg>
+          保存版本
+        </button>
+      </div>
+
+      <div class="hw-kicad-chips">
+        <span><small>器件</small><strong>32</strong></span>
+        <span><small>板框</small><strong>50×50</strong></span>
+        <span><small>DRC</small><strong>0</strong></span>
+        <span><small>未连接</small><strong>2</strong></span>
+      </div>
+      <div class="hw-kicad-tabs">
+        <button class="active">原理图</button>
+        <button>PCB</button>
+        <button>文件</button>
+        <span>deepseek-v3 · 本次 386k tokens</span>
+      </div>
+      <div class="hw-kicad-stage">原理图预览</div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

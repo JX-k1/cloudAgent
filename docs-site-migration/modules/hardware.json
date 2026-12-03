@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "hardware",
+  "title": "硬件设计",
+  "description": "2 层板设计流程、参考设计库、布局与电源约束、DRC 与制造文件验证边界。",
+  "sidebar": [
+    "/hardware",
+    "/hardware/overview",
+    "/hardware/reference-library",
+    "/hardware/design-guidelines",
+    "/hardware/verification"
+  ]
+}

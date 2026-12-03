@@ -1,0 +1,147 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1000" viewBox="0 0 1800 1000">
+  <style>
+    text { font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif; }
+    .t  { font-size: 34px; font-weight: 700; }
+    .st { font-size: 19px; }
+    .pt { font-size: 21px; font-weight: 700; }
+    .h  { font-size: 20px; font-weight: 700; }
+    .b  { font-size: 17px; }
+    .s  { font-size: 15px; }
+    .xs { font-size: 14px; }
+  </style>
+
+  <defs>
+    <marker id="g" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#4B5563"/>
+    </marker>
+    <marker id="gs" markerWidth="10" markerHeight="10" refX="1" refY="5" orient="auto">
+      <path d="M10,0 L0,5 L10,10 z" fill="#4B5563"/>
+    </marker>
+    <marker id="p" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#8B5CF6"/>
+    </marker>
+    <marker id="ps" markerWidth="10" markerHeight="10" refX="1" refY="5" orient="auto">
+      <path d="M10,0 L0,5 L10,10 z" fill="#8B5CF6"/>
+    </marker>
+    <marker id="o" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#F59E0B"/>
+    </marker>
+    <marker id="os" markerWidth="10" markerHeight="10" refX="1" refY="5" orient="auto">
+      <path d="M10,0 L0,5 L10,10 z" fill="#F59E0B"/>
+    </marker>
+  </defs>
+
+  <rect width="100%" height="100%" fill="#FFFFFF"/>
+
+  <!-- title -->
+  <text x="50" y="56" class="t" fill="#0F172A">Cloud Agent × KiCad 本地优先架构</text>
+  <text x="52" y="94" class="st" fill="#6B7280">本地工程是真相 · 云端只做编排 · 华秋云按需接入 · 无验收人靠自动门禁</text>
+
+  <!-- ================= 本地 ================= -->
+  <rect x="50" y="130" width="750" height="670" rx="18" fill="#F8FAFC" stroke="#94A3B8" stroke-width="2"/>
+  <text x="70" y="162" class="pt" fill="#334155">本地（用户电脑）</text>
+
+  <!-- browser -->
+  <rect x="80" y="180" width="690" height="85" rx="12" fill="#EEF2FF" stroke="#6366F1" stroke-width="2"/>
+  <text x="100" y="212" class="h" fill="#312E81">浏览器 Web 工作台</text>
+  <text x="100" y="244" class="b" fill="#3730A3">对话 · 原理图/PCB 预览 · diff 确认 · 版本与回滚</text>
+
+  <!-- kicad -->
+  <rect x="80" y="295" width="280" height="135" rx="12" fill="#FDF2F8" stroke="#EC4899" stroke-width="2"/>
+  <text x="98" y="325" class="h" fill="#831843">KiCad 10 桌面</text>
+  <text x="98" y="358" class="s" fill="#9D174D">.kicad_pro / .kicad_sch / .kicad_pcb</text>
+  <text x="98" y="388" class="s" fill="#9D174D">IPC API 服务已启用</text>
+  <text x="98" y="418" class="s" fill="#9D174D">PCB 编辑器打开</text>
+
+  <!-- files -->
+  <rect x="80" y="460" width="280" height="110" rx="12" fill="#F1F5F9" stroke="#64748B" stroke-width="2"/>
+  <text x="98" y="492" class="h" fill="#0F172A">工程文件 + 库</text>
+  <text x="98" y="522" class="s" fill="#475569">${KIPRJMOD} 相对库表</text>
+  <text x="98" y="550" class="s" fill="#475569">唯一真相源 · 改前备份</text>
+
+  <!-- connector -->
+  <rect x="400" y="295" width="370" height="205" rx="12" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+  <text x="420" y="325" class="h" fill="#075985">KiCad 连接器</text>
+  <text x="420" y="358" class="b" fill="#0C4A6E">出站 WSS · 设备配对码</text>
+  <text x="420" y="390" class="b" fill="#0C4A6E">IPC 客户端（kipy）</text>
+  <text x="420" y="422" class="b" fill="#0C4A6E">文件读写 · 备份 / 回滚</text>
+  <text x="420" y="454" class="b" fill="#0C4A6E">策略 · 审计 · 方法白名单</text>
+
+  <!-- privacy -->
+  <rect x="80" y="600" width="690" height="120" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2" stroke-dasharray="10 7"/>
+  <text x="100" y="630" class="h" fill="#334155">隐私默认</text>
+  <text x="100" y="662" class="b" fill="#475569">只上报名称 + 路径哈希；工程内容按项目授权；原始文件仅分享/生成时上传</text>
+  <text x="100" y="692" class="b" fill="#475569">可撤回授权 · 可删除快照 · 遥测默认关闭</text>
+
+  <text x="80" y="762" class="s" fill="#64748B">范围：P0 连接器 → P1 只读 → P2 写操作</text>
+  <text x="80" y="786" class="s" fill="#64748B">断网时仍可只读与本地检查</text>
+
+  <!-- ================= 云端 ================= -->
+  <rect x="850" y="130" width="550" height="670" rx="18" fill="#FAF5FF" stroke="#8B5CF6" stroke-width="2"/>
+  <text x="870" y="162" class="pt" fill="#4C1D95">云端 · Cloud Agent</text>
+
+  <rect x="880" y="180" width="490" height="85" rx="12" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+  <text x="900" y="212" class="h" fill="#4C1D95">接入层</text>
+  <text x="900" y="244" class="b" fill="#5B21B6">WSS 网关 · HTTPS API · 设备配对 · SSE</text>
+
+  <rect x="880" y="295" width="490" height="145" rx="12" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2"/>
+  <text x="900" y="325" class="h" fill="#4C1D95">Agent 编排 + 工具网关</text>
+  <text x="900" y="358" class="b" fill="#5B21B6">工具循环 · 计划生成 · Schema 校验</text>
+  <text x="900" y="390" class="b" fill="#5B21B6">权限校验 · diff 确认 · 作业调度</text>
+  <text x="900" y="422" class="b" fill="#5B21B6">只产 Ops，不在云端改文件</text>
+
+  <rect x="880" y="470" width="490" height="120" rx="12" fill="#F5F3FF" stroke="#A78BFA" stroke-width="2"/>
+  <text x="900" y="500" class="h" fill="#4C1D95">治理层</text>
+  <text x="900" y="532" class="b" fill="#5B21B6">会话 · 审计 · 配额 · 设备/项目管理</text>
+  <text x="900" y="564" class="b" fill="#5B21B6">快照（可选）· 授权</text>
+
+  <rect x="880" y="620" width="490" height="100" rx="12" fill="#F5F3FF" stroke="#A78BFA" stroke-width="2"/>
+  <text x="900" y="650" class="h" fill="#4C1D95">协作层</text>
+  <text x="900" y="682" class="b" fill="#5B21B6">分享页 · 团队评审 · 版本对比</text>
+
+  <text x="880" y="762" class="s" fill="#6D28D9">不直接访问用户磁盘 · 默认不保存原始工程</text>
+  <text x="880" y="786" class="s" fill="#6D28D9">所有写操作经连接器执行并可回滚</text>
+
+  <!-- ================= 外部能力 ================= -->
+  <rect x="1450" y="180" width="310" height="120" rx="14" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="2"/>
+  <text x="1470" y="212" class="h" fill="#4C1D95">LLM 提供方</text>
+  <text x="1470" y="244" class="b" fill="#5B21B6">OpenAI 兼容接口</text>
+  <text x="1470" y="276" class="b" fill="#5B21B6">多模型 · Key 仅存服务端</text>
+
+  <rect x="1450" y="340" width="310" height="230" rx="14" fill="#FFF7ED" stroke="#F59E0B" stroke-width="2" stroke-dasharray="10 7"/>
+  <text x="1470" y="372" class="h" fill="#92400E">华秋云（可选）</text>
+  <text x="1470" y="404" class="s" fill="#92400E">器件搜索 kiapi</text>
+  <text x="1470" y="436" class="s" fill="#92400E">符号 / 封装 componentV2</text>
+  <text x="1470" y="468" class="s" fill="#92400E">原理图生成 CopilotKit</text>
+  <text x="1470" y="500" class="s" fill="#92400E">报价 / DFM</text>
+  <text x="1470" y="538" class="xs" fill="#B45309">失败可降级，不作为唯一路径</text>
+
+  <rect x="1450" y="610" width="310" height="100" rx="14" fill="#F8FAFC" stroke="#64748B" stroke-width="2" stroke-dasharray="10 7"/>
+  <text x="1470" y="642" class="h" fill="#0F172A">kicad-cli 容器（可选）</text>
+  <text x="1470" y="674" class="s" fill="#475569">分享页渲染 / CI 批量检查</text>
+  <text x="1470" y="700" class="s" fill="#475569">不参与实时编辑</text>
+
+  <!-- ================= arrows ================= -->
+  <line x1="772" y1="222" x2="876" y2="222" stroke="#4B5563" stroke-width="3" marker-end="url(#g)" marker-start="url(#gs)"/>
+  <text x="824" y="210" class="xs" fill="#6B7280" text-anchor="middle">HTTPS / SSE</text>
+
+  <line x1="772" y1="390" x2="876" y2="250" stroke="#4B5563" stroke-width="3" marker-end="url(#g)" marker-start="url(#gs)"/>
+
+  <line x1="1125" y1="267" x2="1125" y2="293" stroke="#4B5563" stroke-width="3" marker-end="url(#g)" marker-start="url(#gs)"/>
+  <line x1="1125" y1="442" x2="1125" y2="468" stroke="#4B5563" stroke-width="3" marker-end="url(#g)" marker-start="url(#gs)"/>
+  <line x1="1125" y1="592" x2="1125" y2="618" stroke="#4B5563" stroke-width="3" marker-end="url(#g)" marker-start="url(#gs)"/>
+
+  <line x1="1372" y1="330" x2="1448" y2="250" stroke="#8B5CF6" stroke-width="3" marker-end="url(#p)" marker-start="url(#ps)"/>
+  <line x1="1372" y1="400" x2="1448" y2="450" stroke="#F59E0B" stroke-width="3" marker-end="url(#o)" marker-start="url(#os)"/>
+
+  <line x1="402" y1="340" x2="364" y2="340" stroke="#4B5563" stroke-width="3" marker-end="url(#g)" marker-start="url(#gs)"/>
+  <text x="383" y="330" class="xs" fill="#6B7280" text-anchor="middle">IPC</text>
+
+  <line x1="402" y1="470" x2="364" y2="505" stroke="#4B5563" stroke-width="3" marker-end="url(#g)" marker-start="url(#gs)"/>
+
+  <!-- footer -->
+  <line x1="50" y1="850" x2="1750" y2="850" stroke="#E5E7EB" stroke-width="1"/>
+  <text x="50" y="880" class="s" fill="#6B7280">图例：实线 = 本期（P0–P2）；虚线 = 可选/后续（P3+）；橙色 = 第三方能力</text>
+  <text x="50" y="910" class="s" fill="#6B7280">原则：KiCad 是板级真相；ERC/DRC 由 KiCad 裁决；写操作先备份、可回滚；生成物一律标"草稿"。</text>
+  <text x="50" y="940" class="xs" fill="#9CA3AF">对应文档：docs/kicad-ai-integration-plan.md（v2.0）</text>
+</svg>

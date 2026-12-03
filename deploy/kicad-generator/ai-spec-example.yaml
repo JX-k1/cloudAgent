@@ -1,0 +1,137 @@
+name: esp32s3-ws2812b-controller
+fab: jlcpcb
+board:
+  width: 60
+  height: 40
+  layers: 2
+  thickness: 1.6
+  corner_radius: 2.0
+  ground_plane: GND
+  margin: 3
+power_nets: [+5V, VCC, GND]
+net_classes:
+  Power:
+    nets: [+5V, VCC, +3V3, GND]
+    track_width: 0.5
+  Data:
+    nets: [LED_DATA_3V3, LED_DATA_5V, LED_DATA_OUT]
+    track_width: 0.25
+parts:
+  - ref: U1
+    symbol: RF_Module:ESP32-S3-WROOM-1
+    footprint: RF_Module:ESP32-S3-WROOM-1U
+    value: ESP32-S3-WROOM-1U-N16R2
+    pins: {1: GND, 2: +3V3, 3: EN, 4: LED_DATA_3V3, 27: BOOT, 40: GND, 41: GND}
+    nc: ["5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39"]
+  - ref: J1
+    symbol: Connector:USB_C_Receptacle_USB2.0_16P
+    footprint: Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12
+    value: USB-C-16P
+    pins: {A1: GND, A12: GND, B1: GND, B12: GND, A4: +5V, A9: +5V, B4: +5V, B9: +5V, A5: CC1, B5: CC2, SH: GND}
+    nc: [A6, A7, A8, B6, B7, B8]
+  - ref: R1
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0402_1005Metric
+    value: 5.1k
+    pins: {1: CC1, 2: GND}
+  - ref: R2
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0402_1005Metric
+    value: 5.1k
+    pins: {1: CC2, 2: GND}
+  - ref: C1
+    symbol: Device:C
+    footprint: Capacitor_SMD:C_0402_1005Metric
+    value: 100nF
+    pins: {1: +5V, 2: GND}
+  - ref: F1
+    symbol: Device:Polyfuse
+    footprint: Fuse:Fuse_1206_3216Metric
+    value: 1206L100
+    pins: {1: +5V, 2: VCC}
+  - ref: U2
+    symbol: Regulator_Linear:AP2112K-3.3
+    footprint: Package_TO_SOT_SMD:SOT-23-5
+    value: AP2112K-3.3TRG1
+    pins: {1: VCC, 2: GND, 3: VCC, 5: +3V3}
+    nc: ["4"]
+  - ref: C2
+    symbol: Device:C
+    footprint: Capacitor_SMD:C_0805_2012Metric
+    value: 4.7uF
+    pins: {1: VCC, 2: GND}
+  - ref: C3
+    symbol: Device:C
+    footprint: Capacitor_SMD:C_0805_2012Metric
+    value: 4.7uF
+    pins: {1: +3V3, 2: GND}
+  - ref: C4
+    symbol: Device:C
+    footprint: Capacitor_SMD:C_0805_2012Metric
+    value: 10uF
+    pins: {1: +3V3, 2: GND}
+  - ref: C5
+    symbol: Device:C
+    footprint: Capacitor_SMD:C_0402_1005Metric
+    value: 100nF
+    pins: {1: +3V3, 2: GND}
+  - ref: R3
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0402_1005Metric
+    value: 10k
+    pins: {1: +3V3, 2: EN}
+  - ref: C6
+    symbol: Device:C
+    footprint: Capacitor_SMD:C_0805_2012Metric
+    value: 1uF
+    pins: {1: EN, 2: GND}
+  - ref: SW1
+    symbol: Switch:SW_Push
+    footprint: Button_Switch_SMD:SW_SPST_B3U-1000P
+    value: RESET
+    pins: {1: EN, 2: GND}
+  - ref: R4
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0402_1005Metric
+    value: 10k
+    pins: {1: +3V3, 2: BOOT}
+  - ref: SW2
+    symbol: Switch:SW_Push
+    footprint: Button_Switch_SMD:SW_SPST_B3U-1000P
+    value: BOOT
+    pins: {1: BOOT, 2: GND}
+  - ref: R5
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0402_1005Metric
+    value: 1k
+    pins: {1: +3V3, 2: STATUS_LED_A}
+  - ref: D1
+    symbol: Device:LED
+    footprint: LED_SMD:LED_0603_1608Metric
+    value: GREEN_POWER_STATUS
+    pins: {1: GND, 2: STATUS_LED_A}
+  - ref: U3
+    symbol: 74xGxx:74AHCT1G125
+    footprint: Package_TO_SOT_SMD:SOT-23-5
+    value: SN74AHCT1G125DBVR
+    pins: {1: GND, 2: LED_DATA_3V3, 3: GND, 4: LED_DATA_5V, 5: VCC}
+  - ref: C7
+    symbol: Device:C
+    footprint: Capacitor_SMD:C_0402_1005Metric
+    value: 100nF
+    pins: {1: VCC, 2: GND}
+  - ref: R7
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0402_1005Metric
+    value: 10k
+    pins: {1: LED_DATA_3V3, 2: GND}
+  - ref: R6
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0402_1005Metric
+    value: 330
+    pins: {1: LED_DATA_5V, 2: LED_DATA_OUT}
+  - ref: J3
+    symbol: Connector_Generic:Conn_01x03
+    footprint: Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical
+    value: WS2812B_5V_GND_DATA
+    pins: {1: VCC, 2: GND, 3: LED_DATA_OUT}

@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "software",
+  "title": "软件知识",
+  "description": "软件技术选型、安全、验收、部署、集成与嵌入式软件需求基线，以及可执行的软件 Skill。",
+  "sidebar": [
+    "/software",
+    {
+      "label": "知识库",
+      "items": [
+        "/software/knowledge/software-stack",
+        "/software/knowledge/auth-security",
+        "/software/knowledge/acceptance-testing",
+        "/software/knowledge/deployment-observability",
+        "/software/knowledge/third-party-integration",
+        "/software/knowledge/data-privacy",
+        "/software/knowledge/embedded-software-clarification"
+      ]
+    },
+    {
+      "label": "软件 Skill",
+      "items": [
+        "/software/skills/software-project-scaffold",
+        "/software/skills/api-design-review",
+        "/software/skills/acceptance-checklist",
+        "/software/skills/code-review",
+        "/software/skills/embedded-firmware-development"
+      ]
+    }
+  ]
+}
