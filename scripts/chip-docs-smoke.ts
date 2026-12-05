@@ -15,7 +15,9 @@ import { McpHttpClient, type McpToolCallResult } from "../src/mcp/httpClient";
 
 const config = loadChipDocsConfig();
 if (!config.enabled) {
-  console.error("SMARTPI_DOCS_ENABLED=0 或未配置 SMARTPI_DOCS_MCP_URL，跳过冒烟测试。");
+  console.error(
+    "文档站 MCP 未启用（管理后台关闭，或 SMARTPI_DOCS_ENABLED=0），跳过冒烟测试。",
+  );
   process.exit(2);
 }
 

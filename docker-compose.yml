@@ -50,27 +50,10 @@ services:
       OMNIHIL_TIMEOUT_SECONDS: ${OMNIHIL_TIMEOUT_SECONDS:-60}
       INTERACTION_LOG_RETENTION_DAYS: ${INTERACTION_LOG_RETENTION_DAYS:-7}
       INTERACTION_LOG_MAX_ROWS: ${INTERACTION_LOG_MAX_ROWS:-20000}
-      # 软件固件分支（产品版本 JSON）：需求涉及 CI-03T 等已支持模组时生效。
-      # 这些值都能在「管理后台 → 平台运维 → 软件固件配置」覆盖；后台留空时跟随这里，
-      # 两边都空则用内置默认值（off=关闭 / auto=命中才走 / force=强制）。
-      SOFTWARE_PRODUCTJSON: ${SOFTWARE_PRODUCTJSON:-auto}
-      SOFTWARE_PRODUCTJSON_LIVE: ${SOFTWARE_PRODUCTJSON_LIVE:-auto}
-      SOFTWARE_PRODUCTJSON_DIR: ${SOFTWARE_PRODUCTJSON_DIR:-vendor/productjson-ts}
-      SOFTWARE_PRODUCTJSON_ARTIFACT_DIR: ${SOFTWARE_PRODUCTJSON_ARTIFACT_DIR:-data/software/productjson}
-      # 厂商平台账号（可选）：不配置时自动退化为「只生成并校验产品版本 JSON」。
-      # 建议优先在管理后台配置（密码只存数据库，不回传明文）。
-      PRODUCTJSON_BASE: ${PRODUCTJSON_BASE:-}
-      PRODUCTJSON_USER: ${PRODUCTJSON_USER:-}
-      PRODUCTJSON_PWD: ${PRODUCTJSON_PWD:-}
-      PRODUCTJSON_TRAIN_TIMEOUT_SECONDS: ${PRODUCTJSON_TRAIN_TIMEOUT_SECONDS:-1800}
-      PRODUCTJSON_FIRMWARE_TIMEOUT_SECONDS: ${PRODUCTJSON_FIRMWARE_TIMEOUT_SECONDS:-900}
-      PRODUCTJSON_POLL_INTERVAL_SECONDS: ${PRODUCTJSON_POLL_INTERVAL_SECONDS:-20}
-      PRODUCTJSON_SPEC_ATTEMPTS: ${PRODUCTJSON_SPEC_ATTEMPTS:-2}
-      # 芯片文档 MCP（SmartPi 文档站）：对话 Agent 的只读检索工具
-      SMARTPI_DOCS_ENABLED: ${SMARTPI_DOCS_ENABLED:-1}
-      SMARTPI_DOCS_MCP_URL: ${SMARTPI_DOCS_MCP_URL:-https://jxdocs--lumincc-north-multi-v1--7jgxq8y8tx2h.code.run/mcp}
-      SMARTPI_DOCS_TIMEOUT_MS: ${SMARTPI_DOCS_TIMEOUT_MS:-20000}
-      SMARTPI_DOCS_INIT_TIMEOUT_MS: ${SMARTPI_DOCS_INIT_TIMEOUT_MS:-10000}
+      # 软件固件生成（产品版本 JSON）：分支开关、平台账号、目录、超时都在
+      # 管理后台 → 平台运维 → 软件固件配置 配置，默认值内置在代码里，无需环境变量
+      # 文档站 MCP（SmartPi 文档站）：地址/开关/超时在管理后台 → 知识与工具 配置，
+      # 默认值内置在代码里，无需环境变量
       MYSQL_HOST: mysql
       MYSQL_PORT: "3306"
       MYSQL_USER: ${MYSQL_USER:-root}

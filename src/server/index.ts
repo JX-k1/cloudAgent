@@ -72,6 +72,7 @@ import {
 } from "./routes/platform";
 import { ensurePlatformSettings } from "../db/platformSettings";
 import { ensureSmsSettings } from "../db/smsSettings";
+import { ensureDocsSettings } from "../db/docsSettings";
 import { requireAuth } from "./middleware";
 
 const config = loadConfig();
@@ -130,6 +131,8 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
     await ensureSoftwareSettings();
     await ensurePlatformSettings();
     await ensureSmsSettings();
+    // 文档站 MCP 地址等配置：启动时加载，后台保存后立即刷新
+    await ensureDocsSettings();
     await ensureProductTemplates();
     // 内置产品封面：建表 + 把 assets/product-covers 里新增的图播种进库
     try {

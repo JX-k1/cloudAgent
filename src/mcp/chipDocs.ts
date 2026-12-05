@@ -1,6 +1,10 @@
 import { DynamicStructuredTool } from "@langchain/core/tools";
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import { z } from "zod/v3";
+import {
+  getDocsSettingsSync,
+  type DocsSettingsOverride,
+} from "../db/docsSettings";
 import { createChildLogger } from "../logger";
 import {
   McpHttpClient,
@@ -14,8 +18,11 @@ const log = createChildLogger("mcp-chip-docs");
 /**
  * 默认指向 SmartPi Code Documentation 的 MCP 端点（文档站 /mcp）。
  * 本地开发可用 http://localhost:4321/mcp，Docker 部署默认 http://localhost:4322/mcp。
+ * 运行时可被管理后台（docs_settings 表）覆盖；SMARTPI_DOCS_* 环境变量仅作为默认值兜底。
  */
 export const DEFAULT_CHIP_DOCS_MCP_URL = process.env.SMARTPI_DOCS_MCP_URL || "https://jxdocs--lumincc-north-multi-v1--7jgxq8y8tx2h.code.run/mcp";
+export const DEFAULT_CHIP_DOCS_REQUEST_TIMEOUT_MS = 20_000;
+export const DEFAULT_CHIP_DOCS_INIT_TIMEOUT_MS = 10_000;
 
 const MAX_PAGE_CHARS = 20_000;
 const MAX_LISTED_PAGES = 50;
@@ -50,14 +57,43 @@ function envFlag(value: string | undefined, fallback: boolean): boolean {
   return !["0", "false", "off", "no"].includes(value.trim().toLowerCase());
 }
 
-export function loadChipDocsConfig(env: NodeJS.ProcessEnv = process.env): ChipDocsConfig {
-  const url = (env.SMARTPI_DOCS_MCP_URL || DEFAULT_CHIP_DOCS_MCP_URL).trim();
+function envTimeoutMs(value: string | undefined, fallback: number): number {
+  const parsed = parseInt(value || "", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+/**
+ * 生效配置 = 管理后台保存的覆盖项（docs_settings 表）> .env > 内置默认。
+ * 后台保存后进程内缓存立即刷新；测试可显式传 override 或 {} 只读环境变量。
+ */
+export function loadChipDocsConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  override: DocsSettingsOverride | null = getDocsSettingsSync(),
+): ChipDocsConfig {
+  const envUrl = (env.SMARTPI_DOCS_MCP_URL || "").trim() || DEFAULT_CHIP_DOCS_MCP_URL;
+  const url = (override?.url || envUrl).trim();
   return {
-    enabled: envFlag(env.SMARTPI_DOCS_ENABLED, true) && Boolean(url),
+    enabled: (override?.enabled ?? envFlag(env.SMARTPI_DOCS_ENABLED, true)) && Boolean(url),
     url,
-    requestTimeoutMs: parseInt(env.SMARTPI_DOCS_TIMEOUT_MS || "20000", 10),
-    initTimeoutMs: parseInt(env.SMARTPI_DOCS_INIT_TIMEOUT_MS || "10000", 10),
+    requestTimeoutMs:
+      override?.requestTimeoutMs ??
+      envTimeoutMs(env.SMARTPI_DOCS_TIMEOUT_MS, DEFAULT_CHIP_DOCS_REQUEST_TIMEOUT_MS),
+    initTimeoutMs:
+      override?.initTimeoutMs ??
+      envTimeoutMs(env.SMARTPI_DOCS_INIT_TIMEOUT_MS, DEFAULT_CHIP_DOCS_INIT_TIMEOUT_MS),
   };
+}
+
+/**
+ * 文档站页面地址：后台配置 > SMARTPI_DOCS_SITE_URL > 从 MCP 地址去掉 /mcp。
+ */
+export function resolveDocsSiteUrl(
+  config: ChipDocsConfig = loadChipDocsConfig(),
+  siteUrlOverride: string | undefined = getDocsSettingsSync().siteUrl,
+): string {
+  const explicit = String(siteUrlOverride || process.env.SMARTPI_DOCS_SITE_URL || "").trim();
+  const base = explicit || config.url.replace(/\/mcp\/?$/i, "");
+  return base.replace(/\/+$/, "");
 }
 
 export interface ChipDocPageSummary {
@@ -182,6 +218,70 @@ export function toolResultText(result: McpToolCallResult): string {
     .filter((item) => item && typeof item.text === "string" && item.text.trim())
     .map((item) => (item.text as string).trim())
     .join("\n\n");
+}
+
+export interface DocsMcpProbeResult {
+  ok: boolean;
+  url: string;
+  /** 服务端暴露的工具名（最多 20 个） */
+  tools: string[];
+  /** list_pages 返回的页面数 */
+  pageCount: number;
+  /** 样例页面标题，方便确认连的是哪个文档站 */
+  samples: string[];
+  /** 握手成功但页面列表不可用时的提示 */
+  warning?: string;
+  error?: string;
+}
+
+/**
+ * 管理后台「测试连接」：握手 + list_pages。
+ * 只用于校验后台填写的地址，不进入对话链路，也不写熔断状态。
+ */
+export async function probeDocsMcp(
+  url: string,
+  options: { requestTimeoutMs?: number; initTimeoutMs?: number } = {},
+): Promise<DocsMcpProbeResult> {
+  const result: DocsMcpProbeResult = { ok: false, url, tools: [], pageCount: 0, samples: [] };
+  const client = new McpHttpClient({
+    url,
+    clientName: "cloud-agent-admin",
+    clientVersion: "1.0.0",
+    requestTimeoutMs: options.requestTimeoutMs ?? DEFAULT_CHIP_DOCS_REQUEST_TIMEOUT_MS,
+    initTimeoutMs: options.initTimeoutMs ?? DEFAULT_CHIP_DOCS_INIT_TIMEOUT_MS,
+  });
+  try {
+    const tools = await client.listTools();
+    result.tools = tools
+      .map((tool) => asString(tool?.name))
+      .filter(Boolean)
+      .slice(0, 20);
+    result.ok = true;
+
+    try {
+      const text = toolResultText(await client.callTool("list_pages", {}));
+      let payload: unknown = text;
+      try {
+        payload = JSON.parse(text);
+      } catch {
+        /* 保留原始文本，pickPages 会返回空数组 */
+      }
+      const pages = pickPages(payload).filter((page) => asString(page.route));
+      result.pageCount = pages.length;
+      result.samples = pages
+        .map((page) => asString(page.title) || asString(page.route))
+        .filter(Boolean)
+        .slice(0, 3);
+    } catch (err) {
+      result.warning = `已连接，但读取页面列表失败：${describeError(err)}`;
+    }
+    return result;
+  } catch (err) {
+    result.error = describeError(err);
+    return result;
+  } finally {
+    await client.close().catch(() => undefined);
+  }
 }
 
 interface GatewayState {

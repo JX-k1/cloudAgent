@@ -152,7 +152,8 @@ const softwareSkillTool = new DynamicStructuredTool({
 });
 
 export async function getLangChainTools(): Promise<StructuredToolInterface[]> {
-  // 文档站 MCP（芯片/软件/平台/硬件/示例）：可在 .env 中用 SMARTPI_DOCS_ENABLED=0 关闭
+  // 文档站 MCP（芯片/软件/平台/硬件/示例）：在管理后台 → 知识与工具 里开关，
+  // SMARTPI_DOCS_ENABLED=0 作为老部署的兜底关闭方式
   const chipDocsTools = await getChipDocsTools();
   return [
     ...chipDocsTools,

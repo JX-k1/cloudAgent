@@ -61,7 +61,16 @@ import {
   listSoftwareKnowledge,
   listSoftwareSkills,
 } from "../../db/softwareKnowledge";
-import { loadChipDocsConfig } from "../../mcp/chipDocs";
+import { loadChipDocsConfig, probeDocsMcp, resolveDocsSiteUrl } from "../../mcp/chipDocs";
+import {
+  getDocsSettings,
+  normalizeDocsInitTimeoutMs,
+  normalizeDocsMcpUrl,
+  normalizeDocsRequestTimeoutMs,
+  normalizeDocsSiteUrl,
+  updateDocsSettings,
+  type DocsSettingsInput,
+} from "../../db/docsSettings";
 import { listToolAudits } from "../../db/toolAudits";
 import {
   getSmsSettings,
@@ -89,6 +98,8 @@ import {
 import {
   getProductJsonEnv,
   summarizeProductJsonSettings,
+  DEFAULT_ARTIFACT_DIR,
+  DEFAULT_GENERATOR_DIR,
 } from "../../software/productjson/config";
 import {
   getAdminHardwareJob,
@@ -459,28 +470,129 @@ function softwareReadOnly(_req: Request, res: Response) {
   res.status(405).json({ error: SOFTWARE_READONLY_MESSAGE });
 }
 
-/** 文档站页面地址：优先 SMARTPI_DOCS_SITE_URL，否则从 MCP 地址去掉 /mcp。 */
-function resolveDocsSiteUrl(): string {
-  const explicit = String(process.env.SMARTPI_DOCS_SITE_URL || "").trim();
-  if (explicit) return explicit.replace(/\/+$/, "");
-  return loadChipDocsConfig()
-    .url.replace(/\/mcp\/?$/i, "")
-    .replace(/\/+$/, "");
-}
-
 function docsRouteFor(prefix: string, slug: string): string {
   return `${prefix}/${encodeURIComponent(slug)}`;
+}
+
+/**
+ * 文档站 MCP 配置：一次返回「生效值 / 后台保存值 / 默认值」，
+ * 后台页面据此预填默认值，并显示哪些字段被后台改过。
+ */
+async function buildDocsSettingsPayload() {
+  const settings = await getDocsSettings();
+  const config = loadChipDocsConfig();
+  const defaults = loadChipDocsConfig(process.env, {});
+  return {
+    mcpUrl: config.url,
+    docsSiteUrl: resolveDocsSiteUrl(config),
+    enabled: config.enabled,
+    requestTimeoutMs: config.requestTimeoutMs,
+    initTimeoutMs: config.initTimeoutMs,
+    overrides: {
+      mcpUrl: settings.url || null,
+      docsSiteUrl: settings.siteUrl || null,
+      enabled: settings.enabled ?? null,
+      requestTimeoutMs: settings.requestTimeoutMs ?? null,
+      initTimeoutMs: settings.initTimeoutMs ?? null,
+    },
+    // 默认值：代码内置，可被 SMARTPI_DOCS_* 环境变量覆盖（老部署兼容）；数据库为空时后台按它预填
+    defaults: {
+      mcpUrl: defaults.url,
+      docsSiteUrl: resolveDocsSiteUrl(defaults, ""),
+      enabled: defaults.enabled,
+      requestTimeoutMs: defaults.requestTimeoutMs,
+      initTimeoutMs: defaults.initTimeoutMs,
+    },
+    updatedAt: settings.updatedAt,
+  };
 }
 
 router.get("/knowledge-source", (_req, res) => {
   try {
     const config = loadChipDocsConfig();
     res.json({
-      docsSiteUrl: resolveDocsSiteUrl(),
+      docsSiteUrl: resolveDocsSiteUrl(config),
       mcpUrl: config.url,
       enabled: config.enabled,
       readOnly: true,
     });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── 文档站 MCP 接入配置（后台可改地址/开关/超时；未保存时用默认值）──
+
+router.get("/docs-settings", async (_req, res) => {
+  try {
+    res.json(await buildDocsSettingsPayload());
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put("/docs-settings", async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const has = (key: string) => Object.prototype.hasOwnProperty.call(body, key);
+  let input: DocsSettingsInput;
+  try {
+    input = {};
+    if (has("mcpUrl")) input.url = normalizeDocsMcpUrl(body.mcpUrl);
+    if (has("docsSiteUrl")) input.siteUrl = normalizeDocsSiteUrl(body.docsSiteUrl);
+    if (has("enabled")) {
+      input.enabled =
+        body.enabled === null || body.enabled === undefined || body.enabled === ""
+          ? null
+          : Boolean(body.enabled);
+    }
+    if (has("requestTimeoutMs")) {
+      input.requestTimeoutMs =
+        body.requestTimeoutMs === null ||
+        body.requestTimeoutMs === undefined ||
+        body.requestTimeoutMs === ""
+          ? null
+          : normalizeDocsRequestTimeoutMs(body.requestTimeoutMs);
+    }
+    if (has("initTimeoutMs")) {
+      input.initTimeoutMs =
+        body.initTimeoutMs === null ||
+        body.initTimeoutMs === undefined ||
+        body.initTimeoutMs === ""
+          ? null
+          : normalizeDocsInitTimeoutMs(body.initTimeoutMs);
+    }
+  } catch (err: any) {
+    return res.status(400).json({ error: err.message });
+  }
+
+  try {
+    await updateDocsSettings(input);
+    res.json(await buildDocsSettingsPayload());
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/** 测试连接：用（可能还没保存的）地址握手并列举页面，便于后台排查填错。 */
+router.post("/docs-settings/test", async (req, res) => {
+  const config = loadChipDocsConfig();
+  const raw = (req.body ?? {}).mcpUrl as unknown;
+  let url: string;
+  try {
+    url =
+      raw === undefined || raw === null || String(raw).trim() === ""
+        ? config.url
+        : normalizeDocsMcpUrl(raw);
+  } catch (err: any) {
+    return res.status(400).json({ error: err.message });
+  }
+
+  try {
+    const probe = await probeDocsMcp(url, {
+      requestTimeoutMs: Math.min(config.requestTimeoutMs, 15_000),
+      initTimeoutMs: Math.min(config.initTimeoutMs, 10_000),
+    });
+    res.json(probe);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -1301,16 +1413,29 @@ function softwareSettingsResponse(
       specAttempts: settings.specAttempts,
       updatedAt: settings.updatedAt,
     },
-    /** 合并后台 + 环境变量后的生效值（不含明文密码） */
+    /** 合并后台 + 默认值后的生效值（不含明文密码） */
     resolved: summarizeProductJsonSettings(),
-    /** 环境变量里是否已配置，便于后台提示「留空 = 跟随环境变量」 */
-    env: {
-      mode: env.mode,
-      live: env.live,
-      hasBase: Boolean(String(process.env.PRODUCTJSON_BASE ?? "").trim()),
-      hasUser: Boolean(String(process.env.PRODUCTJSON_USER ?? "").trim()),
-      hasPassword: Boolean(String(process.env.PRODUCTJSON_PWD ?? "").trim()),
-      hasGeneratorDir: Boolean(String(process.env.SOFTWARE_PRODUCTJSON_DIR ?? "").trim()),
+    /**
+     * 参数默认值：内置默认（历史部署的 PRODUCTJSON_* / SOFTWARE_PRODUCTJSON_* 环境变量可兜底）。
+     * 后台没有显式保存时按这里的值预填表单。
+     */
+    defaults: {
+      productJsonMode: env.mode,
+      productJsonLive: env.live,
+      productJsonBase: env.base,
+      productJsonUser: env.user,
+      hasPassword: Boolean(env.password),
+      generatorDir: (
+        String(process.env.SOFTWARE_PRODUCTJSON_DIR ?? "").trim() || DEFAULT_GENERATOR_DIR
+      ).replace(/\\/g, "/"),
+      artifactDir: (
+        String(process.env.SOFTWARE_PRODUCTJSON_ARTIFACT_DIR ?? "").trim() ||
+        DEFAULT_ARTIFACT_DIR
+      ).replace(/\\/g, "/"),
+      trainTimeoutSeconds: env.trainTimeoutSec,
+      firmwareTimeoutSeconds: env.firmwareTimeoutSec,
+      pollIntervalSeconds: env.pollIntervalSec,
+      specAttempts: env.specAttempts,
     },
   };
 }
@@ -1329,10 +1454,10 @@ router.put("/software-settings", async (req, res) => {
     const mode = String(body.productJsonMode ?? "").trim().toLowerCase();
     const live = String(body.productJsonLive ?? "").trim().toLowerCase();
     if (mode && !["off", "auto", "force"].includes(mode)) {
-      return res.status(400).json({ error: "分支开关只能是 off / auto / force（留空跟随环境变量）" });
+      return res.status(400).json({ error: "分支开关只能是 off / auto / force（留空使用默认值）" });
     }
     if (live && !["off", "auto", "required"].includes(live)) {
-      return res.status(400).json({ error: "在线构建开关只能是 off / auto / required（留空跟随环境变量）" });
+      return res.status(400).json({ error: "在线构建开关只能是 off / auto / required（留空使用默认值）" });
     }
     const base = String(body.productJsonBase ?? "").trim();
     if (base && !/^https?:\/\//i.test(base)) {

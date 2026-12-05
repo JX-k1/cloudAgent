@@ -29,23 +29,25 @@ const pollInterval = ref(0);
 const specAttempts = ref(0);
 
 const resolved = computed(() => data.value?.resolved || null);
-const env = computed(() => data.value?.env || null);
+const defaults = computed(() => data.value?.defaults || null);
 
 function applySettings(next: AdminSoftwareSettings) {
   data.value = next;
   const s = next.settings;
-  mode.value = s.productJsonMode;
-  live.value = s.productJsonLive;
-  base.value = s.productJsonBase;
-  user.value = s.productJsonUser;
+  const d = next.defaults;
+  // 数据库里没存过的项直接显示默认值，管理员一眼能看到当前实际参数
+  mode.value = s.productJsonMode || d.productJsonMode;
+  live.value = s.productJsonLive || d.productJsonLive;
+  base.value = s.productJsonBase || d.productJsonBase;
+  user.value = s.productJsonUser || d.productJsonUser;
   password.value = "";
   clearPassword.value = false;
-  generatorDir.value = s.generatorDir;
-  artifactDir.value = s.artifactDir;
-  trainTimeout.value = s.trainTimeoutSeconds;
-  firmwareTimeout.value = s.firmwareTimeoutSeconds;
-  pollInterval.value = s.pollIntervalSeconds;
-  specAttempts.value = s.specAttempts;
+  generatorDir.value = s.generatorDir || d.generatorDir;
+  artifactDir.value = s.artifactDir || d.artifactDir;
+  trainTimeout.value = s.trainTimeoutSeconds || d.trainTimeoutSeconds;
+  firmwareTimeout.value = s.firmwareTimeoutSeconds || d.firmwareTimeoutSeconds;
+  pollInterval.value = s.pollIntervalSeconds || d.pollIntervalSeconds;
+  specAttempts.value = s.specAttempts || d.specAttempts;
 }
 
 async function load() {
@@ -106,6 +108,25 @@ function formatSeconds(value: number): string {
   return seconds ? `${minutes} 分 ${seconds} 秒` : `${minutes} 分钟`;
 }
 
+/** 把表单填回内置默认值（保存后生效） */
+function resetToDefaults() {
+  const d = data.value?.defaults;
+  if (!d) return;
+  mode.value = d.productJsonMode;
+  live.value = d.productJsonLive;
+  base.value = d.productJsonBase;
+  user.value = d.productJsonUser;
+  generatorDir.value = d.generatorDir;
+  artifactDir.value = d.artifactDir;
+  trainTimeout.value = d.trainTimeoutSeconds;
+  firmwareTimeout.value = d.firmwareTimeoutSeconds;
+  pollInterval.value = d.pollIntervalSeconds;
+  specAttempts.value = d.specAttempts;
+  password.value = "";
+  clearPassword.value = false;
+  ElMessage.info("已填入默认值，点击“保存配置”后生效");
+}
+
 onMounted(async () => {
   await load();
   await loadStatus();
@@ -124,6 +145,7 @@ defineExpose({ refresh: load });
         </div>
         <div class="hwadmin-panel-tools">
           <el-button :loading="loading" @click="load">刷新</el-button>
+          <el-button @click="resetToDefaults">恢复默认值</el-button>
           <el-button type="primary" :loading="saving" @click="save">保存配置</el-button>
         </div>
       </header>
@@ -133,10 +155,6 @@ defineExpose({ refresh: load });
           <div class="hwadmin-grid-2">
             <el-form-item label="软件生成分支">
               <el-select v-model="mode" style="width: 100%">
-                <el-option
-                  :label="`跟随环境变量（当前：${env?.mode || 'auto'}）`"
-                  value=""
-                />
                 <el-option label="off · 关闭（只走远端执行器）" value="off" />
                 <el-option label="auto · 命中模组才走（不可用自动回退）" value="auto" />
                 <el-option label="force · 命中必须走（不可用直接报错）" value="force" />
@@ -149,16 +167,12 @@ defineExpose({ refresh: load });
 
             <el-form-item label="在线固件构建">
               <el-select v-model="live" style="width: 100%">
-                <el-option
-                  :label="`跟随环境变量（当前：${env?.live || 'auto'}）`"
-                  value=""
-                />
                 <el-option label="off · 只生成产品版本 JSON" value="off" />
                 <el-option label="auto · 配了账号才连云构建" value="auto" />
                 <el-option label="required · 必须连云（缺账号报错）" value="required" />
               </el-select>
               <div class="hwadmin-help">
-                关掉后只做「spec → 产品版本 JSON → 校验」，JSON 仍会出现在产品 → 软件固件里供下载；
+                默认 <b>auto</b>；关掉后只做「spec → 产品版本 JSON → 校验」，JSON 仍会出现在产品 → 软件固件里供下载；
                 打开后还会提交厂商平台训练并构建固件（<b>会消耗平台的训练次数</b>）。
               </div>
             </el-form-item>
@@ -168,7 +182,7 @@ defineExpose({ refresh: load });
             <el-input
               v-model="base"
               maxlength="500"
-              :placeholder="env?.hasBase ? '留空 = 跟随环境变量 PRODUCTJSON_BASE' : '例如 https://demoapi.aimachip.com/home'"
+              :placeholder="`默认 ${defaults?.productJsonBase ?? ''}`"
             />
             <div class="hwadmin-help">
               这里填的是<b>接口地址</b>（供本服务调导入/训练），不是用户打开的官网。
@@ -186,7 +200,7 @@ defineExpose({ refresh: load });
                 v-model="user"
                 maxlength="200"
                 autocomplete="off"
-                :placeholder="env?.hasUser ? '留空 = 跟随环境变量 PRODUCTJSON_USER' : '平台登录账号'"
+                :placeholder="defaults?.productJsonUser ? `默认 ${defaults.productJsonUser}` : '平台登录账号（默认未配置）'"
               />
             </el-form-item>
             <el-form-item label="平台密码">
@@ -196,10 +210,10 @@ defineExpose({ refresh: load });
                 show-password
                 maxlength="500"
                 autocomplete="new-password"
-                :placeholder="data?.settings.hasPassword || env?.hasPassword ? '已配置，留空表示不修改' : '平台登录密码'"
+                :placeholder="data?.settings.hasPassword || defaults?.hasPassword ? '已配置，留空表示不修改' : '平台登录密码（默认未配置）'"
               />
               <el-checkbox v-model="clearPassword" :disabled="!data?.settings.hasPassword">
-                清除已保存的密码（改为跟随环境变量）
+                清除已保存的密码（改回默认）
               </el-checkbox>
               <div class="hwadmin-help">
                 账号密码仅保存在服务端数据库，接口不回传明文；留空提交不会覆盖已有密码。
@@ -212,11 +226,11 @@ defineExpose({ refresh: load });
               <el-input
                 v-model="generatorDir"
                 maxlength="500"
-                :placeholder="env?.hasGeneratorDir ? '留空 = 跟随环境变量 SOFTWARE_PRODUCTJSON_DIR' : '留空 = vendor/productjson-ts'"
+                :placeholder="`默认 ${defaults?.generatorDir ?? 'vendor/productjson-ts'}`"
               />
               <div class="hwadmin-help">
                 产品版本 JSON 生成器所在目录（需包含 <code>src/</code> 与 <code>data/</code>），
-                默认仓库内 <code>vendor/productjson-ts</code>。
+                默认仓库内 <code>{{ defaults?.generatorDir }}</code>；相对路径基于服务进程工作目录。
               </div>
             </el-form-item>
 
@@ -224,10 +238,11 @@ defineExpose({ refresh: load });
               <el-input
                 v-model="artifactDir"
                 maxlength="500"
-                placeholder="留空 = data/software/productjson"
+                :placeholder="`默认 ${defaults?.artifactDir ?? 'data/software/productjson'}`"
               />
               <div class="hwadmin-help">
-                产品版本 JSON（以及 spec / 校验报告）的保存目录。相对路径基于服务进程工作目录；
+                产品版本 JSON（以及 spec / 校验报告）的保存目录，默认
+                <code>{{ defaults?.artifactDir }}</code>；相对路径基于服务进程工作目录。
                 Docker 部署建议放在已挂载的卷内，否则重建容器会丢文件（数据库里的固件链接不受影响）。
               </div>
             </el-form-item>
@@ -235,30 +250,30 @@ defineExpose({ refresh: load });
 
           <div class="hwadmin-grid-2">
             <el-form-item label="云端训练最长等待（秒）">
-              <el-input-number v-model="trainTimeout" :min="0" :max="7200" :step="60" />
+              <el-input-number v-model="trainTimeout" :min="60" :max="7200" :step="60" />
               <div class="hwadmin-help">
-                留 <b>0</b> 用默认 1800 秒（实测云端训练约 2–3 分钟）。
+                默认 {{ defaults?.trainTimeoutSeconds ?? 1800 }} 秒（实测云端训练约 2–3 分钟）。
               </div>
             </el-form-item>
             <el-form-item label="固件构建最长等待（秒）">
-              <el-input-number v-model="firmwareTimeout" :min="0" :max="7200" :step="60" />
+              <el-input-number v-model="firmwareTimeout" :min="60" :max="7200" :step="60" />
               <div class="hwadmin-help">
-                留 <b>0</b> 用默认 900 秒（实测固件构建约 30 秒）。
+                默认 {{ defaults?.firmwareTimeoutSeconds ?? 900 }} 秒（实测固件构建约 30 秒）。
               </div>
             </el-form-item>
           </div>
 
           <div class="hwadmin-grid-2">
             <el-form-item label="状态轮询间隔（秒）">
-              <el-input-number v-model="pollInterval" :min="0" :max="300" :step="5" />
+              <el-input-number v-model="pollInterval" :min="2" :max="300" :step="5" />
               <div class="hwadmin-help">
-                留 <b>0</b> 用默认 20 秒。间隔太小会频繁打平台接口。
+                默认 {{ defaults?.pollIntervalSeconds ?? 20 }} 秒；间隔太小会频繁打平台接口。
               </div>
             </el-form-item>
             <el-form-item label="spec 生成尝试次数">
-              <el-input-number v-model="specAttempts" :min="0" :max="4" :step="1" step-strictly />
+              <el-input-number v-model="specAttempts" :min="1" :max="4" :step="1" step-strictly />
               <div class="hwadmin-help">
-                留 <b>0</b> 用默认 2 次：第一次生成，校验不过再带报告修一次。
+                默认 {{ defaults?.specAttempts ?? 2 }} 次：第一次生成，校验不过再带报告修一次。
               </div>
             </el-form-item>
           </div>
@@ -277,7 +292,7 @@ defineExpose({ refresh: load });
       <header class="hwadmin-panel-head">
         <div class="hwadmin-panel-title">
           <h2>当前生效状态</h2>
-          <span>合并后台配置与环境变量后的实际值（生成器能否加载、支持哪些模组）</span>
+          <span>合并后台配置与默认值后的实际值（生成器能否加载、支持哪些模组）</span>
         </div>
         <div class="hwadmin-panel-tools">
           <el-button @click="loadStatus">刷新状态</el-button>

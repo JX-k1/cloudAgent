@@ -35,6 +35,7 @@ import { getPartLibrary, readCandidate, renderUnknownPartCandidates, suggestPart
 import { detectDesignDomain, type DesignDomain } from "./designDomain";
 import { assertNotCancelled, isHardwareCancelled } from "./cancellation";
 import {
+  buildDecouplingPart,
   buildRegulatorPart,
   fixPinNetMismatch,
   lintDesign,
@@ -440,6 +441,28 @@ async function materializeDesign(
       built = buildDesignYaml(designJson);
       noteSubstitutions(built);
       console.warn(`[kicad-spec] 自动补了一颗 AP2112K 稳压器（输入 ${inputNet}）`);
+    }
+  }
+  // 电源网络漏了去耦电容：直接补一颗 10uF（最多两颗），比让模型再修一轮便宜
+  if (!built.errors.length) {
+    const decouplingLint = lintDesign(built, { domain, module3V3: module3V3Of(built) });
+    const missingNets = new Set<string>();
+    for (const issue of decouplingLint) {
+      if (issue.code !== "NO_DECOUPLING") continue;
+      const match = /电源网络 (\S+) 上没有去耦电容/.exec(issue.message);
+      if (match) missingNets.add(match[1]);
+    }
+    const targets = [...missingNets].slice(0, 2);
+    if (targets.length) {
+      let parts = Array.isArray(designJson.parts) ? (designJson.parts as unknown[]) : [];
+      for (const net of targets) {
+        const ref = nextPartRef(parts as Array<{ ref?: unknown }>, "C");
+        parts = [...parts, buildDecouplingPart(net, ref)];
+        console.warn(`[kicad-spec] 自动补了一颗 10uF 去耦（${net}）`);
+      }
+      designJson = { ...designJson, parts };
+      built = buildDesignYaml(designJson);
+      noteSubstitutions(built);
     }
   }
   // 收集所有确定性校验问题：结构/引脚 → 功能块覆盖 → 电气 lint

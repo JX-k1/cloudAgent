@@ -154,6 +154,23 @@ export function buildRegulatorPart(inputNet: string, ref = "U1"): {
     nc: ["4"],
   };
 }
+
+/** 生成一颗去耦电容（C 接 net、另一端 GND），用于给漏了去耦的电源网兜底 */
+export function buildDecouplingPart(net: string, ref = "C1", value = "10uF"): {
+  ref: string;
+  libId: string;
+  value: string;
+  pins: Record<string, string>;
+  nc: string[];
+} {
+  return {
+    ref,
+    libId: "Device:C",
+    value,
+    pins: { "1": net, "2": "GND" },
+    nc: [],
+  };
+}
 /** 引脚名像地（GND/VSS/V-/0） */
 const GROUND_PIN_RE = /^(GND|VSS|V_?\{?SS\}?|V-|0)$/i;
 

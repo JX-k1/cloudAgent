@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  buildDecouplingPart,
   buildRegulatorPart,
   fixPinNetMismatch,
   pinNetMatches,
@@ -222,6 +223,39 @@ test("漏稳压器时可确定性补一颗 AP2112K", () => {
 test("位号按前缀递增，避免 U_LDO 这种非法名", () => {
   assert.equal(nextPartRef([{ ref: "U1" }, { ref: "U7" }, { ref: "R3" }], "U"), "U8");
   assert.equal(nextPartRef([], "U"), "U1");
+});
+
+test("自动补的去耦电容接在缺去耦的电源网与 GND 之间", () => {
+  const cap = buildDecouplingPart("+5V", "C9");
+  assert.equal(cap.libId, "Device:C");
+  assert.equal(cap.ref, "C9");
+  assert.equal(cap.value, "10uF");
+  assert.deepEqual(cap.pins, { "1": "+5V", "2": "GND" });
+  assert.deepEqual(cap.nc, []);
+
+  // 补上之后，lint 不再报该网的 NO_DECOUPLING
+  const before = design([
+    part("Connector:USB_C_Receptacle_USB2.0_16P", [
+      { number: "A4", name: "VBUS", net: "+5V" },
+      { number: "A1", name: "GND", net: "GND" },
+    ]),
+    part("Device:R", [
+      { number: "1", name: "~", net: "+5V" },
+      { number: "2", name: "~", net: "SENSE" },
+    ]),
+    part("Device:R", [
+      { number: "1", name: "~", net: "SENSE" },
+      { number: "2", name: "~", net: "GND" },
+    ]),
+  ]);
+  const decouplingIssues = (built: ReturnType<typeof design>) =>
+    lintDesign(built).filter((issue) => issue.code === "NO_DECOUPLING");
+  assert.ok(decouplingIssues(before).some((issue) => /\+5V/.test(issue.message)));
+  const after = design([
+    ...before.parts,
+    { ref: cap.ref, libId: cap.libId, value: cap.value, nc: cap.nc, pins: Object.entries(cap.pins).map(([number, net]) => ({ number, name: "~", net })) },
+  ]);
+  assert.ok(!decouplingIssues(after).some((issue) => /\+5V/.test(issue.message)));
 });
 
 test("自动补 LDO 能识别自定义 5V 网名（USB_5V）", () => {

@@ -472,8 +472,20 @@ async function buildPreview(
     const source = await findOne(work, suffix);
     if (source) projectEntries.push({ name: path.basename(source), path: source });
   }
-  await zipFiles(path.join(dir, "project.zip"), projectEntries);
-  await zipFiles(
+  // 项目级库表 + 随工程打包的自建库（生成器会把 data/kicad-curated 复制到 libs/）
+  for (const name of ["sym-lib-table", "fp-lib-table"]) {
+    const source = path.join(work, name);
+    if (fsSync.existsSync(source)) projectEntries.push({ name, path: source });
+  }
+  const libsRoot = path.join(work, "libs");
+  if (fsSync.existsSync(libsRoot)) {
+    for (const relative of fsSync.readdirSync(libsRoot, { recursive: true })) {
+      const source = path.join(libsRoot, String(relative));
+      if (!fsSync.statSync(source).isFile()) continue;
+      projectEntries.push({ name: `libs/${String(relative).replace(/\\/g, "/")}`, path: source });
+    }
+  }
+  await zipFiles(path.join(dir, "project.zip"), projectEntries);  await zipFiles(
     path.join(dir, "gerber.zip"),
     gerberFiles.map((name) => ({ name: `gerber/${name}`, path: path.join(gerberDir, name) })),
   );

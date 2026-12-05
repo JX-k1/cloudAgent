@@ -262,6 +262,16 @@ const MIGRATIONS = [
     code_cooldown_seconds INT NOT NULL DEFAULT 60,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  // 文档站 MCP 运行配置（单行）：后台可改，空/NULL 表示使用内置默认值
+  `CREATE TABLE IF NOT EXISTS docs_settings (
+    id TINYINT NOT NULL PRIMARY KEY,
+    mcp_url VARCHAR(500) NOT NULL DEFAULT '' COMMENT '文档站 MCP 地址；空=使用默认值',
+    site_url VARCHAR(500) NOT NULL DEFAULT '' COMMENT '文档站页面地址；空=由 MCP 地址推导',
+    enabled TINYINT(1) NULL COMMENT '是否启用文档站 MCP：1 启用 / 0 停用 / NULL 使用默认值',
+    request_timeout_ms INT NULL COMMENT '单次 MCP 请求超时（毫秒）；NULL 使用默认值',
+    init_timeout_ms INT NULL COMMENT 'MCP 握手超时（毫秒）；NULL 使用默认值',
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS recommended_questions (
     id INT AUTO_INCREMENT PRIMARY KEY,
     content VARCHAR(500) NOT NULL,
@@ -899,6 +909,15 @@ const COLUMN_COMMENTS: Record<string, Record<string, string>> = {
     error: "失败原因（仅 status=failed）",
     created_at: "创建时间",
   },
+  docs_settings: {
+    id: "配置 ID（固定为 1）",
+    mcp_url: "文档站 MCP 地址；空串表示使用默认值（后台预填）",
+    site_url: "文档站页面地址；空串表示由 MCP 地址去掉 /mcp 推导",
+    enabled: "是否启用文档站 MCP：1 启用 / 0 停用 / NULL 使用默认值",
+    request_timeout_ms: "单次 MCP 请求超时（毫秒）；NULL 使用默认值",
+    init_timeout_ms: "MCP 握手超时（毫秒）；NULL 使用默认值",
+    updated_at: "更新时间",
+  },
   hardware_settings: {
     id: "配置 ID",
     artifact_dir: "产物（KiCad 工程/Gerber/图片/网表）存储目录",
@@ -1362,6 +1381,7 @@ const TABLE_COMMENTS: Record<string, string> = {
   hardware_job_logs: "硬件生成过程日志表（按任务增量轮询）",
   hardware_generation_logs: "硬件 AI 生成用量记录表",
   hardware_settings: "硬件设计运行配置表",
+  docs_settings: "文档站 MCP 接入配置表",
   model_scope_defaults: "模型用途默认配置表（对话/硬件/工程问答）",
   embedding_settings: "向量检索配置表（历史能力，默认关闭）",
   recommended_questions: "软件设计对话推荐问题表",

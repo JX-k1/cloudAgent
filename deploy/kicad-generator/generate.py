@@ -177,6 +177,216 @@ def extra_library_dirs() -> list[Path]:
     return result
 
 
+def _paren_block(text: str, start: int) -> int:
+    """返回从 start 处的 '(' 开始、匹配到右括号之后的下标。"""
+    depth = 0
+    index = start
+    length = len(text)
+    in_string = False
+    while index < length:
+        char = text[index]
+        if in_string:
+            if char == "\\":
+                index += 2
+                continue
+            if char == '"':
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+        index += 1
+    return length
+
+
+def write_custom_power_library(project_root: Path, official_symbols: Path | None) -> list[str]:
+    """把 Traceforge 生成的「非标准电源符号」（如 power:VCC_F）落到工程本地库。
+
+    Traceforge 对 SUPPLY_RE 匹配的网都会画电源符号；KiCad 自带 power 库里没有 VCC_F，
+    于是 ERC 报 `lib_symbol_issues`（在符号库 'power' 里找不到符号 'VCC_F'）。
+    这里把这些符号从 .kicad_sch 的 lib_symbols 缓存里抽出来，写成一个工程库
+    `pwr_ext`（libs/pwr_ext.kicad_sym），并把原理图里的 lib_id 改成 pwr_ext:xxx。
+    """
+    projects = sorted(project_root.rglob("*.kicad_pro")) or [project_root]
+    schematics = sorted(project_root.rglob("*.kicad_sch"))
+    if not schematics:
+        return []
+    import re as _re
+
+    official: set[str] = set()
+    if official_symbols:
+        power_lib = official_symbols / "power.kicad_sym"
+        if power_lib.is_file():
+            official = set(
+                _re.findall(r'\(symbol\s+"([^":]+)"', power_lib.read_text(encoding="utf-8", errors="replace"))
+            )
+    if not official:
+        return []
+
+    for schematic in schematics:
+        text = schematic.read_text(encoding="utf-8", errors="replace")
+        lib_start = text.find("(lib_symbols")
+        if lib_start < 0:
+            continue
+        lib_end = _paren_block(text, lib_start)
+        lib_section = text[lib_start:lib_end]
+        custom: dict[str, str] = {}
+        for match in _re.finditer(r'\(symbol\s+"power:([^"]+)"', lib_section):
+            name = match.group(1)
+            if name in official or name in custom:
+                continue
+            block_start = match.start()
+            block_end = _paren_block(lib_section, block_start)
+            custom[name] = lib_section[block_start:block_end]
+        if not custom:
+            continue
+        # 原理图里的 lib_id / lib_symbols 名字改到本地库
+        new_text = text
+        for name in custom:
+            new_text = new_text.replace(f'"power:{name}"', f'"pwr_ext:{name}"')
+        schematic.write_text(new_text, encoding="utf-8")
+        libs_dir = project_root / "libs"
+        libs_dir.mkdir(parents=True, exist_ok=True)
+        entries = []
+        for name, block in custom.items():
+            entries.append(block.replace(f'"power:{name}"', f'"{name}"', 1))
+        content = (
+            "(kicad_symbol_lib\n"
+            '  (version 20231120)\n'
+            '  (generator "kicad_symbol_editor")\n'
+            + "\n".join("  " + line for entry in entries for line in entry.splitlines())
+            + "\n)\n"
+        )
+        (libs_dir / "pwr_ext.kicad_sym").write_text(content, encoding="utf-8")
+        return sorted(custom)
+    return []
+
+
+def move_mounting_hole_refs_to_fab(pcb_path: Path) -> int:
+    """把安装孔的位号（H1..）从丝印层挪到 F.Fab，消掉 silk_edge_clearance。
+
+    Traceforge 把安装孔贴到板边，位号默认画在 F.SilkS 上，KiCad DRC 会报
+    「Silkscreen clipped by board edge」。位号对装配没有意义，挪到装配层即可。
+    """
+    import re as _re
+
+    if not pcb_path.is_file():
+        return 0
+    text = pcb_path.read_text(encoding="utf-8", errors="replace")
+    edits: list[tuple[int, int, str]] = []
+    for match in _re.finditer(r'\(footprint\s+"MountingHole:[^"]+"', text):
+        block_start = match.start()
+        block_end = _paren_block(text, block_start)
+        block = text[block_start:block_end]
+        ref_match = _re.search(r'\(property\s+"Reference"', block)
+        if not ref_match:
+            continue
+        prop_end = _paren_block(block, ref_match.start())
+        prop = block[ref_match.start():prop_end]
+        if '(layer "F.SilkS")' not in prop:
+            continue
+        new_prop = prop.replace('(layer "F.SilkS")', '(layer "F.Fab")', 1)
+        edits.append((block_start, block_end, block.replace(prop, new_prop)))
+    # 从后往前替换，避免前面的改动让后面的下标失效
+    for block_start, block_end, new_block in reversed(edits):
+        text = text[:block_start] + new_block + text[block_end:]
+    moved = len(edits)
+    if moved:
+        pcb_path.write_text(text, encoding="utf-8")
+    return moved
+
+
+def write_project_lib_tables(out: Path, official_symbols: Path | None = None) -> list[str]:
+    """给生成的 KiCad 工程补项目级 sym-lib-table / fp-lib-table。
+
+    Traceforge 只把符号/封装「内嵌」进 .kicad_sch/.kicad_pcb，不写库表；
+    于是 KiCad 打开工程时 ERC 会报 `lib_symbol_issues` / `footprint_link_issues`
+    （「库表里找不到 su03t:SU-03T」之类）。这里把我们自建的库（data/kicad-curated）
+    复制进工程的 libs/ 目录，并用 ${KIPRJMOD} 相对路径写库表，工程因此可自包含分发。
+    """
+    projects = sorted(out.rglob("*.kicad_pro"))
+    if not projects:
+        return []
+    project_root = projects[0].parent
+    schematics = sorted(out.rglob("*.kicad_sch"))
+    if not schematics:
+        return []
+    schematic = schematics[0].read_text(encoding="utf-8", errors="replace")
+    nicknames = sorted(
+        {
+            match.group(1)
+            for match in re.finditer(r'\(lib_id\s+"([^":]+):', schematic)
+        }
+    )
+    if not nicknames:
+        return []
+
+    libs_dir = project_root / "libs"
+    symbol_entries: list[tuple[str, str]] = []
+    footprint_entries: list[tuple[str, str]] = []
+    copied: list[str] = []
+    for nickname in nicknames:
+        symbol_file = None
+        pretty_dir = None
+        for base in extra_library_dirs():
+            candidate = base / f"{nickname}.kicad_sym"
+            if candidate.is_file():
+                symbol_file = candidate
+                break
+        for base in extra_library_dirs():
+            candidate = base / f"{nickname}.pretty"
+            if candidate.is_dir():
+                pretty_dir = candidate
+                break
+        if not symbol_file:
+            continue
+        # 官方库（KiCad 全局库表里已有）不复制，避免工程里塞冗余副本
+        if official_symbols and (official_symbols / f"{nickname}.kicad_sym").is_file():
+            continue
+        libs_dir.mkdir(parents=True, exist_ok=True)
+        target_symbol = libs_dir / f"{nickname}.kicad_sym"
+        if not target_symbol.exists() or target_symbol.stat().st_mtime < symbol_file.stat().st_mtime:
+            shutil.copyfile(symbol_file, target_symbol)
+        symbol_entries.append((nickname, f"${{KIPRJMOD}}/libs/{nickname}.kicad_sym"))
+        copied.append(nickname)
+        if pretty_dir:
+            target_pretty = libs_dir / f"{nickname}.pretty"
+            target_pretty.mkdir(parents=True, exist_ok=True)
+            for mod in pretty_dir.glob("*.kicad_mod"):
+                shutil.copyfile(mod, target_pretty / mod.name)
+            footprint_entries.append((nickname, f"${{KIPRJMOD}}/libs/{nickname}.pretty"))
+    if not symbol_entries and not footprint_entries:
+        return []
+
+    # 自定义电源符号（pwr_ext）也登记进符号表
+    if (project_root / "libs" / "pwr_ext.kicad_sym").is_file() and not any(
+        name == "pwr_ext" for name, _uri in symbol_entries
+    ):
+        symbol_entries.append(("pwr_ext", "${KIPRJMOD}/libs/pwr_ext.kicad_sym"))
+
+    def render(table: str, entries: list[tuple[str, str]]) -> str:
+        lines = [f"({table}"]
+        lines.append("  (version 7)")
+        for name, uri in entries:
+            lines.append(
+                f'  (lib (name "{name}")(type "KiCad")(uri "{uri}")(options "")(descr ""))'
+            )
+        lines.append(")")
+        return "\n".join(lines) + "\n"
+
+    if symbol_entries:
+        (project_root / "sym-lib-table").write_text(render("sym_lib_table", symbol_entries), encoding="utf-8")
+    if footprint_entries:
+        (project_root / "fp-lib-table").write_text(render("fp_lib_table", footprint_entries), encoding="utf-8")
+    return copied
+
+
 def anchor_layout(spec) -> int:
     """给关键器件钉几个「锚点」，把布局摊到整块板上。
 
@@ -267,6 +477,20 @@ def build_direct(design: Path, out: Path, *, route: bool, kicad_version: int, li
             result.pcb,
             RouteOptions(time_limit=60, repair_time=60),
         )
+    # 补项目级库表：KiCad 打开工程时才能解析自建库（否则 ERC 报 lib_symbol_issues）
+    try:
+        moved_refs = move_mounting_hole_refs_to_fab(Path(result.pcb))
+        if moved_refs:
+            print(f"[layout] {moved_refs} 个安装孔位号已挪到 F.Fab（消丝印压边告警）", file=sys.stderr)
+        official = Path(libs[0]) if libs else None
+        custom_power = write_custom_power_library(out, official)
+        if custom_power:
+            print(f"[libs] 自定义电源符号已落到 pwr_ext：{', '.join(custom_power)}", file=sys.stderr)
+        copied = write_project_lib_tables(out, official)
+        if copied:
+            print(f"[libs] 工程库表已写入：{', '.join(copied)}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - 库表只是消 warning，失败不影响出板
+        print(f"[libs] 写项目库表失败：{exc}", file=sys.stderr)
     return {
         "kind": "direct",
         "duration_s": round(time.time() - started, 2),

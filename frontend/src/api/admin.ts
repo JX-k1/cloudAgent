@@ -168,6 +168,53 @@ export interface KnowledgeSource {
   readOnly: boolean;
 }
 
+/** 文档站 MCP 接入配置：overrides 为后台保存值，defaults 为内置默认值 */
+export interface DocsSettingsOverrides {
+  mcpUrl: string | null;
+  docsSiteUrl: string | null;
+  enabled: boolean | null;
+  requestTimeoutMs: number | null;
+  initTimeoutMs: number | null;
+}
+
+export interface DocsSettingsDefaults {
+  mcpUrl: string;
+  docsSiteUrl: string;
+  enabled: boolean;
+  requestTimeoutMs: number;
+  initTimeoutMs: number;
+}
+
+export interface DocsSettings {
+  /** 当前生效值 */
+  mcpUrl: string;
+  docsSiteUrl: string;
+  enabled: boolean;
+  requestTimeoutMs: number;
+  initTimeoutMs: number;
+  overrides: DocsSettingsOverrides;
+  defaults: DocsSettingsDefaults;
+  updatedAt?: string;
+}
+
+export interface DocsSettingsInput {
+  mcpUrl?: string | null;
+  docsSiteUrl?: string | null;
+  enabled?: boolean | null;
+  requestTimeoutMs?: number | null;
+  initTimeoutMs?: number | null;
+}
+
+export interface DocsMcpProbe {
+  ok: boolean;
+  url: string;
+  tools: string[];
+  pageCount: number;
+  samples: string[];
+  warning?: string;
+  error?: string;
+}
+
 export interface ToolAuditItem {
   id: number;
   user_id: number | null;
@@ -315,7 +362,7 @@ export interface AdminHardwareSettings {
 }
 
 export interface AdminSoftwareSettings {
-  /** 数据库里的显式配置（空串/0 表示跟随环境变量） */
+  /** 数据库里的显式配置（空串/0 表示使用默认值） */
   settings: {
     productJsonMode: "" | "off" | "auto" | "force";
     productJsonLive: "" | "off" | "auto" | "required";
@@ -330,7 +377,7 @@ export interface AdminSoftwareSettings {
     specAttempts: number;
     updatedAt?: string;
   };
-  /** 合并后台 + 环境变量后的生效值（不含明文密码） */
+  /** 合并后台 + 默认值后的生效值（不含明文密码） */
   resolved: {
     mode: "off" | "auto" | "force";
     live: "off" | "auto" | "required";
@@ -344,14 +391,19 @@ export interface AdminSoftwareSettings {
     pollIntervalSec: number;
     specAttempts: number;
   };
-  /** 环境变量里是否已配置（用于「留空 = 跟随环境变量」提示） */
-  env: {
-    mode: string;
-    live: string;
-    hasBase: boolean;
-    hasUser: boolean;
+  /** 参数默认值（后台未显式保存时表单按它预填） */
+  defaults: {
+    productJsonMode: "off" | "auto" | "force";
+    productJsonLive: "off" | "auto" | "required";
+    productJsonBase: string;
+    productJsonUser: string;
     hasPassword: boolean;
-    hasGeneratorDir: boolean;
+    generatorDir: string;
+    artifactDir: string;
+    trainTimeoutSeconds: number;
+    firmwareTimeoutSeconds: number;
+    pollIntervalSeconds: number;
+    specAttempts: number;
   };
 }
 
@@ -831,6 +883,13 @@ export const adminApi = {
 
   knowledgeSource: () =>
     http.get<KnowledgeSource>("/admin/knowledge-source").then((r) => r.data),
+
+  docsSettings: () =>
+    http.get<DocsSettings>("/admin/docs-settings").then((r) => r.data),
+  updateDocsSettings: (payload: DocsSettingsInput) =>
+    http.put<DocsSettings>("/admin/docs-settings", payload).then((r) => r.data),
+  testDocsMcp: (mcpUrl?: string) =>
+    http.post<DocsMcpProbe>("/admin/docs-settings/test", { mcpUrl }).then((r) => r.data),
 
   softwareKnowledge: () =>
     http

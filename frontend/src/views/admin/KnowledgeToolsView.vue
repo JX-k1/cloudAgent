@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import {
   adminApi,
+  type DocsMcpProbe,
+  type DocsSettings,
   type KnowledgeSource,
   type SoftwareKnowledgeItem,
   type SoftwareSkillItem,
@@ -24,6 +26,46 @@ const auditPage = ref(1);
 const auditPageSize = 30;
 const auditTool = ref("");
 const auditStatus = ref("");
+
+// ── 文档站 MCP 接入配置（表单预填默认值，保存后以数据库为准） ──
+const docsSettings = ref<DocsSettings | null>(null);
+const docsLoading = ref(false);
+const docsSaving = ref(false);
+const docsTesting = ref(false);
+const docsProbe = ref<DocsMcpProbe | null>(null);
+const docsForm = ref({
+  mcpUrl: "",
+  docsSiteUrl: "",
+  enabled: true,
+  requestTimeoutMs: "",
+  initTimeoutMs: "",
+});
+
+/** 任一参数被后台保存过，就不再是纯默认值 */
+const docsCustomized = computed(() =>
+  Object.values(docsSettings.value?.overrides ?? {}).some(
+    (value) => value !== null && value !== undefined,
+  ),
+);
+
+/** 文档站页面地址默认由 MCP 地址推导（去掉末尾 /mcp） */
+function deriveDocsSiteUrl(mcpUrl: string): string {
+  return mcpUrl
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\/mcp$/i, "");
+}
+
+// 改 MCP 地址时，同步仍是“推导值”的页面地址，避免存下过期链接
+watch(
+  () => docsForm.value.mcpUrl,
+  (next, previous) => {
+    const site = docsForm.value.docsSiteUrl.trim();
+    if (!site || site === deriveDocsSiteUrl(previous ?? "")) {
+      docsForm.value.docsSiteUrl = deriveDocsSiteUrl(next);
+    }
+  },
+);
 
 function formatDate(value: string): string {
   return String(value || "").replace("T", " ").slice(0, 19);
@@ -79,6 +121,94 @@ async function loadSource() {
   }
 }
 
+function applyDocsSettings(next: DocsSettings) {
+  docsSettings.value = next;
+  // 数据库为空时直接显示默认值，管理员一眼能看到当前实际在用的参数
+  docsForm.value = {
+    mcpUrl: next.overrides.mcpUrl ?? next.defaults.mcpUrl,
+    docsSiteUrl: next.overrides.docsSiteUrl ?? next.docsSiteUrl,
+    enabled: next.enabled,
+    requestTimeoutMs: String(
+      next.overrides.requestTimeoutMs ?? next.defaults.requestTimeoutMs,
+    ),
+    initTimeoutMs: String(next.overrides.initTimeoutMs ?? next.defaults.initTimeoutMs),
+  };
+}
+
+async function loadDocsSettings() {
+  docsLoading.value = true;
+  try {
+    applyDocsSettings(await adminApi.docsSettings());
+  } catch (e) {
+    ElMessage.error(errMsg(e));
+  } finally {
+    docsLoading.value = false;
+  }
+}
+
+function parseDocsTimeout(value: string): { ok: boolean; value: number | null } {
+  const text = value.trim();
+  if (!text) return { ok: true, value: null };
+  const number = Number(text);
+  if (!Number.isFinite(number) || number <= 0) return { ok: false, value: null };
+  return { ok: true, value: Math.round(number) };
+}
+
+async function saveDocsSettings() {
+  const requestTimeout = parseDocsTimeout(docsForm.value.requestTimeoutMs);
+  const initTimeout = parseDocsTimeout(docsForm.value.initTimeoutMs);
+  if (!requestTimeout.ok || !initTimeout.ok) {
+    ElMessage.warning("超时请填正整数毫秒，或清空使用默认值");
+    return;
+  }
+  docsSaving.value = true;
+  try {
+    const next = await adminApi.updateDocsSettings({
+      mcpUrl: docsForm.value.mcpUrl.trim(),
+      docsSiteUrl: docsForm.value.docsSiteUrl.trim(),
+      enabled: docsForm.value.enabled,
+      requestTimeoutMs: requestTimeout.value,
+      initTimeoutMs: initTimeout.value,
+    });
+    applyDocsSettings(next);
+    docsProbe.value = null;
+    await loadSource();
+    ElMessage.success("文档站 MCP 配置已保存，下一轮对话立即生效");
+  } catch (e) {
+    ElMessage.error(errMsg(e));
+  } finally {
+    docsSaving.value = false;
+  }
+}
+
+async function testDocsMcp() {
+  docsTesting.value = true;
+  docsProbe.value = null;
+  try {
+    const probe = await adminApi.testDocsMcp(docsForm.value.mcpUrl.trim() || undefined);
+    docsProbe.value = probe;
+    if (probe.ok) ElMessage.success(`连接成功：${probe.pageCount} 页文档`);
+    else ElMessage.error(probe.error || "连接失败");
+  } catch (e) {
+    ElMessage.error(errMsg(e));
+  } finally {
+    docsTesting.value = false;
+  }
+}
+
+function resetDocsForm() {
+  const defaults = docsSettings.value?.defaults;
+  docsForm.value = {
+    mcpUrl: defaults?.mcpUrl ?? "",
+    docsSiteUrl: defaults?.docsSiteUrl ?? "",
+    enabled: defaults?.enabled ?? true,
+    requestTimeoutMs: defaults ? String(defaults.requestTimeoutMs) : "",
+    initTimeoutMs: defaults ? String(defaults.initTimeoutMs) : "",
+  };
+  docsProbe.value = null;
+  ElMessage.info("已填入默认值，点击“保存配置”后生效");
+}
+
 async function loadKnowledge() {
   knowledgeLoading.value = true;
   try {
@@ -132,6 +262,7 @@ function onTabChange(name: string | number) {
 
 onMounted(() => {
   void loadSource();
+  void loadDocsSettings();
   void loadKnowledge();
 });
 </script>
@@ -153,6 +284,104 @@ onMounted(() => {
         打开文档站
       </el-button>
     </div>
+
+    <el-card v-loading="docsLoading" shadow="never" class="docs-card">
+      <template #header>
+        <div class="toolbar docs-card-header">
+          <div>
+            <strong>文档站 MCP 接入</strong>
+            <span class="docs-sub">
+              芯片、软件、平台、硬件与示例知识都从这里检索；保存后下一轮对话即生效。
+            </span>
+          </div>
+          <div class="docs-status">
+            <el-tag :type="docsSettings?.enabled ? 'success' : 'info'" effect="light">
+              {{ docsSettings?.enabled ? "已启用" : "已停用" }}
+            </el-tag>
+            <el-tag type="info" effect="plain">
+              参数来源：{{ docsCustomized ? "后台配置" : "默认值" }}
+            </el-tag>
+          </div>
+        </div>
+      </template>
+
+      <el-form label-width="140px" class="docs-form">
+        <el-form-item label="MCP 地址">
+          <el-input
+            v-model="docsForm.mcpUrl"
+            maxlength="500"
+            placeholder="https://<文档站域名>/mcp"
+          />
+          <div class="docs-hint">
+            只支持 http/https，末尾斜杠会被去掉；默认 {{ docsSettings?.defaults.mcpUrl }}。
+          </div>
+        </el-form-item>
+        <el-form-item label="文档站页面地址">
+          <el-input
+            v-model="docsForm.docsSiteUrl"
+            maxlength="500"
+            placeholder="留空则按 MCP 地址自动推导"
+          />
+          <div class="docs-hint">
+            用于“查看文档”跳转；默认 {{ docsSettings?.defaults.docsSiteUrl }}（MCP 地址去掉末尾 /mcp）。
+          </div>
+        </el-form-item>
+        <el-form-item label="启用文档站 MCP">
+          <el-switch v-model="docsForm.enabled" active-text="启用" inactive-text="停用" />
+          <div class="docs-hint">
+            默认启用；停用后对话不再注册 list_chip_docs / search_chip_docs / read_chip_doc 等文档工具。
+          </div>
+        </el-form-item>
+        <el-form-item label="超时（毫秒）">
+          <div class="docs-timeouts">
+            <el-input
+              v-model="docsForm.requestTimeoutMs"
+              placeholder="请求超时"
+              style="width: 220px"
+            />
+            <el-input
+              v-model="docsForm.initTimeoutMs"
+              placeholder="握手超时"
+              style="width: 220px"
+            />
+          </div>
+          <div class="docs-hint">
+            默认 {{ docsSettings?.defaults.requestTimeoutMs }} / {{ docsSettings?.defaults.initTimeoutMs }}；
+            允许范围 1000–120000 / 1000–60000。
+          </div>
+        </el-form-item>
+      </el-form>
+
+      <div class="docs-actions">
+        <el-button type="primary" :loading="docsSaving" @click="saveDocsSettings">
+          保存配置
+        </el-button>
+        <el-button :loading="docsTesting" @click="testDocsMcp">测试连接</el-button>
+        <el-button @click="resetDocsForm">恢复默认值</el-button>
+        <span class="docs-hint">当前生效：{{ docsSettings?.mcpUrl || "-" }}</span>
+      </div>
+
+      <el-alert
+        v-if="docsProbe"
+        :type="docsProbe.ok ? 'success' : 'error'"
+        :closable="false"
+        show-icon
+        class="docs-probe"
+      >
+        <template #title>
+          {{
+            docsProbe.ok
+              ? `连接成功：${docsProbe.pageCount} 页 / ${docsProbe.tools.length} 个工具`
+              : `连接失败：${docsProbe.error || "未知错误"}`
+          }}
+        </template>
+        <div v-if="docsProbe.ok" class="docs-probe-detail">
+          <div v-if="docsProbe.samples.length">样例：{{ docsProbe.samples.join("、") }}</div>
+          <div v-if="docsProbe.tools.length">工具：{{ docsProbe.tools.join("、") }}</div>
+          <div v-if="docsProbe.warning">{{ docsProbe.warning }}</div>
+        </div>
+      </el-alert>
+    </el-card>
 
     <el-alert type="info" :closable="false" show-icon style="margin-bottom: 14px">
       <template #title>内容编辑已迁移到文档站</template>
@@ -344,5 +573,68 @@ onMounted(() => {
 
 .audit-error {
   color: var(--c-danger);
+}
+
+.docs-card {
+  margin-bottom: 14px;
+}
+
+.docs-card-header {
+  margin-bottom: 0;
+}
+
+.docs-sub {
+  margin-left: 8px;
+  color: var(--c-text3);
+  font-size: 12px;
+}
+
+.docs-status {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.docs-form {
+  max-width: 900px;
+}
+
+.docs-form :deep(.el-form-item__content) {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.docs-hint {
+  color: var(--c-text3);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: left;
+}
+
+.docs-timeouts {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.docs-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.docs-probe {
+  margin-top: 12px;
+}
+
+.docs-probe-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.6;
 }
 </style>

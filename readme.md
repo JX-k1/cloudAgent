@@ -318,13 +318,17 @@ npm run frontend:build     # 前端类型检查 + 生产构建（产物 frontend
 芯片文档工具走文档站的 Streamable HTTP MCP 端点，实现见 [src/mcp/httpClient.ts](src/mcp/httpClient.ts)
 （极简 MCP HTTP 客户端，不引入完整 SDK）与 [src/mcp/chipDocs.ts](src/mcp/chipDocs.ts)（工具封装与结果格式化）：
 
-- 配置（`.env`）：`SMARTPI_DOCS_ENABLED`（默认 `1`，设 `0` 关闭这三个工具）、`SMARTPI_DOCS_MCP_URL`、
-  `SMARTPI_DOCS_SITE_URL`（后台“查看文档”跳转地址；留空则从 MCP 地址去掉 `/mcp`）、
-  `SMARTPI_DOCS_TIMEOUT_MS`（默认 20000）、`SMARTPI_DOCS_INIT_TIMEOUT_MS`（默认 10000）
+- **配置在管理后台**：`管理后台 → 能力与知识 → 知识与工具 → 文档站 MCP 接入` 里配置
+  MCP 地址、文档站页面地址、启用/停用、请求与握手超时；参数默认值内置在代码中
+  （地址 `https://jxdocs--lumincc-north-multi-v1--7jgxq8y8tx2h.code.run/mcp`、
+  请求超时 20000ms、握手超时 10000ms、默认启用），页面打开时直接显示这些默认值。
+  保存后写入 `docs_settings` 表，下一轮对话立即生效，不用改配置文件或重启服务。
+- 页面上的“测试连接”会现场握手并统计文档页数，方便确认地址填对；“恢复默认值”把表单填回内置默认。
+  历史部署若仍设置 `SMARTPI_DOCS_*` 环境变量，会作为默认值兜底（优先级：数据库 > 环境变量 > 内置默认）。
 - 端点：默认即文档站 `https://jxdocs--lumincc-north-multi-v1--7jgxq8y8tx2h.code.run/mcp`；
-  本地开发可用 `http://localhost:4321/mcp`；文档站 Docker 部署把端口映射到宿主机 4322 时，
-  `app` 容器里不能用 `localhost`，要填宿主机可达地址（或用公网域名）
-- 文档站连续失败 3 次会熔断 60 秒，工具直接返回可读提示，避免每轮对话都卡在超时上
+  本地开发可填 `http://localhost:4321/mcp`；文档站 Docker 部署把端口映射到宿主机 4322 时，
+  `app` 容器里不能用 `localhost`，要填宿主机可达地址（或用公网域名）。文档站连续失败 3 次
+  会熔断 60 秒，工具直接返回可读提示，避免每轮对话都卡在超时上。
 - 冒烟测试：`npm run docs:smoke`（握手、`list_pages`、`search_docs`、`get_page` 四项）
 - 检索约定沿用文档站：`filters` 值区分大小写且精确匹配；`sdkVersion`、`chip` 是资料基线，
   `source-checked` 只表示静态来源核对，编译与硬件验证仍需另行确认
@@ -387,20 +391,21 @@ npm run frontend:build     # 前端类型检查 + 生产构建（产物 frontend
 ### 开关、账号与运行参数（管理后台可配）
 
 配置入口：**管理后台 → 平台运维 → 软件固件配置**（`GET/PUT /api/admin/software-settings`）。
-数据库存的是「显式覆盖」，**留空/0 表示跟随环境变量**，环境变量也没有时用内置默认值：
+参数默认值内置在代码中，后台页面打开时直接显示这些默认值；保存后写入数据库并立即对新任务生效，
+不再需要改 `.env`。历史部署如果仍设置了环境变量，会作为默认值兜底（优先级：数据库 > 环境变量 > 内置默认）。
 
-| 配置项 | 环境变量 | 默认 | 说明 |
-| --- | --- | --- | --- |
-| 软件生成分支 | `SOFTWARE_PRODUCTJSON` | `auto` | `off` 关闭新分支；`auto` 命中才走、生成器不可用时回退远端；`force` 命中必须走（不可用直接报错） |
-| 在线固件构建 | `SOFTWARE_PRODUCTJSON_LIVE` | `auto` | `off` 只生成并校验 JSON；`auto` 有账号才连云；`required` 缺账号直接报错 |
-| 平台接口地址 | `PRODUCTJSON_BASE` | `https://demoapi.aimachip.com/home` | 厂商平台 `/home` 前缀（**接口地址**，不是用户打开的官网） |
-| 平台账号 / 密码 | `PRODUCTJSON_USER` / `PRODUCTJSON_PWD` | 空 | 密码只存数据库、接口不回传明文；后台留空提交表示不修改，可勾选「清除」回到跟随环境变量 |
-| 生成器目录 | `SOFTWARE_PRODUCTJSON_DIR` | `vendor/productjson-ts` | 需包含 `src/` 与 `data/` |
-| 产物目录 | `SOFTWARE_PRODUCTJSON_ARTIFACT_DIR` | `data/software/productjson` | 产品版本 JSON 落盘目录 |
-| 训练超时 | `PRODUCTJSON_TRAIN_TIMEOUT_SECONDS` | `1800` | 云端训练最长等待（实测 2–3 分钟） |
-| 固件超时 | `PRODUCTJSON_FIRMWARE_TIMEOUT_SECONDS` | `900` | 固件构建最长等待（实测约 30 秒） |
-| 轮询间隔 | `PRODUCTJSON_POLL_INTERVAL_SECONDS` | `20` | 状态轮询间隔 |
-| spec 尝试次数 | `PRODUCTJSON_SPEC_ATTEMPTS` | `2` | 第一次生成 + 一次带校验报告修复 |
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| 软件生成分支 | `auto` | `off` 关闭新分支；`auto` 命中才走、生成器不可用时回退远端；`force` 命中必须走（不可用直接报错） |
+| 在线固件构建 | `auto` | `off` 只生成并校验 JSON；`auto` 有账号才连云；`required` 缺账号直接报错 |
+| 平台接口地址 | `https://demoapi.aimachip.com/home` | 厂商平台 `/home` 前缀（**接口地址**，不是用户打开的官网） |
+| 平台账号 / 密码 | 空 | 密码只存数据库、接口不回传明文；后台留空提交表示不修改，可勾选「清除」改回默认 |
+| 生成器目录 | `vendor/productjson-ts` | 需包含 `src/` 与 `data/` |
+| 产物目录 | `data/software/productjson` | 产品版本 JSON 落盘目录 |
+| 训练超时 | `1800` | 云端训练最长等待（实测 2–3 分钟） |
+| 固件超时 | `900` | 固件构建最长等待（实测约 30 秒） |
+| 轮询间隔 | `20` | 状态轮询间隔 |
+| spec 尝试次数 | `2` | 第一次生成 + 一次带校验报告修复 |
 
 后台页面同时显示**当前生效状态**（合并后的开关、生成器能否加载、加载入口与错误、
 支持的模组及引脚数、平台账号是否齐全），保存后立即对新任务生效。
