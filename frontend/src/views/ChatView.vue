@@ -6,6 +6,7 @@ import { useThemeStore } from "@/stores/theme";
 import { useConversationsStore } from "@/stores/conversations";
 import { useChatStore } from "@/stores/chat";
 import { useTasksStore } from "@/stores/tasks";
+import { useBrandingStore } from "@/stores/branding";
 import MessageItem from "@/components/MessageItem.vue";
 import TaskCard from "@/components/TaskCard.vue";
 import RequirementBriefCard from "@/components/RequirementBriefCard.vue";
@@ -38,6 +39,12 @@ void theme;
 const conversations = useConversationsStore();
 const chat = useChatStore();
 const tasks = useTasksStore();
+const branding = useBrandingStore();
+
+/** 管理后台是否允许在对话里生成硬件（关闭后只跑软件生成，方便测试软件链路） */
+const conversationHardwareEnabled = computed(
+  () => branding.conversationHardwareEnabled !== false,
+);
 
 const props = defineProps<{
   workspaceProductId?: number;
@@ -98,6 +105,10 @@ async function startHardwareInChat(
 ): Promise<number | null> {
   if (readOnly.value) {
     showToast("产品已归档，仅支持查看，不能新增硬件设计");
+    return null;
+  }
+  if (!conversationHardwareEnabled.value) {
+    showToast("管理后台已关闭「对话中的硬件生成」，可在 硬件工作台 → 运行配置 开启");
     return null;
   }
   if (startingHardware.value) return null;
@@ -297,6 +308,7 @@ const readOnly = computed(() => product.value?.status === "archived");
 const hasRunningTask = computed(() => chat.runningTaskIds().length > 0);
 /** 当前产品是否允许在对话里创建硬件设计 */
 const canUseHardware = computed(() => {
+  if (!conversationHardwareEnabled.value) return false;
   const value = product.value;
   if (!value) return true;
   return (
@@ -789,7 +801,10 @@ async function refreshAfterConfirm() {
 
 async function confirmBrief(brief: RequirementBrief) {
   if (chat.streaming || readOnly.value) return;
-  const hasHardware = brief.feasibility?.softwareOnly === false;
+  // 管理后台关闭「对话中的硬件生成」后，即使简报里有硬件范围也只确认软件任务
+  const hasHardware =
+    conversationHardwareEnabled.value &&
+    brief.feasibility?.softwareOnly === false;
   stickToBottom.value = true;
 
   if (!hasHardware) {
@@ -806,7 +821,10 @@ async function confirmBrief(brief: RequirementBrief) {
   }
 
   // 纯硬件需求：只确认简报并生成硬件，不创建软件任务
-  if (brief.feasibility?.hardwareOnly === true) {
+  if (
+    conversationHardwareEnabled.value &&
+    brief.feasibility?.hardwareOnly === true
+  ) {
     lockBrief(brief.id);
     await chat.confirmBrief(brief.id, conversations.currentId, "hardware");
     await startHardwareInChat(brief);
@@ -1115,6 +1133,7 @@ onBeforeUnmount(() => {
               <RequirementBriefCard
                 v-else-if="item.kind === 'brief'"
                 :brief="item.brief"
+                :hardware-enabled="conversationHardwareEnabled"
                 :busy="chat.streaming || hasRunningTask || cancellingBrief || readOnly"
                 :locked="lockedBriefIds.has(item.brief.id)"
                 @confirm="confirmBrief(item.brief)"

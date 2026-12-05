@@ -14,12 +14,18 @@ export interface SpecCatalogPart {
   libId: string;
   footprint: string;
   pins: Array<{ number: string; name: string }>;
-  /** 以下字段只用于预筛，不直接渲染 */
-  keywords?: string;
+  /** 后台维护的器件描述：会作为「说明」写进提示词（自建器件的参考信息） */
   description?: string;
+  /** 后台维护的「内部已集成/应用说明」：写进提示词并明确禁止重复设计 */
+  integration?: string;
+  /** 以下字段只用于预筛 */
+  keywords?: string;
   kind?: string;
   priority?: number;
 }
+
+const PART_DESCRIPTION_MAX = 200;
+const PART_INTEGRATION_MAX = 300;
 
 export interface SpecSelectOptions {
   /** 最多选多少件（默认 12） */
@@ -55,6 +61,19 @@ export function renderExtraCatalog(parts: SpecCatalogPart[]): string {
     lines.push(`   ${part.name}`);
     lines.push(`   symbol: ${part.libId}`);
     lines.push(`   footprint: ${part.footprint}`);
+    if (part.description?.trim()) {
+      lines.push(
+        `   说明: ${part.description.trim().replace(/\s+/g, " ").slice(0, PART_DESCRIPTION_MAX)}`,
+      );
+    }
+    if (part.integration?.trim()) {
+      lines.push(
+        `   内部已集成: ${part.integration
+          .trim()
+          .replace(/\s+/g, " ")
+          .slice(0, PART_INTEGRATION_MAX)}（不要为这些功能重复设计外围电路）`,
+      );
+    }
     const pins = part.pins
       .slice(0, MAX_PINS)
       .map((pin) => `${pin.number}${pin.name ? ` ${pin.name}` : ""}`)
@@ -86,7 +105,9 @@ export function estimatePartChars(part: SpecCatalogPart): number {
   const pins = part.pins
     .slice(0, MAX_PINS)
     .reduce((sum, pin) => sum + pin.number.length + (pin.name ? pin.name.length + 1 : 0) + 2, 0);
-  return 40 + part.name.length + part.libId.length + part.footprint.length + pins;
+  const description = part.description ? Math.min(PART_DESCRIPTION_MAX, part.description.length) + 8 : 0;
+  const integration = part.integration ? Math.min(PART_INTEGRATION_MAX, part.integration.length) + 18 : 0;
+  return 40 + part.name.length + part.libId.length + part.footprint.length + pins + description + integration;
 }
 
 /** 从需求文本里抽英文/数字词（中文需求里的型号、接口名通常是英文） */
@@ -205,6 +226,7 @@ export function toSpecCatalogParts(
     pins_json: unknown;
     keywords?: string | null;
     description?: string | null;
+    integration?: string | null;
     kind?: string | null;
     priority?: number | null;
   }>,
@@ -236,7 +258,8 @@ export function toSpecCatalogParts(
       footprint: String(row.footprint).slice(0, 160),
       pins: normalized,
       keywords: row.keywords ? String(row.keywords).slice(0, 255) : undefined,
-      description: row.description ? String(row.description).slice(0, 300) : undefined,
+      description: row.description ? String(row.description).slice(0, 500) : undefined,
+      integration: row.integration ? String(row.integration).slice(0, 1000) : undefined,
       kind: row.kind ?? undefined,
       priority: typeof row.priority === "number" ? row.priority : undefined,
     });

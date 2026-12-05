@@ -19,6 +19,8 @@ export interface SpecPartRow {
   footprint: string;
   description: string | null;
   keywords: string | null;
+  /** 内部已集成/应用说明：硬件生成时注入，避免对模组内部已有功能重复设计 */
+  integration: string | null;
   pins_json: unknown;
   source: string;
   source_ref: string | null;
@@ -51,6 +53,8 @@ export interface SpecPartInput {
   footprint?: string | null;
   description?: string | null;
   keywords?: string | null;
+  /** 内部已集成/应用说明（例如「内置麦克风与功放，不要外围咪头电路」） */
+  integration?: string | null;
   pins?: SpecPartPin[];
   source?: string;
   sourceRef?: string | null;
@@ -89,6 +93,7 @@ export async function ensureHardwareSpecPartsTable(): Promise<void> {
       footprint VARCHAR(160) NOT NULL DEFAULT '' COMMENT 'KiCad footprint id',
       description VARCHAR(500) NULL COMMENT '库里的描述',
       keywords VARCHAR(255) NULL COMMENT '检索关键词',
+      integration VARCHAR(1000) NULL COMMENT '内部已集成/应用说明（硬件生成时注入，禁止重复设计）',
       pins_json JSON NULL COMMENT '引脚定义 [{number,name,type}]',
       source VARCHAR(16) NOT NULL DEFAULT 'manual' COMMENT '来源：kicad/lcsc/manual',
       source_ref VARCHAR(160) NULL COMMENT '来源引用（lib_id 或 LCSC 料号）',
@@ -111,6 +116,7 @@ export async function ensureHardwareSpecPartsTable(): Promise<void> {
 
   // 老库补列（MySQL 8 没有 ADD COLUMN IF NOT EXISTS，重复列错误忽略即可）
   const alters = [
+    "ALTER TABLE hardware_spec_parts ADD COLUMN integration VARCHAR(1000) NULL COMMENT '内部已集成/应用说明（硬件生成时注入，禁止重复设计）' AFTER keywords",
     "ALTER TABLE hardware_spec_parts ADD COLUMN verified_at DATETIME NULL COMMENT '最近一次试跑通过时间' AFTER sort_order",
     "ALTER TABLE hardware_spec_parts ADD COLUMN verify_status VARCHAR(16) NOT NULL DEFAULT 'unknown' COMMENT '试跑状态：unknown/ok/failed' AFTER verified_at",
     "ALTER TABLE hardware_spec_parts ADD COLUMN verify_error VARCHAR(1000) NULL COMMENT '试跑失败原因' AFTER verify_status",
@@ -241,7 +247,7 @@ export async function listSpecPartsPage(
 
   // LIMIT/OFFSET 是 clamp 过的整数，直接拼接（无注入面）
   const [rows] = await getPool().execute<RowDataPacket[]>(
-    `SELECT id, kind, name, lib_id, footprint, description, keywords,
+    `SELECT id, kind, name, lib_id, footprint, description, keywords, integration,
             source, source_ref, source_version, license, catalog_version,
             enabled, priority, sort_order, verified_at, verify_status,
             verify_error, verify_metrics_json,
@@ -273,10 +279,10 @@ export async function getSpecPart(id: number): Promise<SpecPartRow | null> {
 export async function createSpecPart(input: SpecPartInput): Promise<SpecPartRow> {
   const [result] = await getPool().execute<ResultSetHeader>(
     `INSERT INTO hardware_spec_parts
-       (kind, name, lib_id, footprint, description, keywords, pins_json,
+       (kind, name, lib_id, footprint, description, keywords, integration, pins_json,
         source, source_ref, source_version, license, catalog_version,
         enabled, priority, sort_order)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       String(input.kind || "other").slice(0, 32),
       String(input.name).slice(0, 120),
@@ -284,6 +290,7 @@ export async function createSpecPart(input: SpecPartInput): Promise<SpecPartRow>
       String(input.footprint || "").slice(0, 160),
       input.description ? String(input.description).slice(0, 500) : null,
       input.keywords ? String(input.keywords).slice(0, 255) : null,
+      input.integration ? String(input.integration).slice(0, 1000) : null,
       normalizePins(input.pins),
       String(input.source || "manual").slice(0, 16),
       input.sourceRef ? String(input.sourceRef).slice(0, 160) : null,
@@ -321,6 +328,9 @@ export async function updateSpecPart(
   }
   if (input.keywords !== undefined) {
     push("keywords", input.keywords ? String(input.keywords).slice(0, 255) : null);
+  }
+  if (input.integration !== undefined) {
+    push("integration", input.integration ? String(input.integration).slice(0, 1000) : null);
   }
   if (input.pins !== undefined) push("pins_json", normalizePins(input.pins));
   if (input.source !== undefined) push("source", String(input.source).slice(0, 16));

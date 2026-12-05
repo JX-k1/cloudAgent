@@ -22,6 +22,17 @@ docker compose -f docker-compose.yml -f docker-compose.kicad.yml up -d --build
 
 首次构建镜像较大（约数 GB），需要 Docker Hub / npm / PyPI 网络与足够磁盘。
 
+国内网络下 pip 下载依赖（files.pythonhosted.org）经常只有几 KB/s 并超时。在 `.env` 增加：
+
+```ini
+PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+PIP_DEFAULT_TIMEOUT=60
+PIP_RETRIES=5
+```
+
+compose 会把它们作为 build args 传给 `deploy/kicad-app/Dockerfile`（pip 带 `--timeout`/`--retries`/`--prefer-binary`），重新执行
+`sh deploy/up-kicad.sh` 即可。这些 ARG 声明在 `RUN npm ci` 之后，只影响 pip 层，不会让已缓存的 apt/npm 层失效。
+
 ### 1.2 目录与文件
 
 - `deploy/kicad-generator/generate.py`：必须随代码同步到服务器并参与镜像构建。
@@ -68,7 +79,10 @@ npm run kicad:spec-parts-export          # → data/spec-parts-seed.json
 docker compose -f docker-compose.yml -f docker-compose.kicad.yml exec -T app \
   npx tsx scripts/seed-spec-parts.ts
 
-# 3) 自检：管理后台「硬件 → 器件目录」应能看到器件；或
+# 3) 重启 app，让已启用器件缓存生效（seed 是独立进程，不会刷新运行中的缓存）
+docker compose -f docker-compose.yml -f docker-compose.kicad.yml restart app
+
+# 4) 自检：管理后台「硬件 → 器件目录」应能看到器件；或
 docker compose -f docker-compose.yml -f docker-compose.kicad.yml exec -T app \
   sh -c 'ls /app/data/kicad-curated && ls /app/data/kicad-curated/*.pretty | wc -l'
 ```

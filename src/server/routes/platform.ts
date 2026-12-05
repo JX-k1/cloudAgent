@@ -9,6 +9,7 @@ import {
   updatePlatformExecution,
   updateCapabilityCatalogEnabled,
 } from "../../db/platformSettings";
+import { isConversationHardwareEnabled } from "../../db/hardwareSettings";
 import { listModuleChips } from "../../db/moduleChips";
 
 export const platformPublicRouter = Router();
@@ -16,7 +17,11 @@ export const platformPublicRouter = Router();
 platformPublicRouter.get("/", async (_req, res) => {
   try {
     res.setHeader("Cache-Control", "no-store");
-    res.json(await getPublicPlatformSettings());
+    // 对话页据此决定是否展示/触发硬件生成（管理后台 → 硬件工作台 → 运行配置 可切换）
+    res.json({
+      ...(await getPublicPlatformSettings()),
+      conversationHardwareEnabled: isConversationHardwareEnabled(),
+    });
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : "加载平台配置失败",

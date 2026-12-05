@@ -200,12 +200,28 @@ def anchor_layout(spec) -> int:
 
     servo_slots = [(right, height * 0.28), (right, height * 0.55), (right, height * 0.78)]
     servo_index = 0
+    j2_index = 0
     anchored = 0
 
     def put(part, x: float, y: float) -> None:
         nonlocal anchored
         part.at = (round(x, 2), round(y, 2))
         anchored += 1
+
+    def j2_slot(index: int) -> tuple[float, float]:
+        """2-pin 端子的独立槽位：沿底边排开，一行放不下再换一行。
+
+        之前所有 Conn_01x02 都被钉在同一个 (width*0.2, bottom)，三个端子完全重叠，
+        DRC 直接报短路/外框重叠/阻焊桥/孔重叠几十条错误。
+        """
+        per_row = 4
+        row = index // per_row
+        col = index % per_row
+        span = max(1.0, width - 2 * margin - 16.0)
+        step = max(10.0, span / per_row)
+        x = margin + 8.0 + col * step
+        y = bottom - row * 12.0
+        return (x, y)
 
     for part in spec.parts:
         if part.at is not None:
@@ -221,7 +237,8 @@ def anchor_layout(spec) -> int:
                 put(part, *servo_slots[servo_index])
                 servo_index += 1
         elif ref.startswith("J") and symbol.startswith("Connector_Generic:Conn_01x02"):
-            put(part, width * 0.2, bottom)
+            put(part, *j2_slot(j2_index))
+            j2_index += 1
     return anchored
 
 def build_direct(design: Path, out: Path, *, route: bool, kicad_version: int, libs=None) -> dict:

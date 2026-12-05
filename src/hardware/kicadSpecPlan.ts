@@ -12,6 +12,11 @@ import { getModelConfigForScopeSync } from "../db/modelConfigs";
 import { invokeHardwareModel } from "./model";
 import type { HardwareTokenCall } from "./modelUsage";
 import { boardRulesLines, type DesignDomain } from "./designDomain";
+import {
+  adaptBlocksForModule,
+  renderModuleGuidance,
+  type ModulePeripheralProfile,
+} from "./moduleProfiles";
 
 export interface FunctionalBlock {
   block: string;
@@ -31,6 +36,8 @@ export const KICAD_PLAN_SYSTEM_PROMPT = [
   "- 电阻/电容/LED/按键/排针/测试点/电池本体/电池座这类通用件不要拆成功能块，生成阶段会按需补；",
   "- query 用英文，1-2 个词，优先用器件类别而不是冷门型号（OLED、servo、microphone MEMS、lithium charger、motor driver、USB-C receptacle、buck boost regulator）；只有很有把握 KiCad 库里有这个型号时才写具体型号；",
   "- minPins 是该功能块器件的最少引脚数（连接器类填 2-3，主控填 8）；",
+  "- 需求写「咪头/喇叭/串口走端子、排针、插座外接」时不要拆成器件功能块（连接器属于通用件）；只有需求要求板上放麦克风/功放/传感器本体时才拆；",
+  "- 安装孔/机械孔不是功能块：不要为 mounting hole / 螺丝孔 / 安装孔 拆功能块（生成阶段用 board.mounting_holes 表达四角孔）；",
   "- 最多 8 个功能块，按重要性排序。",
 ].join("\n");
 
@@ -51,11 +58,16 @@ export async function planFunctionalBlocks(
   requirement: string,
   signal?: AbortSignal,
   onUsage?: (call: HardwareTokenCall) => void,
+  moduleProfile?: ModulePeripheralProfile | null,
 ): Promise<{ blocks: FunctionalBlock[]; model: string; usage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } }> {
   const { modelName } = designModel();
+  // 模组内部已集成的功能不要再拆成功能块（否则工具循环会被迫去检索一颗重复的麦克风/功放）
+  const planSystem = [KICAD_PLAN_SYSTEM_PROMPT, ...renderModuleGuidance(moduleProfile)]
+    .filter(Boolean)
+    .join("\n\n");
   const result = await invokeHardwareModel(
     config,
-    [new SystemMessage(KICAD_PLAN_SYSTEM_PROMPT), new HumanMessage(`用户需求：\n${requirement}`)],
+    [new SystemMessage(planSystem), new HumanMessage(`用户需求：\n${requirement}`)],
     {
       temperature: 0,
       maxTokens: 1500,
@@ -95,7 +107,11 @@ export async function planFunctionalBlocks(
 /** 需求里的功能块关键词 → 必须覆盖的器件类别（板级常识，不随器件增加） */
 const BLOCK_HINTS: Array<{ test: RegExp; block: FunctionalBlock }> = [
   { test: /oled|屏幕|lcd|显示屏|显示|display/i, block: { block: "display", need: "显示屏（I2C OLED 模块）", query: "OLED", minPins: 4 } },
-  { test: /麦克风|语音|拾音|microphone|\bmic\b/i, block: { block: "microphone", need: "麦克风", query: "microphone", minPins: 2 } },
+  // 咪头/麦克风要「有实际接口/输入」才算功能块：单纯写「麦克风避让区」是机械 keep-out，不该逼着放麦克风
+  {
+    test: /(麦克风|咪头|拾音)[^。；;\n]{0,12}(输入|接口|接入|接|座|端子|采集|偏置|ECM)|(I2S|MEMS|DMIC|PDM)[^。；;\n]{0,8}(麦克风|咪头|microphone)|microphone[^。；;\n]{0,12}(input|connector)|mic[-_\s]?(input|in\b)/i,
+    block: { block: "microphone", need: "麦克风", query: "microphone", minPins: 2 },
+  },
   { test: /舵机|伺服|servo|马达|电机/i, block: { block: "servo", need: "舵机 3 线接口", query: "servo", minPins: 3 } },
   { test: /锂电|电池|充电|battery|charger|lipoly|lipo/i, block: { block: "charger", need: "单节锂电充电", query: "lithium charger", minPins: 5 } },
 ];
@@ -106,7 +122,11 @@ export function isEcmRequirement(text: string): boolean {
 }
 
 /** 规划结果可能漏掉需求里明确提到的功能块，用关键词补齐（只补类别，不指定器件） */
-export function augmentBlocks(blocks: FunctionalBlock[], requirement: string): FunctionalBlock[] {
+export function augmentBlocks(
+  blocks: FunctionalBlock[],
+  requirement: string,
+  moduleProfile?: ModulePeripheralProfile | null,
+): FunctionalBlock[] {
   const text = String(requirement ?? "");
   const existing = new Set(blocks.map((block) => block.block.toLowerCase()));
   const result = [...blocks];
@@ -123,7 +143,10 @@ export function augmentBlocks(blocks: FunctionalBlock[], requirement: string): F
     result.push(block);
     existing.add(block.block);
   }
-  return result.slice(0, 10);
+  // 模组已集成的麦克风/功放不要去检索：直接去掉对应功能块；外接 ECM 时改写成 ECM 直连，
+  // 咪头走端子外接时改写成 2P 端子（都不应该再逼模型找一颗麦克风器件）
+  const adapted = adaptBlocksForModule(result, moduleProfile, text);
+  return adapted.blocks.slice(0, 10);
 }
 
 /**
@@ -134,10 +157,12 @@ export function augmentBlocks(blocks: FunctionalBlock[], requirement: string): F
  * 市电板要求交流输入端子 + 保险丝 + 隔离器件，不能反过来逼着 220VAC 板上加一颗 USB-C 座。
  */
 export function checkDesignCoverage(
-  parts: Array<{ ref: string; libId: string; pins?: Array<{ net: string }> }>,
+  parts: Array<{ ref: string; libId: string; pins?: Array<{ net: string; name?: string }> }>,
   yaml: string,
   blocks: FunctionalBlock[],
   domain: DesignDomain = "low-voltage",
+  /** 目标模组自带 3V3 输出（SU-03T 脚 3）时，+3V3 由模组驱动，不需要再补 LDO */
+  module3V3 = false,
 ): string[] {
   const errors: string[] = [];
   const libIds = parts.map((part) => part.libId);
@@ -149,19 +174,26 @@ export function checkDesignCoverage(
     { block: "charger", pattern: /^(Battery_Management|Power_Management):/, label: "锂电充电/电源管理" },
   ];
 
-  // 麦克风分两类：MEMS（I2S，Sensor_Audio:*）与驻极体 ECM（2 脚；官方 Device:Microphone 没有封装，
-  // 必须用 search_parts 找到带封装的 ECM 并 import_part 下载，落到 huaqiu_*）
+  // 麦克风分三类：MEMS（I2S，Sensor_Audio:*）、驻极体 ECM（2 脚；官方 Device:Microphone 没有封装，
+  // 必须用 search_parts 找到带封装的 ECM 并 import_part 下载，落到 huaqiu_*）、
+  // 以及「咪头/喇叭走端子外接」——需求写了 PH2.0/2P 端子时，端子就是落地点，不需要也不允许再放麦克风器件。
   const micBlock = blocks.find((block) => /microphone|麦克风|咪头/i.test(block.block));
   if (micBlock) {
-    const ecm = isEcmRequirement(`${micBlock.block} ${micBlock.need} ${micBlock.query}`);
+    const micText = `${micBlock.block} ${micBlock.need} ${micBlock.query}`;
+    const ecm = isEcmRequirement(micText);
+    const viaTerminal = /端子|排针|排母|插座|连接器|connector|terminal|header/i.test(micText);
     const covered = libIds.some((libId) =>
-      /^Sensor_Audio:/.test(libId) || (ecm && /^huaqiu_/.test(libId)),
+      (viaTerminal && /^(Connector:|Connector_Generic:|TerminalBlock)/.test(libId)) ||
+      /^Sensor_Audio:/.test(libId) ||
+      (ecm && /^huaqiu_/.test(libId)),
     );
     if (!covered) {
       errors.push(
-        ecm
-          ? "缺少「驻极体咪头」对应的器件：用 search_parts 检索 electret microphone，再 import_part 下载带封装的 ECM（huaqiu_*）；Device:Microphone 官方库没有封装，不要直接用"
-          : "缺少「MEMS 麦克风」对应的器件：必须用 Sensor_Audio:* 里的候选落地",
+        viaTerminal
+          ? "缺少「咪头接口」对应的端子：需求要求咪头走端子外接，用 Connector_Generic:Conn_01x02（PH2.0/2P）把模组 MIC± 引出，不要放麦克风器件"
+          : ecm
+            ? "缺少「驻极体咪头」对应的器件：用 search_parts 检索 electret microphone，再 import_part 下载带封装的 ECM（huaqiu_*）；Device:Microphone 官方库没有封装，不要直接用"
+            : "缺少「MEMS 麦克风」对应的器件：必须用 Sensor_Audio:* 里的候选落地",
       );
     }
   }
@@ -197,7 +229,7 @@ export function checkDesignCoverage(
       Array.isArray(part.pins) &&
       part.pins.some((pin) => pin.net === "+3V3"),
   );
-  if (yaml.includes('"+3V3"') && !regulatorOn3V3) {
+  if (yaml.includes('"+3V3"') && !regulatorOn3V3 && !module3V3) {
     errors.push("用了 +3V3 但没有稳压器（Regulator_*）输出到该网络，ERC 会报 power_pin_not_driven");
   }
   // 低压板要有人给 +5V/VCC 供电：端子/排针/端子台/USB/电池/电源管理都算，
@@ -208,6 +240,36 @@ export function checkDesignCoverage(
     );
   }
   return errors;
+}
+
+/**
+ * 需求里「明确点名、但功能块规划容易漏」的器件覆盖检查。
+ * 目前只有按键：规划器只拆「需要选型的功能块」，按键属于通用件，经常整块被漏掉，
+ * 而覆盖率检查也没有对应规则 → 生成出来的板子上没有按键（实测翻车过）。
+ */
+export function checkRequirementCoverage(
+  parts: Array<{ ref: string; libId: string }>,
+  requirement: string,
+  options: { keyOnExternalMcu?: boolean } = {},
+): { errors: string[]; notes: string[] } {
+  const text = String(requirement ?? "");
+  const errors: string[] = [];
+  const notes: string[] = [];
+  const wantsButton = /(按键|按钮|复位|配网|BOOT 键|button|reset)/i.test(text);
+  const noButton = /(不放|不要|无需|不需要)[^。；;\n]{0,8}(按键|按钮|button)/i.test(text);
+  if (wantsButton && !noButton && !parts.some((part) => /^Switch:/.test(part.libId))) {
+    if (options.keyOnExternalMcu) {
+      // 语音模组这类没有可用 GPIO 的器件：按键只能放外部 MCU 侧，不硬性要求板载
+      notes.push(
+        "需求提到按键，但目标模组没有可用 GPIO：按键放外部 MCU 侧（本板只留 4P 串口）；如确需板载按键，请在需求里指明接到哪个引脚",
+      );
+    } else {
+      errors.push(
+        "需求要求按键（复位/配网），但 parts 里没有按键器件：加 Switch:SW_Push（1 接 GPIO、2 接 GND，配 10k 上拉 + 100nF 消抖）",
+      );
+    }
+  }
+  return { errors, notes };
 }
 
 export function buildAutonomousRepairPrompt(domain: DesignDomain = "low-voltage"): string {

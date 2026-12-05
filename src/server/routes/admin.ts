@@ -76,11 +76,20 @@ import {
   MIN_PART_DOWNLOAD_QUOTA,
   MIN_REQUIREMENT_MAX_CHARS,
   MIN_SPEC_AGENT_DEADLINE_SECONDS,
+  normalizeConversationHardwareEnabled,
   normalizeHuaqiuSearchEnabled,
   normalizePartDownloadQuota,
   normalizePartGateMode,
   PART_GATE_MODES,
 } from "../../db/hardwareSettings";
+import {
+  getSoftwareSettings,
+  updateSoftwareSettings,
+} from "../../db/softwareSettings";
+import {
+  getProductJsonEnv,
+  summarizeProductJsonSettings,
+} from "../../software/productjson/config";
 import {
   getAdminHardwareJob,
   listAdminHardwareJobs,
@@ -1030,6 +1039,24 @@ router.put("/hardware-settings", async (req, res) => {
       ? current.partGateMode
       : normalizePartGateMode(gateRaw);
 
+  // 对话中的硬件生成开关：缺省沿用当前值，方便老前端继续保存其他字段
+  const conversationHardwareRaw = req.body?.conversationHardwareEnabled;
+  if (
+    conversationHardwareRaw !== undefined &&
+    conversationHardwareRaw !== null &&
+    conversationHardwareRaw !== "" &&
+    typeof conversationHardwareRaw !== "boolean" &&
+    ![0, 1, "0", "1", "true", "false", "on", "off"].includes(conversationHardwareRaw)
+  ) {
+    return res.status(400).json({ error: "对话中的硬件生成开关必须是布尔值" });
+  }
+  const conversationHardwareEnabled =
+    conversationHardwareRaw === undefined ||
+    conversationHardwareRaw === null ||
+    conversationHardwareRaw === ""
+      ? current.conversationHardwareEnabled
+      : normalizeConversationHardwareEnabled(conversationHardwareRaw);
+
   try {
     res.json(
       await updateHardwareSettings({
@@ -1040,6 +1067,7 @@ router.put("/hardware-settings", async (req, res) => {
         huaqiuSearchEnabled,
         partDownloadQuota,
         partGateMode,
+        conversationHardwareEnabled,
       }),
     );
   } catch (err: any) {
@@ -1247,6 +1275,131 @@ router.put("/sms-settings", async (req, res) => {
       codeCooldownSeconds: cooldown,
     });
     res.json(smsSettingsResponse(updated));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ── 软件固件（产品版本 JSON）配置 ──────────────────────────────────────
+
+function softwareSettingsResponse(
+  settings: Awaited<ReturnType<typeof getSoftwareSettings>>,
+) {
+  const env = getProductJsonEnv();
+  return {
+    settings: {
+      productJsonMode: settings.productJsonMode,
+      productJsonLive: settings.productJsonLive,
+      productJsonBase: settings.productJsonBase,
+      productJsonUser: settings.productJsonUser,
+      hasPassword: Boolean(settings.productJsonPassword),
+      generatorDir: settings.generatorDir,
+      artifactDir: settings.artifactDir,
+      trainTimeoutSeconds: settings.trainTimeoutSeconds,
+      firmwareTimeoutSeconds: settings.firmwareTimeoutSeconds,
+      pollIntervalSeconds: settings.pollIntervalSeconds,
+      specAttempts: settings.specAttempts,
+      updatedAt: settings.updatedAt,
+    },
+    /** 合并后台 + 环境变量后的生效值（不含明文密码） */
+    resolved: summarizeProductJsonSettings(),
+    /** 环境变量里是否已配置，便于后台提示「留空 = 跟随环境变量」 */
+    env: {
+      mode: env.mode,
+      live: env.live,
+      hasBase: Boolean(String(process.env.PRODUCTJSON_BASE ?? "").trim()),
+      hasUser: Boolean(String(process.env.PRODUCTJSON_USER ?? "").trim()),
+      hasPassword: Boolean(String(process.env.PRODUCTJSON_PWD ?? "").trim()),
+      hasGeneratorDir: Boolean(String(process.env.SOFTWARE_PRODUCTJSON_DIR ?? "").trim()),
+    },
+  };
+}
+
+router.get("/software-settings", async (_req, res) => {
+  try {
+    res.json(softwareSettingsResponse(await getSoftwareSettings()));
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put("/software-settings", async (req, res) => {
+  try {
+    const body = req.body || {};
+    const mode = String(body.productJsonMode ?? "").trim().toLowerCase();
+    const live = String(body.productJsonLive ?? "").trim().toLowerCase();
+    if (mode && !["off", "auto", "force"].includes(mode)) {
+      return res.status(400).json({ error: "分支开关只能是 off / auto / force（留空跟随环境变量）" });
+    }
+    if (live && !["off", "auto", "required"].includes(live)) {
+      return res.status(400).json({ error: "在线构建开关只能是 off / auto / required（留空跟随环境变量）" });
+    }
+    const base = String(body.productJsonBase ?? "").trim();
+    if (base && !/^https?:\/\//i.test(base)) {
+      return res.status(400).json({ error: "平台接口地址必须以 http:// 或 https:// 开头" });
+    }
+    if (base.length > 500) {
+      return res.status(400).json({ error: "平台接口地址不能超过 500 个字符" });
+    }
+    const user = String(body.productJsonUser ?? "").trim();
+    if (user.length > 200) {
+      return res.status(400).json({ error: "平台账号不能超过 200 个字符" });
+    }
+    const password = String(body.productJsonPassword ?? "");
+    if (password.length > 500) {
+      return res.status(400).json({ error: "平台密码不能超过 500 个字符" });
+    }
+    const generatorDir = String(body.generatorDir ?? "").trim();
+    const artifactDir = String(body.artifactDir ?? "").trim();
+    for (const [label, value] of [
+      ["生成器目录", generatorDir],
+      ["产物目录", artifactDir],
+    ] as const) {
+      if (value.length > 500) {
+        return res.status(400).json({ error: `${label}不能超过 500 个字符` });
+      }
+      if (/[\0\r\n]/.test(value)) {
+        return res.status(400).json({ error: `${label}包含非法字符` });
+      }
+    }
+
+    const readInt = (
+      raw: unknown,
+      min: number,
+      max: number,
+      label: string,
+    ): number | { error: string } => {
+      if (raw === undefined || raw === null || raw === "") return 0;
+      const number = Number(raw);
+      if (!Number.isInteger(number) || number < min || number > max) {
+        return { error: `${label}必须留空或填写 ${min}–${max} 之间的整数` };
+      }
+      return number;
+    };
+    const train = readInt(body.trainTimeoutSeconds, 60, 7200, "训练超时（秒）");
+    if (typeof train !== "number") return res.status(400).json({ error: train.error });
+    const firmware = readInt(body.firmwareTimeoutSeconds, 60, 7200, "固件超时（秒）");
+    if (typeof firmware !== "number") return res.status(400).json({ error: firmware.error });
+    const poll = readInt(body.pollIntervalSeconds, 2, 300, "轮询间隔（秒）");
+    if (typeof poll !== "number") return res.status(400).json({ error: poll.error });
+    const attempts = readInt(body.specAttempts, 1, 4, "spec 尝试次数");
+    if (typeof attempts !== "number") return res.status(400).json({ error: attempts.error });
+
+    const updated = await updateSoftwareSettings({
+      productJsonMode: mode,
+      productJsonLive: live,
+      productJsonBase: base,
+      productJsonUser: user,
+      productJsonPassword: password,
+      clearPassword: Boolean(body.clearPassword),
+      generatorDir,
+      artifactDir,
+      trainTimeoutSeconds: train,
+      firmwareTimeoutSeconds: firmware,
+      pollIntervalSeconds: poll,
+      specAttempts: attempts,
+    });
+    res.json(softwareSettingsResponse(updated));
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }

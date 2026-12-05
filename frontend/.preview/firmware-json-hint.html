@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>软件固件：产品版本 JSON 导入提示</title>
+<link rel="stylesheet" href="../src/styles/tokens.css" />
+<link rel="stylesheet" href="../src/styles/product-shell.css" />
+<style>
+  body { padding: 20px; background: #eef0f4; }
+  .preview-grid { display: grid; grid-template-columns: 1fr; gap: 22px; max-width: 1180px; margin: 0 auto; }
+  .caption { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: #6b7280; }
+  .pane {
+    height: 520px;
+    overflow: hidden;
+    border-radius: 14px;
+    border: 1px solid #dfe3ea;
+    box-shadow: 0 4px 16px rgba(0,0,0,.08);
+    background: var(--bg);
+    color: var(--text);
+  }
+  .pane .product-shell { height: 100%; }
+
+  /* ===== 以下复制自 ProductFirmwareView.vue 的 scoped 样式 ===== */
+  .firmware-kind {
+    display: inline-block;
+    margin-right: 6px;
+    padding: 1px 6px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    vertical-align: 1px;
+  }
+  .firmware-kind.json {
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    color: var(--accent);
+  }
+  .firmware-action { margin-left: auto; flex-shrink: 0; }
+
+  .firmware-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    max-width: 860px;
+    margin-bottom: 14px;
+    padding: 10px 14px;
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--accent) 7%, transparent);
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--text-secondary);
+  }
+  .firmware-notice strong { color: var(--text-primary, var(--text)); font-size: 12.5px; }
+  .firmware-notice-action { margin-left: auto; flex-shrink: 0; }
+
+  .firmware-inline-link,
+  .firmware-notice a,
+  .firmware-hint a { color: var(--accent); text-decoration: none; font-weight: 500; }
+  .firmware-inline-link:hover,
+  .firmware-notice a:hover,
+  .firmware-hint a:hover { text-decoration: underline; }
+
+  .firmware-main .firmware-hint { color: var(--text-secondary); }
+</style>
+</head>
+<body>
+<div class="preview-grid">
+
+  <div>
+    <p class="caption">浅色 · 软件固件（有产品版本 JSON 时的提示）</p>
+    <div class="pane">
+      <div class="product-shell">
+        <main class="product-single">
+          <header class="product-single-head">
+            <div>
+              <strong>软件固件</strong>
+              <p>
+                完成软件任务后生成的固件与产品版本 JSON 都会出现在这里，可直接下载。
+              </p>
+            </div>
+            <span class="product-panel-count">2 个产物</span>
+          </header>
+
+          <div class="firmware-notice">
+            <strong>产品版本 JSON 怎么用？</strong>
+            <span>
+              它只是一份语音产品的配置文件，不能直接烧录。下载后请到
+              <a href="https://smartpi.cn/" target="_blank" rel="noopener noreferrer">智能公元平台</a>
+              （https://smartpi.cn/）的「产品管理 → 导入产品」导入，再在平台上生成 SDK / 固件并下载。
+            </span>
+            <a class="product-action-btn primary firmware-notice-action" href="https://smartpi.cn/" target="_blank" rel="noopener noreferrer">去智能公元导入 →</a>
+          </div>
+
+          <div class="firmware-list">
+            <div class="firmware-row">
+              <div class="firmware-main">
+                <strong>
+                  <span class="firmware-kind json">产品版本 JSON</span>
+                  语音灯控开关板
+                </strong>
+                <span>灯控开关板需求梳理 · 2026-12-05 · 11.5 KB</span>
+                <span class="firmware-hint">
+                  下载后请到
+                  <a href="https://smartpi.cn/" target="_blank" rel="noopener noreferrer">智能公元平台</a>
+                  「产品管理 → 导入产品」导入使用
+                </span>
+              </div>
+              <button class="product-action-btn primary firmware-action" type="button">下载 JSON</button>
+            </div>
+
+            <div class="firmware-row">
+              <div class="firmware-main">
+                <strong>
+                  <span class="firmware-kind">固件</span>
+                  语音灯控开关板
+                </strong>
+                <span>灯控开关板需求梳理 · 2026-12-05</span>
+              </div>
+              <a class="product-action-btn primary firmware-action" href="#" target="_blank" rel="noopener noreferrer">下载固件</a>
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <div>
+    <p class="caption">深色 · 同样的提示</p>
+    <div class="pane" data-theme="dark">
+      <div class="product-shell">
+        <main class="product-single">
+          <header class="product-single-head">
+            <div>
+              <strong>软件固件</strong>
+              <p>
+                完成软件任务后生成的固件与产品版本 JSON 都会出现在这里，可直接下载。
+              </p>
+            </div>
+            <span class="product-panel-count">1 个产物</span>
+          </header>
+
+          <div class="firmware-notice">
+            <strong>产品版本 JSON 怎么用？</strong>
+            <span>
+              它只是一份语音产品的配置文件，不能直接烧录。下载后请到
+              <a href="https://smartpi.cn/" target="_blank" rel="noopener noreferrer">智能公元平台</a>
+              （https://smartpi.cn/）的「产品管理 → 导入产品」导入，再在平台上生成 SDK / 固件并下载。
+            </span>
+            <a class="product-action-btn primary firmware-notice-action" href="https://smartpi.cn/" target="_blank" rel="noopener noreferrer">去智能公元导入 →</a>
+          </div>
+
+          <div class="firmware-list">
+            <div class="firmware-row">
+              <div class="firmware-main">
+                <strong>
+                  <span class="firmware-kind json">产品版本 JSON</span>
+                  语音灯控开关板
+                </strong>
+                <span>灯控开关板需求梳理 · 2026-12-05 · 11.5 KB</span>
+                <span class="firmware-hint">
+                  下载后请到
+                  <a href="https://smartpi.cn/" target="_blank" rel="noopener noreferrer">智能公元平台</a>
+                  「产品管理 → 导入产品」导入使用
+                </span>
+              </div>
+              <button class="product-action-btn primary firmware-action" type="button">下载 JSON</button>
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>

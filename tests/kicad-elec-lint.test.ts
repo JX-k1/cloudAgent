@@ -51,7 +51,47 @@ function design(parts: BuiltDesignPart[]): BuiltDesign {
 
 const codes = (issues: ReturnType<typeof lintDesign>) => issues.map((issue) => issue.code);
 
-test("用了 +3V3 却没有稳压器 → error", () => {
+test("模组自带 3V3 输出（SU-03T 脚 3）时不再要求补 LDO", () => {
+  const built = design([
+    part("su03t:SU-03T", [
+      { number: "1", name: "VCC", net: "VCC" },
+      { number: "2", name: "DGND", net: "GND" },
+      { number: "3", name: "3V3", net: "+3V3" },
+      { number: "14", name: "B0", net: "UART_TXD" },
+    ]),
+    part("Transistor_FET:BSS138", [
+      { number: "1", name: "G", net: "+3V3" },
+      { number: "2", name: "S", net: "UART_TXD" },
+      { number: "3", name: "D", net: "MCU_RX_5V" },
+    ]),
+    part("Device:C", [
+      { number: "1", name: "~", net: "+3V3" },
+      { number: "2", name: "~", net: "GND" },
+    ]),
+  ]);
+  // 默认仍按「+3V3 必须有稳压器」处理，模组信息可知时才放行
+  assert.ok(codes(lintDesign(built)).includes("REGULATOR_MISSING"));
+  assert.ok(!codes(lintDesign(built, { module3V3: true })).includes("REGULATOR_MISSING"));
+  assert.equal(needsRegulatorInjection(built), true);
+  assert.equal(needsRegulatorInjection(built, { module3V3: true }), false);
+
+  // 模组已供 3V3 又补一颗 LDO：两个电源输出并网 → error
+  const withLdo = design([
+    part("su03t:SU-03T", [{ number: "3", name: "3V3", net: "+3V3" }]),
+    part("Regulator_Linear:AP2112K-3.3", [
+      { number: "1", name: "VIN", net: "VCC" },
+      { number: "5", name: "VOUT", net: "+3V3" },
+    ]),
+  ]);
+  const conflict = lintDesign(withLdo, { module3V3: true });
+  assert.ok(codes(conflict).includes("POWER_OUT_CONFLICT"));
+  assert.match(
+    conflict.find((issue) => issue.code === "POWER_OUT_CONFLICT")?.message ?? "",
+    /不要再补 LDO/,
+  );
+});
+
+test("用了 +3V3 却没有稳压器 → error（ESP32 的 3V3 是输入，不适用模组放行）", () => {
   const issues = lintDesign(
     design([
       part("RF_Module:ESP32-S3-WROOM-1", [
@@ -335,6 +375,103 @@ test("麦克风引脚错位：GND 回 GND、BCLK/WS 回到对应脚", () => {
   assert.ok(["MIC_WS", "MIC_SD"].includes(mk1.pins["1"] ?? "") || mk1.nc.includes("1"));
   assert.ok(changes.length >= 2);
 });
+test("保险丝被电感/磁珠并联旁路 → error（π 滤波必须串联）", () => {
+  const parallel = design([
+    part("Connector_Generic:Conn_01x02", [
+      { number: "1", name: "Pin_1", net: "+5V" },
+      { number: "2", name: "Pin_2", net: "GND" },
+    ]),
+    part("Device:Polyfuse", [
+      { number: "1", name: "~", net: "+5V" },
+      { number: "2", name: "~", net: "VCC" },
+    ]),
+    part("Device:L", [
+      { number: "1", name: "~", net: "+5V" },
+      { number: "2", name: "~", net: "VCC" },
+    ]),
+    part("Device:C", [
+      { number: "1", name: "~", net: "VCC" },
+      { number: "2", name: "~", net: "GND" },
+    ]),
+  ]);
+  const issues = lintDesign(parallel);
+  assert.ok(codes(issues).includes("FUSE_BYPASSED"));
+  assert.match(
+    issues.find((issue) => issue.code === "FUSE_BYPASSED")?.message ?? "",
+    /输入保护被旁路/,
+  );
+
+  // 串联接法（+5V→F1→VCC_F→L1→VCC）不报
+  const series = design([
+    part("Device:Polyfuse", [
+      { number: "1", name: "~", net: "+5V" },
+      { number: "2", name: "~", net: "VCC_F" },
+    ]),
+    part("Device:L", [
+      { number: "1", name: "~", net: "VCC_F" },
+      { number: "2", name: "~", net: "VCC" },
+    ]),
+    part("Device:C", [
+      { number: "1", name: "~", net: "VCC" },
+      { number: "2", name: "~", net: "GND" },
+    ]),
+  ]);
+  assert.ok(!codes(lintDesign(series)).includes("FUSE_BYPASSED"));
+});
+
+test("按键挂到串口数据线（直连或经限流电阻）→ error", () => {
+  const direct = design([
+    part("ci95c:CI-95C", [
+      { number: "3", name: "TX0", net: "TX0" },
+      { number: "4", name: "RX0", net: "KEY" },
+    ]),
+    part("Switch:SW_Push", [
+      { number: "1", name: "1", net: "KEY" },
+      { number: "2", name: "2", net: "GND" },
+    ]),
+  ]);
+  assert.ok(codes(lintDesign(direct)).includes("KEY_ON_SERIAL"));
+
+  // 经 1k 限流电阻接到 RX0 也算（真实生成里出现过的写法）
+  const viaResistor = design([
+    part("ci95c:CI-95C", [
+      { number: "3", name: "TX0", net: "TX_EXT" },
+      { number: "4", name: "RX0", net: "RX_EXT" },
+    ]),
+    part("Device:R", [
+      { number: "1", name: "~", net: "RX_EXT" },
+      { number: "2", name: "~", net: "KEY" },
+    ]),
+    part("Switch:SW_Push", [
+      { number: "1", name: "1", net: "KEY" },
+      { number: "2", name: "2", net: "GND" },
+    ]),
+  ]);
+  const issues = lintDesign(viaResistor);
+  assert.ok(codes(issues).includes("KEY_ON_SERIAL"));
+  assert.match(
+    issues.find((issue) => issue.code === "KEY_ON_SERIAL")?.message ?? "",
+    /经 .*接到串口数据线 RX_EXT/,
+  );
+
+  // 按键接普通 GPIO 网络（与串口无关）不报
+  const normal = design([
+    part("ci03t:CI-03T", [
+      { number: "6", name: "PA0", net: "KEY" },
+      { number: "18", name: "PB5/TX", net: "UART_TX" },
+    ]),
+    part("Device:R", [
+      { number: "1", name: "~", net: "+3V3" },
+      { number: "2", name: "~", net: "KEY" },
+    ]),
+    part("Switch:SW_Push", [
+      { number: "1", name: "1", net: "KEY" },
+      { number: "2", name: "2", net: "GND" },
+    ]),
+  ]);
+  assert.ok(!codes(lintDesign(normal)).includes("KEY_ON_SERIAL"));
+});
+
 test("阻容值解析", () => {
   assert.equal(parseResistance("2k"), 2000);
   assert.equal(parseResistance("2.2kΩ"), 2200);

@@ -87,13 +87,22 @@ export interface ProductSummary extends ProductRow {
   eda_count: number;
 }
 
+export type ProductFirmwareKind = "firmware" | "product_json";
+
 export interface ProductFirmwareArtifact {
+  /** firmware=平台构建的固件；product_json=本服务生成的产品版本 JSON */
+  kind: ProductFirmwareKind | string;
   task_id: string;
   task_name: string;
-  firmware_link: string;
+  firmware_link: string | null;
   conversation_id: number;
   conversation_title: string;
   created_at: string;
+  /** product_json 才有：下载文件名与字节数 */
+  filename?: string | null;
+  size_bytes?: number | null;
+  /** product_json 才有：下载地址（需要 x-auth-token） */
+  download_url?: string | null;
 }
 
 export async function listProducts(userId: number): Promise<ProductSummary[]> {
@@ -591,23 +600,60 @@ export async function adminDeleteProduct(productId: number): Promise<boolean> {
   return result.affectedRows > 0;
 }
 
-/** 产品下所有对话产出的固件（用于产品工作台的“产物”区） */
+/**
+ * 产品下所有对话产出的软件固件（用于产品工作台的「软件固件」区）：
+ *   * 有 firmware_link 的编程任务（远端执行器交付的固件）；
+ *   * software_artifacts 里登记的产品版本 JSON（本地产品版本分支产出）。
+ * 老库还没有 software_artifacts 表时回退成只查固件，避免产品详情整页 500。
+ */
 export async function listProductFirmware(
   userId: number,
   productId: number,
 ): Promise<ProductFirmwareArtifact[]> {
-  const [rows] = await getPool().execute(
-    `SELECT t.task_id, t.task_name, t.firmware_link,
-            c.id AS conversation_id, c.title AS conversation_title, t.created_at
+  const firmwareOnly = `SELECT 'firmware' AS kind, t.task_id, t.task_name, t.firmware_link,
+            c.id AS conversation_id, c.title AS conversation_title, t.created_at,
+            NULL AS filename, NULL AS size_bytes
        FROM tasks t
        JOIN conversations c ON c.id = t.conversation_id
       WHERE c.product_id = ? AND c.user_id = ?
         AND t.firmware_link IS NOT NULL AND t.firmware_link <> ''
       ORDER BY t.created_at DESC
-      LIMIT 50`,
-    [productId, userId],
-  );
-  return rows as ProductFirmwareArtifact[];
+      LIMIT 50`;
+  try {
+    const [rows] = await getPool().execute(
+      `SELECT 'firmware' AS kind, t.task_id, t.task_name, t.firmware_link,
+              c.id AS conversation_id, c.title AS conversation_title, t.created_at,
+              NULL AS filename, NULL AS size_bytes
+         FROM tasks t
+         JOIN conversations c ON c.id = t.conversation_id
+        WHERE c.product_id = ? AND c.user_id = ?
+          AND t.firmware_link IS NOT NULL AND t.firmware_link <> ''
+       UNION ALL
+       SELECT s.kind AS kind, s.task_id, COALESCE(t.task_name, '产品版本 JSON') AS task_name,
+              NULL AS firmware_link,
+              c.id AS conversation_id, c.title AS conversation_title, s.created_at,
+              s.filename, s.size_bytes
+         FROM software_artifacts s
+         JOIN conversations c ON c.id = s.conversation_id
+         LEFT JOIN tasks t ON t.task_id = s.task_id
+        WHERE c.product_id = ? AND c.user_id = ? AND s.kind = 'product_json'
+       ORDER BY created_at DESC
+       LIMIT 50`,
+      [productId, userId, productId, userId],
+    );
+    return (rows as ProductFirmwareArtifact[]).map((row) => ({
+      ...row,
+      firmware_link: row.firmware_link ?? null,
+      size_bytes: row.size_bytes === null || row.size_bytes === undefined ? null : Number(row.size_bytes),
+      download_url:
+        row.kind === "product_json"
+          ? `/api/software/productjson/${encodeURIComponent(row.task_id)}/product.json`
+          : null,
+    }));
+  } catch {
+    const [rows] = await getPool().execute(firmwareOnly, [productId, userId]);
+    return (rows as ProductFirmwareArtifact[]).map((row) => ({ ...row, download_url: null }));
+  }
 }
 
 /**

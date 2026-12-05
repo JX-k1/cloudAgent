@@ -1,0 +1,7 @@
+{
+  "version": "0.1.13",
+  "url": "/api/eda/connector/download/jxagent-kicad-0.1.13.zip",
+  "sha256": "a61144246366d1bfe733ea84c2d022b1e0d36e0a46e0e4f886ea8771755367e2",
+  "notes": "默认服务器地址改为 https://agent.aimachip.com，连接地址默认自动推导为 wss://agent.aimachip.com/ws/connector；已配对用户保存的地址不受影响",
+  "minNode": "bundled"
+}

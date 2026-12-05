@@ -21,7 +21,7 @@ export interface PartCandidate {
   keywords: string;
   lcsc: string;
   pinCount: number;
-  pins: Array<{ number: string; name: string }>;
+  pins: Array<{ number: string; name: string; type?: string }>;
   footprint: string | null;
   /** footprint 从哪来：symbol 自带 / 映射表 / 无 */
   footprintSource: "symbol" | "mapped" | "none";
@@ -163,7 +163,11 @@ export function toCandidate(
     keywords: detail.keywords,
     lcsc: detail.lcsc,
     pinCount: detail.pinCount,
-    pins: detail.pins.map((pin) => ({ number: pin.number, name: pin.name })),
+    pins: detail.pins.map((pin) => ({
+      number: pin.number,
+      name: pin.name,
+      ...(pin.type ? { type: pin.type } : {}),
+    })),
     footprint,
     footprintSource: source,
   };
@@ -226,6 +230,11 @@ export function searchPartCandidates(
     if (maxPins && detail.pinCount > maxPins) continue;
     const candidate = toCandidate(lib, detail);
     if (!candidate.footprint) continue;
+    // 0 脚符号（Mechanical:MountingHole / Fiducial 等）不能当器件：design.yaml 无法表达，
+    // 模型硬写只会得到「没有连接任何引脚」。安装孔用 board.mounting_holes。
+    if (candidate.pinCount <= 0) continue;
+    // Mechanical 库全是机械符号（安装孔/标记/Logo），都不是可贴装器件，别让模型选
+    if (/^Mechanical:/i.test(detail.libId)) continue;
     candidates.push({ candidate, score: scoreCandidate(candidate, tokens, compactQuery) });
   }
   candidates.sort(
@@ -309,7 +318,8 @@ export function renderUnknownPartCandidates(problems: string[]): string {
     const options: string[] = [];
     for (const candidateId of suggestParts(libId, 3)) {
       const candidate = readCandidate(candidateId);
-      if (!candidate?.footprint) continue;
+      // 0 脚符号（Mechanical:MountingHole 等）不能当器件替代品
+      if (!candidate?.footprint || candidate.pinCount <= 0) continue;
       const pins = candidate.pins.slice(0, 10).map((pin) => pin.number).join("/");
       options.push(`${candidateId}（引脚 ${pins}）`);
     }
@@ -337,7 +347,11 @@ export function suggestParts(nameOrLibId: string, limit = 4): string[] {
     for (const meta of lib.search(query, limit * 3)) {
       if (seen.has(meta.libId)) continue;
       seen.add(meta.libId);
-      (readCandidate(meta.libId)?.footprint ? usable : others).push(meta.libId);
+      const candidate = readCandidate(meta.libId);
+      if (!candidate) continue;
+      // 0 脚机械符号不能当器件，连「兜底候选」也不要给
+      if (candidate.pinCount <= 0) continue;
+      (candidate.footprint ? usable : others).push(meta.libId);
     }
     if (usable.length >= limit) break;
   }

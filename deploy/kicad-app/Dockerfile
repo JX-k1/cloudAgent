@@ -40,9 +40,20 @@ RUN npm ci
 
 COPY . .
 
+# 构建期网络加速（可选）：国内服务器在 .env 里设置 PIP_INDEX_URL，compose 会作为 build args 传入。
+# 放在 COPY 之后，避免改镜像源时让 apt/npm 层缓存失效、重复下载依赖。
+ARG PIP_INDEX_URL=https://pypi.org/simple
+ARG PIP_DEFAULT_TIMEOUT=60
+ARG PIP_RETRIES=5
+
 # Traceforge 与 Python 依赖；生成器源码在 deploy/kicad-generator
+# 指定镜像源与超时/重试：国内直连 pypi.org 经常只有几 KB/s，会在下载大包时超时
 RUN python3 -m venv /opt/kicad-gen-venv \
     && /opt/kicad-gen-venv/bin/pip install --no-cache-dir --disable-pip-version-check \
+        --prefer-binary \
+        --index-url "${PIP_INDEX_URL}" \
+        --timeout "${PIP_DEFAULT_TIMEOUT}" \
+        --retries "${PIP_RETRIES}" \
         -r deploy/kicad-generator/requirements.txt \
     && /opt/kicad-gen-venv/bin/python -c "import traceforge; print('traceforge ok')"
 
@@ -51,6 +62,22 @@ RUN kicad-cli version \
     && test -f /app/deploy/kicad-generator/generate.py \
     && mkdir -p /app/data/kicad-previews /app/data/kicad-curated \
     /app/deploy/kicad-generator/previews
+
+# 软件固件分支（产品版本 JSON）依赖仓库里的 vendor/productjson-ts：
+# 与根 Dockerfile 一样做构建期断言；缺文件时打印具体缺哪个（vendor/ 未跟踪，最容易漏同步）
+RUN missing=""; \
+    for f in vendor/productjson-ts/src/index.ts \
+             vendor/productjson-ts/data/capability.json \
+             vendor/productjson-ts/data/enums.json \
+             vendor/productjson-ts/data/acoustic_models.json \
+             vendor/productjson-ts/data/columns.json; do \
+      [ -f "$f" ] || missing="$missing $f"; \
+    done; \
+    if [ -n "$missing" ]; then \
+      echo "缺少文件：$missing（通常是 vendor/ 没有同步到服务器）" >&2; \
+      exit 1; \
+    fi; \
+    mkdir -p /app/data/software/productjson
 
 ENV NODE_ENV=production \
     PATH=/opt/kicad-gen-venv/bin:$PATH \

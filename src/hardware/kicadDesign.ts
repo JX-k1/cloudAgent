@@ -28,6 +28,7 @@ import {
 } from "./kicadPreview";
 import type { HardwareTokenUsage } from "./modelUsage";
 import { buildKicadSpecSummary } from "./specSummary";
+import { designVersionDescription } from "./designNote";
 import { saveArtifactFile } from "./storage/artifacts";
 
 /** kicadAuto / kicadSpec 返回的扁平用量结构 */
@@ -134,9 +135,10 @@ export async function saveKicadPreviewAsDesign(input: {
   // 板框/器件摘要单独存一份：对话里的「改电路」意图识别要读它，
   // 直接从 design.yaml 解析会多一次磁盘 IO，且旧版本只有 metrics。
   const summary = buildKicadSpecSummary(yaml, preview.metrics);
-  const description =
-    String(input.description || "").slice(0, 500) ||
-    `KiCad AI · ${preview.metrics.parts} 器件 · ${preview.metrics.board.width}×${preview.metrics.board.height}`;
+  const description = designVersionDescription(
+    input.description,
+    `KiCad AI · ${preview.metrics.parts} 器件 · ${preview.metrics.board.width}×${preview.metrics.board.height}`,
+  );
 
   const design = await createHardwareDesign(input.projectId, {
     description,

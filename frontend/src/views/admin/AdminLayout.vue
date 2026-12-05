@@ -103,6 +103,7 @@ const navItems: AdminNavItem[] = [
       { id: "nodes", label: "节点管理", icon: "🖧" },
       { id: "model-settings", label: "模型配置", icon: "🤖" },
       { id: "model-usage", label: "模型用量", icon: "📊" },
+      { id: "software-settings", label: "软件固件配置", icon: "🔊" },
       { id: "sms-settings", label: "短信配置", icon: "✉" },
       { id: "platform-settings", label: "平台设置", icon: "🏷" },
       { id: "version-updates", label: "版本更新", icon: "🚀" },

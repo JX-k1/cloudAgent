@@ -3,6 +3,7 @@
 // revision based on a conversational instruction.
 
 import { addMessage, getConversation, getMessages, getPool } from "../db";
+import { getHardwareSettingsSync } from "../db/hardwareSettings";
 import { getRequirementBrief } from "../db/requirementBriefs";
 import {
   bindHardwareProjectConversation,
@@ -39,6 +40,19 @@ export interface StartHardwareResult {
   messageId: number | null;
   /** true = 项目已有版本，本次没有重新生成 */
   reusedDesign: boolean;
+}
+
+/**
+ * 管理后台「硬件工作台 → 运行配置」里的「对话中的硬件生成」开关。
+ * 关闭时对话链路（`/hardware/chat/start`）直接拒绝，方便单独测试软件生成。
+ * 硬件工作台里手动创建任务不受这里限制。
+ */
+export function assertConversationHardwareEnabled(): void {
+  if (getHardwareSettingsSync().conversationHardwareEnabled) return;
+  throw new HardwareChatError(
+    409,
+    "管理后台已关闭「对话中的硬件生成」，当前无法在对话里生成硬件设计；如需开启，请到 管理后台 → 硬件工作台 → 运行配置。",
+  );
 }
 
 export function hardwareDesignMessageContent(
@@ -232,6 +246,7 @@ export async function startHardwareDesignFromBrief(input: {
    */
   force?: boolean;
 }): Promise<StartHardwareResult> {
+  assertConversationHardwareEnabled();
   const conversation = await getConversation(input.userId, input.conversationId);
   if (!conversation) throw new HardwareChatError(404, "会话不存在");
   await assertProductAllowsHardware(input.userId, conversation.product_id ?? null);

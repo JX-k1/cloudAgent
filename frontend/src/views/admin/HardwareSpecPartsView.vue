@@ -373,6 +373,7 @@ const form = ref({
   kind: "other",
   description: "",
   keywords: "",
+  integration: "",
   priority: 100,
   pins: [] as PinRow[],
 });
@@ -406,6 +407,7 @@ function openCreate() {
     kind: "other",
     description: "",
     keywords: "",
+    integration: "",
     priority: 100,
     pins: [{ number: "1", name: "" }],
   };
@@ -424,6 +426,7 @@ async function openEdit(part: HardwareSpecPartSummary) {
       kind: detail.kind || "other",
       description: detail.description ?? "",
       keywords: detail.keywords ?? "",
+      integration: detail.integration ?? "",
       priority: detail.priority ?? 100,
       pins: pinsOf(detail),
     };
@@ -472,6 +475,7 @@ async function saveForm() {
       kind: form.value.kind,
       description: form.value.description.trim() || null,
       keywords: form.value.keywords.trim() || null,
+      integration: form.value.integration.trim() || null,
       priority: Number(form.value.priority) || 100,
       pins,
     };
@@ -736,6 +740,9 @@ onMounted(() => {
             <el-tag v-if="row.kind && row.kind !== 'other'" size="small" effect="plain">
               {{ row.kind }}
             </el-tag>
+            <el-tag v-if="row.integration" size="small" type="warning" effect="plain" title="已填写「内部已集成」说明，生成时会避免重复设计">
+              集成
+            </el-tag>
           </div>
           <div v-if="row.description" class="muted spec-desc">
             {{ row.description.slice(0, 70) }}
@@ -909,6 +916,20 @@ onMounted(() => {
         </el-form-item>
         <el-form-item label="关键词">
           <el-input v-model="form.keywords" maxlength="255" placeholder="用于预筛，逗号分隔" />
+        </el-form-item>
+        <el-form-item label="内部已集成">
+          <el-input
+            v-model="form.integration"
+            type="textarea"
+            :rows="3"
+            maxlength="1000"
+            show-word-limit
+            placeholder="自建器件的参考信息：写清模组内部已有什么、不要重复设计什么。例如：内置麦克风、音频 Codec 与 1W 功放；咪头/喇叭直接接模组 MIC±/SPK±，不要再放 MEMS 麦克风或功放芯片。"
+          />
+          <div class="muted" style="font-size: 12px; line-height: 1.5">
+            这段说明会随器件一起注入硬件生成提示词（选型/规划/修复），并明确「已集成功能不要重复设计」；
+            内置语音模组（CI-03T / SU-03T 等）已有平台资料，这里用于自建模组的补充约束。
+          </div>
         </el-form-item>
         <el-form-item label="引脚">
           <div style="width: 100%">

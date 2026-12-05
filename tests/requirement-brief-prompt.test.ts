@@ -3,7 +3,11 @@ import { test } from "node:test";
 
 import {
   BRIEF_SYSTEM_PROMPT,
+  HARDWARE_GENERATION_OFF_NOTE,
+  assessSoftwareFeasibility,
+  briefSystemPrompt,
   chipContextLine,
+  type RequirementBrief,
 } from "../src/server/services/requirementBrief";
 
 test("主控未指定：简报要问用户选，不允许默认 ESP32-S3", () => {
@@ -28,4 +32,52 @@ test("主控已指定：直接用，不再问", () => {
   const withEnv = chipContextLine("ESP32S3", "esp-claw");
   assert.match(withEnv, /ESP32S3/);
   assert.match(withEnv, /执行环境：esp-claw/);
+});
+
+function briefWithHardware(): RequirementBrief {
+  return {
+    id: "switch-1",
+    status: "awaiting_confirmation",
+    summary: "做一块 ESP32-S3 温湿度采集板，2 层 PCB，USB-C 供电",
+    hardwareRequirement: "2 层 PCB，板框 50×40，USB-C 供电，I2C 温湿度传感器",
+    softwareRequirement: "固件采集温湿度并通过 Wi-Fi 上报",
+    goals: ["采集温湿度", "上报云端"],
+    constraints: ["板子尺寸 50×40mm"],
+    assumptions: [],
+    questions: [],
+    plan: ["选型", "画原理图", "画 PCB", "写固件"],
+    deliverables: ["KiCad 工程", "固件"],
+    acceptance: ["ERC/DRC 通过"],
+    taskName: "温湿度采集板",
+    taskDescription: "ESP32-S3 温湿度采集板",
+    userMessage: "做一块 ESP32-S3 温湿度采集板，2 层 PCB，USB-C 供电",
+    updatedAt: new Date().toISOString(),
+    recommendations: [],
+    gaps: [],
+  };
+}
+
+test("关闭对话硬件生成：提示词追加运行模式说明，且覆盖第 11 条", () => {
+  assert.equal(briefSystemPrompt(true), BRIEF_SYSTEM_PROMPT);
+  assert.doesNotMatch(briefSystemPrompt(true), /优先于上面第 11 条/);
+
+  const offPrompt = briefSystemPrompt(false);
+  assert.match(offPrompt, /优先于上面第 11 条/);
+  assert.ok(offPrompt.startsWith(BRIEF_SYSTEM_PROMPT));
+  assert.match(HARDWARE_GENERATION_OFF_NOTE, /hardwareRequirement 必须为空字符串/);
+  assert.match(HARDWARE_GENERATION_OFF_NOTE, /不要承诺电路、PCB/);
+});
+
+test("关闭对话硬件生成：可行性判定按软件范围处理", () => {
+  const brief = briefWithHardware();
+  const on = assessSoftwareFeasibility(brief, { hardwareEnabled: true });
+  assert.equal(on.softwareOnly, false);
+  assert.equal(on.hardwareOnly, false);
+  assert.ok(on.reasons.some((reason) => reason.includes("硬件设计范围")));
+
+  const off = assessSoftwareFeasibility(brief, { hardwareEnabled: false });
+  assert.equal(off.softwareOnly, true);
+  assert.equal(off.hardwareOnly, false);
+  assert.ok(!off.reasons.some((reason) => reason.includes("硬件设计范围")));
+  assert.equal(off.level, "ok");
 });

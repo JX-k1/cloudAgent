@@ -1,0 +1,665 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-04T10:54:39.807Z",
+  "parts": [
+    {
+      "libId": "ci03t:CI-03T",
+      "name": "CI-03T 离线语音模组",
+      "footprint": "ci03t:CI-03T",
+      "kind": "mcu",
+      "priority": 40,
+      "description": "机芯智能 CI-03T 离线语音识别模组（CI1302 内核）：22 脚半孔焊盘，5V 供电（3.6–5.5V），内置 640KB SRAM、2MB Flash、双路 ADC + 单路 DAC、1W 功放；3×UART / 1×IIC / 1×IIS / 5×PWM / 9×GPIO。引脚：1-9 左边，10-13 底边，14 右下角，15-22 右边；UART0（PB5/TX、PB6/RX）为烧录口。",
+      "keywords": "CI-03T CI03T CI1302 离线语音 语音识别 语音模组 语音芯片 智能公元 机芯智能 voice module aimachip 麦克风 喇叭",
+      "pins": [
+        {
+          "number": "1",
+          "name": "VCC"
+        },
+        {
+          "number": "2",
+          "name": "GND"
+        },
+        {
+          "number": "3",
+          "name": "3V3"
+        },
+        {
+          "number": "4",
+          "name": "1V1"
+        },
+        {
+          "number": "5",
+          "name": "PA1"
+        },
+        {
+          "number": "6",
+          "name": "PA0"
+        },
+        {
+          "number": "7",
+          "name": "PC4"
+        },
+        {
+          "number": "8",
+          "name": "M1-"
+        },
+        {
+          "number": "9",
+          "name": "M1+"
+        },
+        {
+          "number": "10",
+          "name": "B1"
+        },
+        {
+          "number": "11",
+          "name": "B2"
+        },
+        {
+          "number": "12",
+          "name": "M2+"
+        },
+        {
+          "number": "13",
+          "name": "M2-"
+        },
+        {
+          "number": "14",
+          "name": "PA2"
+        },
+        {
+          "number": "15",
+          "name": "PA3"
+        },
+        {
+          "number": "16",
+          "name": "PA5"
+        },
+        {
+          "number": "17",
+          "name": "PA4"
+        },
+        {
+          "number": "18",
+          "name": "PB5/TX"
+        },
+        {
+          "number": "19",
+          "name": "PB6/RX"
+        },
+        {
+          "number": "20",
+          "name": "GND"
+        },
+        {
+          "number": "21",
+          "name": "SPK-"
+        },
+        {
+          "number": "22",
+          "name": "SPK+"
+        }
+      ],
+      "verifyStatus": "ok",
+      "enabled": 1
+    },
+    {
+      "libId": "ci73t:CI-73T",
+      "name": "CI-73T 离线语音模组",
+      "footprint": "ci73t:CI-73T",
+      "kind": "mcu",
+      "priority": 40,
+      "description": "机芯智能 CI-73T 离线语音识别模组（CI1324x）：22 脚半孔焊盘，15 × 25 mm，5V 供电（3.6–5.5V，>550mA），BNPU V3.5 + 32bit 210MHz CPU、288KB SRAM、1MB Flash（CI-73T1）/2MB（CI-73T2）、单路 ADC + 单路 DAC、1.1W@8Ω / 1.6W@4Ω 功放、3×UART / 1×IIC / 4×PWM / 12×GPIO。引脚：1-9 左边、10-13 底边、14 右下角、15-22 右边；UART0（PB5/TX、PB6/RX）为烧录口。",
+      "keywords": "CI-73T CI73T CI-73T1 CI-73T2 CI1324x 离线语音 语音识别 语音模组 语音芯片 机芯智能 aimachip voice module 智能公元 麦克风 喇叭",
+      "pins": [
+        {
+          "number": "1",
+          "name": "VCC"
+        },
+        {
+          "number": "2",
+          "name": "GND"
+        },
+        {
+          "number": "3",
+          "name": "PB7"
+        },
+        {
+          "number": "4",
+          "name": "1V1"
+        },
+        {
+          "number": "5",
+          "name": "PA1"
+        },
+        {
+          "number": "6",
+          "name": "PA0"
+        },
+        {
+          "number": "7",
+          "name": "PC3"
+        },
+        {
+          "number": "8",
+          "name": "M1-"
+        },
+        {
+          "number": "9",
+          "name": "M1+"
+        },
+        {
+          "number": "10",
+          "name": "NC"
+        },
+        {
+          "number": "11",
+          "name": "NC"
+        },
+        {
+          "number": "12",
+          "name": "PC1"
+        },
+        {
+          "number": "13",
+          "name": "PA6"
+        },
+        {
+          "number": "14",
+          "name": "PA2"
+        },
+        {
+          "number": "15",
+          "name": "PA3"
+        },
+        {
+          "number": "16",
+          "name": "PA5"
+        },
+        {
+          "number": "17",
+          "name": "PA4"
+        },
+        {
+          "number": "18",
+          "name": "PB5/TX"
+        },
+        {
+          "number": "19",
+          "name": "PB6/RX"
+        },
+        {
+          "number": "20",
+          "name": "GND"
+        },
+        {
+          "number": "21",
+          "name": "SPK-"
+        },
+        {
+          "number": "22",
+          "name": "SPK+"
+        }
+      ],
+      "verifyStatus": "ok",
+      "enabled": 1
+    },
+    {
+      "libId": "ci95c:CI-95C",
+      "name": "CI-95C 离线语音模组",
+      "footprint": "ci95c:CI-95C",
+      "kind": "mcu",
+      "priority": 40,
+      "description": "机芯智能 CI-95C 离线语音识别模组（CI-95C1/2）：39 × 29 mm 小板 + 3 个母座（咪头 2P/2.0、喇叭 2P/2.54、电源+UART0 4P/2.54），非半孔焊盘；VCC 3.6–5.5V（>550mA），BNPU V3 + 32bit 220MHz CPU、640KB SRAM、1MB/2MB Flash、单路 ADC/DAC、1.1W@8Ω 功放；UART0 支持 5V 电平，3×Ø3.5 定位孔。",
+      "keywords": "CI-95C CI95C CI-95C1 CI-95C2 离线语音 语音识别 语音模组 语音芯片 机芯智能 aimachip voice module 智能公元 麦克风 喇叭 接线模组 UART",
+      "pins": [
+        {
+          "number": "1",
+          "name": "VCC"
+        },
+        {
+          "number": "2",
+          "name": "GND"
+        },
+        {
+          "number": "3",
+          "name": "TX0"
+        },
+        {
+          "number": "4",
+          "name": "RX0"
+        },
+        {
+          "number": "5",
+          "name": "MIC+"
+        },
+        {
+          "number": "6",
+          "name": "MIC-"
+        },
+        {
+          "number": "7",
+          "name": "SPK+"
+        },
+        {
+          "number": "8",
+          "name": "SPK-"
+        }
+      ],
+      "verifyStatus": "ok",
+      "enabled": 1
+    },
+    {
+      "libId": "jl17t:JL-17T1",
+      "name": "JL-17T1 离线语音+大模型模组",
+      "footprint": "jl17t:JL-17T1",
+      "kind": "mcu",
+      "priority": 40,
+      "description": "机芯智能 JL-17T1 离线语音 + AI 大模型（云端）模组（SMD36）：36 脚半孔焊盘，19 × 36 mm，VCC 2.5–5.5V（典型 3.7V，工作电流 800mA），双核 32bit RISC 320MHz（FPU/DSP）、16×GPIO、WiFi 802.11b/g/n + BT5.0、16bit ADC + 双路 MIC 放大、功放 1.1W@8Ω / 1.6W@4Ω（THD<1%）、3V3 输出最大 200mA、USB1.1 OTG、IIS/SPDIF/IIC/SPI/PWM；支持离线词条 + 云端大模型。引脚：1-14 左边、15-22 底边、23-36 右边；固件烧录用 21/22（USB_DM/USB_DP）。",
+      "keywords": "JL-17T1 JL-17T JL17T 离线语音 大模型 云端 WiFi 蓝牙 语音识别 语音模组 机芯智能 aimachip voice module microphone speaker USB 智能公元",
+      "pins": [
+        {
+          "number": "1",
+          "name": "GND"
+        },
+        {
+          "number": "2",
+          "name": "VCC"
+        },
+        {
+          "number": "3",
+          "name": "IO_VDD"
+        },
+        {
+          "number": "4",
+          "name": "PC10"
+        },
+        {
+          "number": "5",
+          "name": "PC9"
+        },
+        {
+          "number": "6",
+          "name": "PC8"
+        },
+        {
+          "number": "7",
+          "name": "PC7"
+        },
+        {
+          "number": "8",
+          "name": "PC6"
+        },
+        {
+          "number": "9",
+          "name": "PC5/PC2"
+        },
+        {
+          "number": "10",
+          "name": "PC1"
+        },
+        {
+          "number": "11",
+          "name": "PC0"
+        },
+        {
+          "number": "12",
+          "name": "PB1"
+        },
+        {
+          "number": "13",
+          "name": "M2+"
+        },
+        {
+          "number": "14",
+          "name": "M2-"
+        },
+        {
+          "number": "15",
+          "name": "M1-"
+        },
+        {
+          "number": "16",
+          "name": "M1+"
+        },
+        {
+          "number": "17",
+          "name": "NC"
+        },
+        {
+          "number": "18",
+          "name": "NC"
+        },
+        {
+          "number": "19",
+          "name": "NC"
+        },
+        {
+          "number": "20",
+          "name": "DL_L"
+        },
+        {
+          "number": "21",
+          "name": "USB_DM"
+        },
+        {
+          "number": "22",
+          "name": "USB_DP"
+        },
+        {
+          "number": "23",
+          "name": "SPK-"
+        },
+        {
+          "number": "24",
+          "name": "SPK+"
+        },
+        {
+          "number": "25",
+          "name": "PA10"
+        },
+        {
+          "number": "26",
+          "name": "PA9"
+        },
+        {
+          "number": "27",
+          "name": "PA8"
+        },
+        {
+          "number": "28",
+          "name": "PA7"
+        },
+        {
+          "number": "29",
+          "name": "PA6"
+        },
+        {
+          "number": "30",
+          "name": "PA5"
+        },
+        {
+          "number": "31",
+          "name": "NC"
+        },
+        {
+          "number": "32",
+          "name": "NC"
+        },
+        {
+          "number": "33",
+          "name": "PA0"
+        },
+        {
+          "number": "34",
+          "name": "PH6"
+        },
+        {
+          "number": "35",
+          "name": "3V3"
+        },
+        {
+          "number": "36",
+          "name": "GND"
+        }
+      ],
+      "verifyStatus": "ok",
+      "enabled": 1
+    },
+    {
+      "libId": "su03t:SU-03T",
+      "name": "SU-03T 离线语音模组",
+      "footprint": "su03t:SU-03T",
+      "kind": "mcu",
+      "priority": 40,
+      "description": "机芯智能 SU-03T 离线语音识别模组（SMD18）：18 脚半孔焊盘，15 × 21 mm，5V 供电（3.6–5.5V，≥550mA），内置 5V→3.3V LDO、242KB SRAM、2MB Flash、240MHz RISC + FPU/FFT、模拟 MIC 输入、I2S 输入输出、1.6W@8Ω / 2W@4Ω 功放；UART1 / I2C / SPI / 10×GPIO / 12bit ADC / 2×PWM。引脚：1-9 左边，10-18 右边（顶部视图 18 在右上）；UART1(B0/B1) 为调试烧录口，B6/B7 串口烧录，B2/B3 升级狗烧录。",
+      "keywords": "SU-03T SU03T 云之声 机芯智能 离线语音 语音识别 语音模组 语音芯片 voice module aimachip 智能公元 麦克风 喇叭",
+      "pins": [
+        {
+          "number": "1",
+          "name": "VCC"
+        },
+        {
+          "number": "2",
+          "name": "DGND"
+        },
+        {
+          "number": "3",
+          "name": "3V3"
+        },
+        {
+          "number": "4",
+          "name": "B8"
+        },
+        {
+          "number": "5",
+          "name": "B7"
+        },
+        {
+          "number": "6",
+          "name": "B6"
+        },
+        {
+          "number": "7",
+          "name": "B2"
+        },
+        {
+          "number": "8",
+          "name": "MIC-"
+        },
+        {
+          "number": "9",
+          "name": "MIC+"
+        },
+        {
+          "number": "18",
+          "name": "SPK+"
+        },
+        {
+          "number": "17",
+          "name": "SPK-"
+        },
+        {
+          "number": "16",
+          "name": "AGND"
+        },
+        {
+          "number": "15",
+          "name": "B1"
+        },
+        {
+          "number": "14",
+          "name": "B0"
+        },
+        {
+          "number": "13",
+          "name": "A25"
+        },
+        {
+          "number": "12",
+          "name": "A26"
+        },
+        {
+          "number": "11",
+          "name": "A27"
+        },
+        {
+          "number": "10",
+          "name": "B3"
+        }
+      ],
+      "verifyStatus": "ok",
+      "enabled": 1
+    },
+    {
+      "libId": "su23t:SU-23T",
+      "name": "SU-23T 超低功耗离线语音模组",
+      "footprint": "su23t:SU-23T",
+      "kind": "mcu",
+      "priority": 40,
+      "description": "机芯智能 SU-23T 超低功耗离线语音识别模组（SMD18/DIP18）：18 脚半孔焊盘，15 × 21 mm，3.3V 供电（2.2–3.6V，>300mA，待机约 1mA），32bit 50MHz RISC + 语音 NPU、208KB SRAM、1MB Flash、单路 ADC + DAC、0.31W@8Ω / 0.62W@4Ω 功放、2×UART / 2×I2C / 11×GPIO，50 条离线指令。引脚：1-9 左边、10-18 右边（顶部视图 18 在右上）；UART0(IO5/IO6)、UART1(TX1/RX1) 均可烧录。",
+      "keywords": "SU-23T SU23T 超低功耗 离线语音 语音识别 语音模组 语音芯片 机芯智能 aimachip low power battery voice module 智能公元 麦克风 喇叭",
+      "pins": [
+        {
+          "number": "1",
+          "name": "3V3"
+        },
+        {
+          "number": "2",
+          "name": "GND"
+        },
+        {
+          "number": "3",
+          "name": "IO8"
+        },
+        {
+          "number": "4",
+          "name": "IO9"
+        },
+        {
+          "number": "5",
+          "name": "IO10"
+        },
+        {
+          "number": "6",
+          "name": "IO2"
+        },
+        {
+          "number": "7",
+          "name": "IO0"
+        },
+        {
+          "number": "8",
+          "name": "M-"
+        },
+        {
+          "number": "9",
+          "name": "M+"
+        },
+        {
+          "number": "18",
+          "name": "SPK+"
+        },
+        {
+          "number": "17",
+          "name": "SPK-"
+        },
+        {
+          "number": "16",
+          "name": "GND"
+        },
+        {
+          "number": "15",
+          "name": "RX1"
+        },
+        {
+          "number": "14",
+          "name": "TX1"
+        },
+        {
+          "number": "13",
+          "name": "IO4"
+        },
+        {
+          "number": "12",
+          "name": "IO3"
+        },
+        {
+          "number": "11",
+          "name": "IO6"
+        },
+        {
+          "number": "10",
+          "name": "IO5"
+        }
+      ],
+      "verifyStatus": "ok",
+      "enabled": 1
+    },
+    {
+      "libId": "su63t:SU-63T",
+      "name": "SU-63T 蓝牙双模语音模组",
+      "footprint": "su63t:SU-63T",
+      "kind": "mcu",
+      "priority": 40,
+      "description": "机芯智能 SU-63T 蓝牙双模智能语音 IoT 模组（SMD18）：18 脚半孔焊盘，15 × 26 mm（底部 7.5 mm 为蓝牙天线区），PWR 2.5–5.5V（典型 3.7V，>500mA），3V3 输出 150mA，32bit 240MHz + NPU/FPU、1MB Flash、BT5.1 BR/EDR/BLE、16bit ADC/DAC、1.1W@8Ω / 1.6W@4Ω 功放、3×UART / 1×SPI / 1×I2C / 9×GPIO / USB2.0 OTG、触摸。",
+      "keywords": "SU-63T SU63T 蓝牙 双模 BLE 离线语音 语音识别 语音模组 语音芯片 机芯智能 aimachip bluetooth voice module 智能公元 IoT 麦克风 喇叭",
+      "pins": [
+        {
+          "number": "1",
+          "name": "PWR"
+        },
+        {
+          "number": "2",
+          "name": "GND"
+        },
+        {
+          "number": "3",
+          "name": "3V3"
+        },
+        {
+          "number": "4",
+          "name": "PB8"
+        },
+        {
+          "number": "5",
+          "name": "PB9"
+        },
+        {
+          "number": "6",
+          "name": "PB1"
+        },
+        {
+          "number": "7",
+          "name": "NC"
+        },
+        {
+          "number": "8",
+          "name": "M-"
+        },
+        {
+          "number": "9",
+          "name": "M+"
+        },
+        {
+          "number": "18",
+          "name": "SPK+"
+        },
+        {
+          "number": "17",
+          "name": "SPK-"
+        },
+        {
+          "number": "16",
+          "name": "GND"
+        },
+        {
+          "number": "15",
+          "name": "UART1_RX"
+        },
+        {
+          "number": "14",
+          "name": "UART1_TX"
+        },
+        {
+          "number": "13",
+          "name": "PB11"
+        },
+        {
+          "number": "12",
+          "name": "PB10"
+        },
+        {
+          "number": "11",
+          "name": "PA0"
+        },
+        {
+          "number": "10",
+          "name": "PA1"
+        }
+      ],
+      "verifyStatus": "ok",
+      "enabled": 1
+    }
+  ]
+}

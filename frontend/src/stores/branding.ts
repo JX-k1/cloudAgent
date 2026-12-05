@@ -23,6 +23,7 @@ function writeCache(config: PlatformConfig): void {
         name: config.name,
         versionLabel: config.versionLabel,
         logoUrl: config.logoUrl,
+        conversationHardwareEnabled: config.conversationHardwareEnabled,
       }),
     );
   } catch {}
@@ -33,6 +34,10 @@ export const useBrandingStore = defineStore("branding", () => {
   const name = ref(cached.name || DEFAULT_NAME);
   const versionLabel = ref(cached.versionLabel || DEFAULT_VERSION_LABEL);
   const logoUrl = ref<string | null>(cached.logoUrl || null);
+  /** 对话里是否允许生成硬件（管理后台「运行配置」可关，关掉只跑软件生成） */
+  const conversationHardwareEnabled = ref(
+    cached.conversationHardwareEnabled !== false,
+  );
   const loaded = ref(false);
   let loadingPromise: Promise<void> | null = null;
 
@@ -54,10 +59,13 @@ export const useBrandingStore = defineStore("branding", () => {
         name.value = config.name || DEFAULT_NAME;
         versionLabel.value = config.versionLabel || DEFAULT_VERSION_LABEL;
         logoUrl.value = config.logoUrl || null;
+        conversationHardwareEnabled.value =
+          config.conversationHardwareEnabled !== false;
         writeCache({
           name: name.value,
           versionLabel: versionLabel.value,
           logoUrl: logoUrl.value,
+          conversationHardwareEnabled: conversationHardwareEnabled.value,
         });
       } catch {
         // 平台配置接口不可用时使用本地默认值，不影响登录和业务页面。
@@ -74,6 +82,7 @@ export const useBrandingStore = defineStore("branding", () => {
     name,
     versionLabel,
     logoUrl,
+    conversationHardwareEnabled,
     loaded,
     initials,
     load,

@@ -41,6 +41,31 @@ const META = {
     keywords: "servo motor",
     lcsc: "",
   },
+  // 0 脚机械符号：不是器件，search_parts 必须过滤掉
+  "jl17t:JL-17T1": {
+    libId: "jl17t:JL-17T1",
+    lib: "jl17t",
+    name: "JL-17T1",
+    description: "voice module with no_connect pins",
+    keywords: "voice module jl17t",
+    lcsc: "",
+  },
+  "Mechanical:MountingHole": {
+    libId: "Mechanical:MountingHole",
+    lib: "Mechanical",
+    name: "MountingHole",
+    description: "mounting hole, no electrical pins",
+    keywords: "mounting hole M2 M3",
+    lcsc: "",
+  },
+  "Mechanical:MountingHole_Pad": {
+    libId: "Mechanical:MountingHole_Pad",
+    lib: "Mechanical",
+    name: "MountingHole_Pad",
+    description: "mounting hole with one pad",
+    keywords: "mounting hole pad",
+    lcsc: "",
+  },
 };
 
 // 8 个继电器，用来验证搜索结果数量上限（模型要 10 个也只给 6 个）
@@ -85,6 +110,16 @@ const fakeLibrary = {
             name: `P${index + 1}`,
             type: "passive",
           }))
+        : libId === "Mechanical:MountingHole"
+        ? []
+        : libId === "Mechanical:MountingHole_Pad"
+        ? [{ number: "1", name: "1", type: "passive" }]
+        : libId === "jl17t:JL-17T1"
+        ? [
+            { number: "1", name: "GND", type: "power_in" },
+            { number: "31", name: "NC", type: "no_connect" },
+            { number: "35", name: "3V3", type: "power_out" },
+          ]
         : libId === "Motor:Motor_Servo"
         ? [
             { number: "1", name: "PWM", type: "input" },
@@ -141,6 +176,34 @@ test("search_parts 无命中时给出更宽的建议", () => {
   assert.match(payload.hint, /更宽的类别词/);
 });
 
+test("安装孔不是器件：search_parts 过滤 0 脚符号并指向 board.mounting_holes", () => {
+  const payload = JSON.parse(searchPartsTool("MountingHole", 5, 0));
+  assert.deepEqual(payload.results, []);
+  assert.match(payload.hint, /board\.mounting_holes/);
+  assert.match(payload.hint, /0 脚符号/);
+  // 不要再给「相近器件」建议，避免模型把 Mechanical:MountingHole 当成替代品
+  assert.equal(payload.maybe, undefined);
+
+  const detail = JSON.parse(getPartTool("Mechanical:MountingHole"));
+  assert.equal(detail.pinCount, 0);
+  assert.match(detail.error, /机械符号/);
+  assert.match(detail.error, /0 脚符号/);
+  assert.match(detail.error, /board\.mounting_holes/);
+
+  // 1 脚的 MountingHole_Pad 同样是机械符号，不能当器件
+  const pad = JSON.parse(getPartTool("Mechanical:MountingHole_Pad"));
+  assert.equal(pad.pinCount, 1);
+  assert.match(pad.error, /机械符号/);
+  assert.match(pad.error, /board\.mounting_holes/);
+
+  // "mechanical hole" / "M2 hole" 也直接给安装孔提示，不返回机械符号候选
+  for (const query of ["mechanical hole", "M2 hole"]) {
+    const payload = JSON.parse(searchPartsTool(query, 5, 0));
+    assert.deepEqual(payload.results, []);
+    assert.match(payload.hint, /board\.mounting_holes/);
+  }
+});
+
 test("get_part 返回完整引脚表；未知器件给出候选", () => {
   const detail = JSON.parse(getPartTool("Motor:Motor_Servo"));
   assert.equal(detail.pinCount, 3);
@@ -150,6 +213,15 @@ test("get_part 返回完整引脚表；未知器件给出候选", () => {
   );
   const missing = JSON.parse(getPartTool("Motor:Motor_Stepper"));
   assert.match(missing.error, /库里没有/);
+});
+
+test("get_part 标出 no_connect 引脚，避免模型把它们接上网络", () => {
+  const detail = JSON.parse(getPartTool("jl17t:JL-17T1"));
+  const ncPin = detail.pins.find((pin: { number: string }) => pin.number === "31");
+  assert.deepEqual(ncPin, { number: "31", name: "NC", type: "no_connect" });
+  // 普通引脚不带 type，控制 token 与噪声
+  const powerPin = detail.pins.find((pin: { number: string }) => pin.number === "35");
+  assert.equal(powerPin.type, undefined);
 });
 
 test("agentEnabled 受 KICAD_SPEC_AGENT 控制", () => {

@@ -16,6 +16,7 @@ import {
 import { findExtraLibraryDirs } from "./kicadLibrary";
 import { checkEasyeda, fetchLcscPart, lcscOutputDir } from "./lcscFetch";
 import { getHardwareSettingsSync } from "../db/hardwareSettings";
+import { getEnabledSpecPartsSync } from "../db/hardwareSpecParts";
 import {
   huaqiuAvailable,
   parseCandidateId,
@@ -34,19 +35,66 @@ export interface ToolCallRecord {
 
 const MAX_PINS_IN_TOOL_OUTPUT = 40;
 
+/** 安装孔不是器件：四角孔走 board.mounting_holes（Traceforge 自动放 4 个封装） */
+export const MOUNTING_HOLE_HINT =
+  "安装孔不是器件：四角安装孔写 board.mounting_holes（M2=2.2、M2.5=2.7、M3=3.2，单位 mm，不是孔数量），不要放进 parts；Mechanical:MountingHole 是 0 脚符号，MountingHole:* 是封装不是 symbol。";
+
+function isMountingHoleQuery(query: unknown): boolean {
+  return /mounting[\s_-]*hole|mechanical\s+hole|\bm[234](?:\.\d)?\b[^a-z]*hole|hole[^a-z]*\bm[234]\b|安装孔|螺丝孔|定位孔|固定孔|mountinghole/i.test(
+    String(query ?? ""),
+  );
+}
+
 /** 搜索结果的单条体积上限：候选最多 6 个、描述截断，完整引脚表用 get_part 取 */
 export const MAX_SEARCH_RESULTS = 6;
 const SEARCH_DESCRIPTION_MAX = 120;
+const SEARCH_INTEGRATION_MAX = 240;
+
+/**
+ * 器件目录里为自建器件维护的参考信息（按 libId 精确匹配）。
+ * 自建器件的符号描述通常只有电气参数；后台填的「说明 / 内部已集成」才是
+ * 「这颗模组内部到底有什么、不要重复设计什么」的直接依据。
+ */
+function catalogReference(
+  libId: string,
+): { description?: string; integration?: string } | null {
+  const target = String(libId ?? "").trim().toLowerCase();
+  if (!target) return null;
+  const row = getEnabledSpecPartsSync().find(
+    (item) => String(item.lib_id ?? "").trim().toLowerCase() === target,
+  );
+  if (!row) return null;
+  const description = String(row.description ?? "").trim();
+  const integration = String(row.integration ?? "").trim();
+  if (!description && !integration) return null;
+  return {
+    ...(description ? { description } : {}),
+    ...(integration ? { integration } : {}),
+  };
+}
 
 function candidatePayload(candidate: PartCandidate) {
   const pins = candidate.pins.slice(0, MAX_PINS_IN_TOOL_OUTPUT).map((pin) => ({
     number: pin.number,
     name: pin.name,
+    // no_connect（NC/预留）脚必须悬空，写进 pins 会 ERC 报错；标出来让模型直接放 nc
+    ...(pin.type === "no_connect" ? { type: "no_connect" } : {}),
   }));
+  const reference = catalogReference(candidate.libId);
   return {
     libId: candidate.libId,
     name: candidate.name,
     description: candidate.description,
+    ...(reference?.description && reference.description !== candidate.description
+      ? { catalogDescription: reference.description }
+      : {}),
+    ...(reference?.integration
+      ? {
+          integration: reference.integration,
+          duplicateWarning:
+            "以上是该器件内部已集成/应用说明：不要为这些功能再设计外围电路（重复设计会造成 BOM 冗余或网络冲突）。",
+        }
+      : {}),
     pinCount: candidate.pinCount,
     footprint: candidate.footprint,
     pins,
@@ -65,17 +113,31 @@ export const SEARCH_INLINE_PINS_MAX = 10;
  * 连接器/大芯片这类几十脚的只给引脚数，写 pins 前用 get_part 单独取。
  */
 function searchPayload(candidate: PartCandidate) {
+  const reference = catalogReference(candidate.libId);
   const payload: Record<string, unknown> = {
     libId: candidate.libId,
     name: candidate.name,
     description: candidate.description
       ? candidate.description.slice(0, SEARCH_DESCRIPTION_MAX)
       : "",
+    ...(reference?.description && reference.description !== candidate.description
+      ? { catalogDescription: reference.description.slice(0, SEARCH_INTEGRATION_MAX) }
+      : {}),
+    ...(reference?.integration
+      ? {
+          integration: reference.integration.slice(0, SEARCH_INTEGRATION_MAX),
+          duplicateWarning: "内部已集成：不要为这些功能重复设计外围电路",
+        }
+      : {}),
     pinCount: candidate.pinCount,
     footprint: candidate.footprint || null,
   };
   if (candidate.pinCount <= SEARCH_INLINE_PINS_MAX) {
-    payload.pins = candidate.pins.map((pin) => ({ number: pin.number, name: pin.name }));
+    payload.pins = candidate.pins.map((pin) => ({
+      number: pin.number,
+      name: pin.name,
+      ...(pin.type === "no_connect" ? { type: "no_connect" } : {}),
+    }));
   }
   return payload;
 }
@@ -91,18 +153,22 @@ export function searchPartsTool(query: string, limit = 5, minPins = 0): string {
     limit: Math.max(1, Math.min(MAX_SEARCH_RESULTS, Number(limit) || 5)),
     minPins: Math.max(0, Number(minPins) || 0),
   });
+  const mountingHint = isMountingHoleQuery(text) ? MOUNTING_HOLE_HINT : "";
   if (!candidates.length) {
     return JSON.stringify({
       query: text,
       results: [],
-      hint: "库里没有命中。换更宽的类别词重试（例如 INMP441 → MEMS microphone，USB-C → usb receptacle），或直接用通用件。",
-      maybe: suggestParts(text, 5),
+      hint:
+        mountingHint ||
+        "库里没有命中。换更宽的类别词重试（例如 INMP441 → MEMS microphone，USB-C → usb receptacle），或直接用通用件。",
+      ...(mountingHint ? {} : { maybe: suggestParts(text, 5) }),
     });
   }
   return JSON.stringify({
     query: text,
     results: candidates.map(searchPayload),
     hint: "引脚数 ≤ 10 的器件直接带引脚表；更大的器件（连接器/大芯片）需要先 get_part 查完整引脚表。",
+    ...(mountingHint ? { mountingHoleHint: mountingHint } : {}),
   });
 }
 
@@ -115,6 +181,14 @@ export function getPartTool(libId: string): string {
     return JSON.stringify({
       error: `库里没有 ${id}`,
       suggestions: suggestParts(id, 5),
+    });
+  }
+  // 机械符号（0 脚或 1 脚 MountingHole_Pad/Fiducial）不能当器件
+  if (candidate.pinCount <= 0 || /^Mechanical:/i.test(id)) {
+    return JSON.stringify({
+      error: `${id} 是机械符号，不能放进 parts。${MOUNTING_HOLE_HINT}`,
+      libId: id,
+      pinCount: candidate.pinCount,
     });
   }
   return JSON.stringify(candidatePayload(candidate));
@@ -165,7 +239,7 @@ export async function searchPartsMergedTool(
     query: text,
     results: candidates.map(searchPayload),
   };
-  if (wantNetwork && candidates.length < max) {
+  if (wantNetwork && candidates.length < max && !isMountingHoleQuery(text)) {
     const network = await searchHuaqiuParts(text, {
       limit: Math.max(2, max - candidates.length),
       requireEdaModel: true,
@@ -182,14 +256,17 @@ export async function searchPartsMergedTool(
     payload.networkHint = "网络器件库已开启，但「每次生成下载配额」为 0，只能使用本机 KiCad 库。";
   }
 
+  const mountingHint = isMountingHoleQuery(text) ? MOUNTING_HOLE_HINT : "";
   if (!candidates.length && !(payload.networkResults as unknown[] | undefined)?.length) {
     payload.hint =
+      mountingHint ||
       "库里没有命中。换更宽的类别词重试（例如 INMP441 → MEMS microphone，USB-C → usb receptacle），或直接用通用件。";
-    payload.maybe = suggestParts(text, 5);
+    if (!mountingHint) payload.maybe = suggestParts(text, 5);
     return JSON.stringify(payload);
   }
   payload.hint =
     "引脚数 ≤ 10 的本地器件直接带引脚表；更大的器件（连接器/大芯片）需要先 get_part 查完整引脚表。";
+  if (mountingHint) payload.mountingHoleHint = mountingHint;
   return JSON.stringify(payload);
 }
 

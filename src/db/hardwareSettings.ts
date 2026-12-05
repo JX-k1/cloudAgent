@@ -17,6 +17,8 @@ export interface HardwareSettingsRow {
   part_download_quota: number | null;
   /** 下载件试跑门禁 */
   part_gate_mode: string | null;
+  /** 是否允许在对话里自动生成硬件设计 */
+  conversation_hardware_enabled: number | boolean | null;
   updated_at: string;
 }
 
@@ -33,6 +35,8 @@ export interface HardwareSettings {
   partDownloadQuota: number;
   /** 下载件试跑门禁策略 */
   partGateMode: PartGateMode;
+  /** 是否允许在对话里自动生成硬件设计（关闭后对话只跑软件生成，方便单测软件链路） */
+  conversationHardwareEnabled: boolean;
   updatedAt?: string;
 }
 
@@ -44,6 +48,7 @@ export interface HardwareSettingsInput {
   huaqiuSearchEnabled?: boolean;
   partDownloadQuota?: number;
   partGateMode?: PartGateMode;
+  conversationHardwareEnabled?: boolean;
 }
 
 export const DEFAULT_HARDWARE_ARTIFACT_DIR = "data/hardware";
@@ -53,6 +58,7 @@ export const DEFAULT_REQUIREMENT_MAX_CHARS = 600;
 export const DEFAULT_HUAQIU_SEARCH_ENABLED = true;
 export const DEFAULT_PART_DOWNLOAD_QUOTA = 3;
 export const DEFAULT_PART_GATE_MODE: PartGateMode = "warn";
+export const DEFAULT_CONVERSATION_HARDWARE_ENABLED = true;
 
 /** 允许在管理后台配置的范围（与运行时代码的 clamp 保持一致） */
 export const MIN_SPEC_AGENT_DEADLINE_SECONDS = 120;
@@ -137,6 +143,17 @@ export function normalizeHuaqiuSearchEnabled(value: unknown): boolean {
   return DEFAULT_HUAQIU_SEARCH_ENABLED;
 }
 
+/** 对话中的硬件生成开关：接受 true/false、1/0、"on"/"off"；NULL/空串按开启处理 */
+export function normalizeConversationHardwareEnabled(value: unknown): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value !== 0;
+  const text = String(value ?? "").trim().toLowerCase();
+  if (!text) return DEFAULT_CONVERSATION_HARDWARE_ENABLED;
+  if (["0", "false", "off", "no", "disabled"].includes(text)) return false;
+  if (["1", "true", "on", "yes", "enabled"].includes(text)) return true;
+  return DEFAULT_CONVERSATION_HARDWARE_ENABLED;
+}
+
 function toSettings(row: HardwareSettingsRow): HardwareSettings {
   return {
     artifactDir: normalizeArtifactDir(row.artifact_dir),
@@ -148,6 +165,9 @@ function toSettings(row: HardwareSettingsRow): HardwareSettings {
     huaqiuSearchEnabled: normalizeHuaqiuSearchEnabled(row.huaqiu_search_enabled),
     partDownloadQuota: normalizePartDownloadQuota(row.part_download_quota),
     partGateMode: normalizePartGateMode(row.part_gate_mode),
+    conversationHardwareEnabled: normalizeConversationHardwareEnabled(
+      row.conversation_hardware_enabled,
+    ),
     updatedAt: row.updated_at,
   };
 }
@@ -163,6 +183,7 @@ let cached: HardwareSettings = {
   huaqiuSearchEnabled: DEFAULT_HUAQIU_SEARCH_ENABLED,
   partDownloadQuota: DEFAULT_PART_DOWNLOAD_QUOTA,
   partGateMode: DEFAULT_PART_GATE_MODE,
+  conversationHardwareEnabled: DEFAULT_CONVERSATION_HARDWARE_ENABLED,
 };
 
 async function refreshCache(): Promise<HardwareSettings> {
@@ -189,6 +210,15 @@ export function getHardwareSettingsSync(): HardwareSettings {
   return cached;
 }
 
+/**
+ * 对话里是否允许自动生成硬件设计。
+ * 关闭后需求简报只规划软件、确认只创建软件任务、`/hardware/chat/start` 直接拒绝，
+ * 方便单独测试软件生成链路；硬件工作台里的手动生成不受影响。
+ */
+export function isConversationHardwareEnabled(): boolean {
+  return cached.conversationHardwareEnabled !== false;
+}
+
 export async function updateHardwareSettings(
   input: HardwareSettingsInput,
 ): Promise<HardwareSettings> {
@@ -202,7 +232,8 @@ export async function updateHardwareSettings(
             requirement_max_chars = ?,
             huaqiu_search_enabled = ?,
             part_download_quota = ?,
-            part_gate_mode = ?
+            part_gate_mode = ?,
+            conversation_hardware_enabled = ?
       WHERE id = 1`,
     [
       normalizeArtifactDir(input.artifactDir),
@@ -212,6 +243,11 @@ export async function updateHardwareSettings(
       normalizeHuaqiuSearchEnabled(input.huaqiuSearchEnabled ?? current.huaqiuSearchEnabled) ? 1 : 0,
       normalizePartDownloadQuota(input.partDownloadQuota ?? current.partDownloadQuota),
       normalizePartGateMode(input.partGateMode ?? current.partGateMode),
+      normalizeConversationHardwareEnabled(
+        input.conversationHardwareEnabled ?? current.conversationHardwareEnabled,
+      )
+        ? 1
+        : 0,
     ],
   );
   return refreshCache();

@@ -11,6 +11,7 @@ import {
 import {
   DEFAULT_REQUIREMENT_MAX_CHARS,
   getHardwareSettingsSync,
+  isConversationHardwareEnabled,
 } from "../../db/hardwareSettings";
 import type { TokenUsage } from "../../types";
 
@@ -191,6 +192,23 @@ export const BRIEF_SYSTEM_PROMPT = `你是一个软硬件产品需求分析师�
 16. hardwareRequirement 只写能落到板子上的内容：电路功能、板框与层数、供电与电池、对外接口/端子、按键与指示灯、关键器件或模组、工艺与认证要求。禁止写固件、软件、代码、算法、网页、App、小程序、云端、数据库、部署；产品没有硬件内容时给空字符串。如果【产品项目上下文】里的产品范围是「仅软件」，hardwareRequirement 必须为空；是「软硬件」时按本条收窄，摘要里的软件部分不要复制进来。这段文字会直接作为硬件设计卡片的“需求输入”，写进去的每个词都会影响器件选型。
 17. softwareRequirement 只写交给软件执行器的内容：要实现的功能与业务流程、界面/页面与交互、数据与存储、对外接口与协议、固件行为（驱动什么外设、用什么引脚与通信协议）、部署与运行环境。禁止写电路设计、PCB、原理图、器件选型、BOM、板框、层数、供电/电源设计、封装、结构件、打样与制造文件；产品没有软件内容时给空字符串。如果产品范围是「仅软件」，softwareRequirement 就是完整需求，按上面的范围写全。这段文字会直接作为软件任务的输入，硬件内容写进来会让执行器跑偏。`;
 
+/**
+ * 管理后台关闭「对话中的硬件生成」（硬件工作台 → 运行配置）时追加的运行模式说明。
+ * 必须显式覆盖上面的第 11 条，否则模型仍会按「软件 + 硬件同时开始」来规划。
+ */
+export const HARDWARE_GENERATION_OFF_NOTE = `【运行模式 · 优先于上面第 11 条】管理后台已关闭「对话中的硬件生成」，本次需求只做软件/固件：
+- hardwareRequirement 必须为空字符串，不要写板框、供电、对外接口、器件选型、结构件等硬件内容；
+- questions 不要问主控、板框、供电、封装、工艺这类硬件问题，只问软件功能、界面、数据与运行环境；
+- summary、plan、deliverables、acceptance 只写软件/固件产物（程序、固件逻辑、界面、接口实现），不要承诺电路、PCB、原理图、BOM 或制造文件；
+- 用户提出纯硬件需求时，按软件侧能实现的范围整理，并在 summary 里说明本次只做软件部分。`;
+
+/** 对话硬件生成开启时用基础提示词，关闭时追加运行模式说明 */
+export function briefSystemPrompt(hardwareEnabled = true): string {
+  return hardwareEnabled
+    ? BRIEF_SYSTEM_PROMPT
+    : `${BRIEF_SYSTEM_PROMPT}\n\n${HARDWARE_GENERATION_OFF_NOTE}`;
+}
+
 /** 【目标芯片/模块】上下文：未指定时要求模型让用户选择，而不是默认 ESP32-S3 */
 export function chipContextLine(chipName?: string, environmentId?: string): string {
   const name = String(chipName ?? "").trim();
@@ -252,10 +270,16 @@ function uniqueMatches(text: string, pattern: RegExp): string[] {
 /**
  * 软件任务只放行软件范围；硬件设计走单独的硬件草稿流程。
  * 这是确定性的可行性门禁，不依赖模型判断，避免把硬件需求误派给代码执行器。
+ *
+ * 管理后台关闭「对话中的硬件生成」时（hardwareEnabled=false），硬件词不再参与判定：
+ * 简报一律按软件范围处理，确认后只创建软件任务。
  */
 export function assessSoftwareFeasibility(
   brief: RequirementBrief,
+  options?: { hardwareEnabled?: boolean },
 ): RequirementFeasibility {
+  const hardwareEnabled =
+    options?.hardwareEnabled ?? isConversationHardwareEnabled();
   const text = [
     brief.summary,
     // 模型单独写的两段范围需求也参与判定：硬件需求写了电路/板框，就应当按硬件任务处理
@@ -276,10 +300,12 @@ export function assessSoftwareFeasibility(
     .join("\n");
 
   const explicitlySoftwareOnly = EXPLICIT_SOFTWARE_ONLY_PATTERN.test(text);
-  const hardwareMatches = explicitlySoftwareOnly
-    ? []
-    : uniqueMatches(text, HARDWARE_PATTERN);
+  const hardwareMatches =
+    !hardwareEnabled || explicitlySoftwareOnly
+      ? []
+      : uniqueMatches(text, HARDWARE_PATTERN);
   if (
+    hardwareEnabled &&
     !explicitlySoftwareOnly &&
     BOARD_DESIGN_PATTERN.test(text) &&
     !hardwareMatches.some((item) => item.includes("板"))
@@ -635,6 +661,8 @@ function fallbackBrief(input: string): RequirementBrief {
 export async function buildRequirementBrief(
   input: BuildRequirementBriefInput,
 ): Promise<RequirementBrief> {
+  // 管理后台「对话中的硬件生成」开关：关闭时不写硬件需求，简报只规划软件/固件。
+  const hardwareEnabled = isConversationHardwareEnabled();
   const guidanceQuery = [
     input.input,
     input.productContext || "",
@@ -663,7 +691,7 @@ export async function buildRequirementBrief(
 
   try {
     const response = await input.model.invoke([
-      new SystemMessage(BRIEF_SYSTEM_PROMPT),
+      new SystemMessage(briefSystemPrompt(hardwareEnabled)),
       new HumanMessage(sections.join("\n\n")),
     ]);
     const usageMeta = (response as { usage_metadata?: Record<string, unknown> })
@@ -687,7 +715,9 @@ export async function buildRequirementBrief(
       id: input.previous?.id || randomUUID(),
       status: questions.length ? "clarifying" : "awaiting_confirmation",
       summary: cleanText(json.summary, 300) || cleanText(input.input, 200),
-      hardwareRequirement: truncateHardwareRequirement(json.hardwareRequirement),
+      hardwareRequirement: hardwareEnabled
+        ? truncateHardwareRequirement(json.hardwareRequirement)
+        : "",
       softwareRequirement: cleanText(
         stripHardwareDeliverables(cleanText(json.softwareRequirement, 800)),
         800,
@@ -711,7 +741,7 @@ export async function buildRequirementBrief(
     if (!brief.plan.length) {
       brief.plan = ["确认需求范围", "实现核心功能", "验证并交付"];
     }
-    brief.feasibility = assessSoftwareFeasibility(brief);
+    brief.feasibility = assessSoftwareFeasibility(brief, { hardwareEnabled });
     return brief;
   } catch {
     return fallbackBrief(input.input);

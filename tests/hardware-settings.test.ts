@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  DEFAULT_CONVERSATION_HARDWARE_ENABLED,
   DEFAULT_REQUIREMENT_MAX_CHARS,
   DEFAULT_SPEC_AGENT_DEADLINE_SECONDS,
   MAX_REQUIREMENT_MAX_CHARS,
   MAX_SPEC_AGENT_DEADLINE_SECONDS,
   MIN_REQUIREMENT_MAX_CHARS,
   MIN_SPEC_AGENT_DEADLINE_SECONDS,
+  isConversationHardwareEnabled,
+  normalizeConversationHardwareEnabled,
   normalizeRequirementMaxChars,
   normalizeSpecAgentDeadlineSeconds,
 } from "../src/db/hardwareSettings";
@@ -39,4 +42,17 @@ test("放宽长度后仍会剥离软件产物", () => {
   const value = truncateHardwareRequirement(text, 1000);
   assert.match(value, /2 层板/);
   assert.ok(!/固件|Web\s*控制端|源码/.test(value), value);
+});
+
+test("对话中的硬件生成默认开启，支持 0/1 与 on/off", () => {
+  assert.equal(DEFAULT_CONVERSATION_HARDWARE_ENABLED, true);
+  assert.equal(normalizeConversationHardwareEnabled(undefined), true);
+  assert.equal(normalizeConversationHardwareEnabled(""), true);
+  assert.equal(normalizeConversationHardwareEnabled(1), true);
+  assert.equal(normalizeConversationHardwareEnabled("on"), true);
+  assert.equal(normalizeConversationHardwareEnabled(0), false);
+  assert.equal(normalizeConversationHardwareEnabled("0"), false);
+  assert.equal(normalizeConversationHardwareEnabled("off"), false);
+  // 未连数据库时读取进程内缓存：回落默认开启
+  assert.equal(isConversationHardwareEnabled(), true);
 });

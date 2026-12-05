@@ -94,6 +94,8 @@ async function main(): Promise<void> {
         priority: part.priority,
         description: part.description,
         keywords: part.keywords,
+        // 老种子没有 integration 字段：不要用它把后台已填的说明清空
+        ...(part.integration !== undefined ? { integration: part.integration } : {}),
         pins: part.pins,
       });
       updated += 1;
@@ -116,6 +118,7 @@ async function main(): Promise<void> {
       priority: part.priority,
       description: part.description,
       keywords: part.keywords,
+      integration: part.integration ?? null,
       pins: part.pins,
       source: "manual",
       enabled: 0,

@@ -1,0 +1,888 @@
+{
+  "_comment": "CI 系列可选声学模型。level=dnn_level（1 普通模型 / 2 Pro 模型，Pro 走 jx_ci130x_dev_pro 工具链），size=占用 Flash（MB），直接影响固件体积上限。",
+  "_source": "front/newhome/src/view/product/component/SignalQytl.vue 的 const models 数组",
+  "models": [
+    {
+      "value": "V00864",
+      "label": "普通话通用Pro(占1M空间)-V00864-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1
+    },
+    {
+      "value": "V00923",
+      "label": "普通话通用Pro(占0.6M空间)-V00923-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 0.6
+    },
+    {
+      "value": "V00942",
+      "label": "普通话通用Pro(占1.3M空间)-V00942-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00927",
+      "label": "普通话通用Pro(占1.3M空间)-V00927-V3",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00969",
+      "label": "普通话通用Pro(占1.3M空间)-V00969-V3",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00973",
+      "label": "普通话专用Pro(占1.3M空间)-V00973-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V01039",
+      "label": "普通话通用Pro(占1.3M空间)-V01039-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00952",
+      "label": "中文窗帘通用Pro(占1.3M空间)-V00952-V2",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00992",
+      "label": "中文窗帘通用Pro(占1.3M空间)-V00992-V6",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00909",
+      "label": "中文烟机通用Pro(占1.3M空间)-V00909-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00904",
+      "label": "中文风扇通用Pro(占1.3M空间)-V00904-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00906",
+      "label": "中文风扇通用Pro(占1.3M空间)-V00906-V2",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00935",
+      "label": "中文风扇通用Pro(占1.3M空间)-V00935-V4",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00908",
+      "label": "中文取暖器通用Pro(占1.3M空间)-V00908-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V01052",
+      "label": "中文取暖器通用Pro3(占0.5M空间)-V01052-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 0.5
+    },
+    {
+      "value": "V00931",
+      "label": "中文茶吧机通用Pro(占1.3M空间)-V00931-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V01048",
+      "label": "中文茶吧机通用Pro3(占0.5M空间)-V01048-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 0.5
+    },
+    {
+      "value": "V01253",
+      "label": "中文茶吧机通用Pro5(占1.3M空间)-V01253-V10",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00905",
+      "label": "中文灯具通用Pro(占1.3M空间)-V00905-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00921",
+      "label": "中文灯具通用Pro(占1.3M空间)-V00921-V2",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00926",
+      "label": "中文灯具通用Pro(占1.3M空间)-V00926-V5",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00962",
+      "label": "中文灯具通用Pro(占1.3M空间)-V00962-V6",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V01014",
+      "label": "中文卫浴通用Pro(占1.3M空间)-V01014-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00907",
+      "label": "中文空调通用Pro(占1.3M空间)-V00907-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00951",
+      "label": "中文风扇灯通用Pro(占1.3M空间)-V00951-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00987",
+      "label": "中文晾衣杆通用Pro(占1.3M空间)-V00987-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V01371",
+      "label": "中文拖地机降噪Pro(占1.3M空间)-V01371",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V01455",
+      "label": "中文门锁通用Pro5(占1.3M空间)-V01455-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V01458",
+      "label": "中文离在线通用Pro(占1M空间)-V01458-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1
+    },
+    {
+      "value": "V01050",
+      "label": "中文普通话通用Pro4(占1.4M空间)-V01050-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.4
+    },
+    {
+      "value": "V01051",
+      "label": "中文普通话通用Pro4(占0.6M空间)-V01051-V2",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 0.6
+    },
+    {
+      "value": "V01070",
+      "label": "中文晾衣杆Pro2(占1.3M空间)-V01070",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V01072",
+      "label": "中文普通话通用Pro5(占1.4M空间)-V01072",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.4
+    },
+    {
+      "value": "V01073",
+      "label": "中文普通话通用Pro5(占0.6M空间)-V01073",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 0.6
+    },
+    {
+      "value": "V01603",
+      "label": "中文取暖器Pro5(占0.6M空间)-V01603",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 0.6
+    },
+    {
+      "value": "V01609",
+      "label": "中文灯具Pro5(占1.3M空间)-V01609",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V01660",
+      "label": "中文暖菜板Pro5(占1.3M空间)-V01660",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V01729",
+      "label": "中文离在线通用Pro2(占1M空间)-V01729",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1
+    },
+    {
+      "value": "V01843",
+      "label": "中文普通话通用Pro5(占1.3M空间)-V01843",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V01456",
+      "label": "中文门锁通用Pro4(占1.3M空间)-V01456-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V01467",
+      "label": "中文门锁通用Pro4(占1.3M空间)-V01467-V2",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V01496",
+      "label": "中文门锁通用Pro4(占1.3M空间)-V01496-V4",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V01118",
+      "label": "中文晾衣杆Pro4(占1.3M空间)-V01118",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V01170",
+      "label": "中文晾衣杆Pro4(占0.6M空间)-V01170",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 0.6
+    },
+    {
+      "value": "V01376",
+      "label": "中文风扇Pro4(占0.6M空间)-V01376",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 0.6
+    },
+    {
+      "value": "V01509",
+      "label": "中文窗帘Pro4(占1.3M空间)-V01509",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V01529",
+      "label": "中文电饭锅Pro4(占0.6M空间)-V01529",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 0.6
+    },
+    {
+      "value": "V01604",
+      "label": "中文取暖器Pro4(占0.6M空间)-V01604",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 0.6
+    },
+    {
+      "value": "V01610",
+      "label": "中文灯具Pro4(占1.3M空间)-V01610",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V01661",
+      "label": "中文暖菜板Pro4(占1.3M空间)-V01661",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V01663",
+      "label": "中文茶吧机Pro4(占0.6M空间)-V01663",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 0.6
+    },
+    {
+      "value": "V01702",
+      "label": "中文净化器Pro4(占1.3M空间)-V01702",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V01844",
+      "label": "中文普通话通用Pro4(占1.3M空间)-V01844",
+      "remark": null,
+      "level": 2,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00994",
+      "label": "英文标准通用Pro(占1.3M空间)-V00994-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "en",
+      "size": 1.3
+    },
+    {
+      "value": "V01031",
+      "label": "英文标准通用Pro(占3M空间)-V01031-V2",
+      "remark": null,
+      "level": 2,
+      "lang": "en",
+      "size": 3
+    },
+    {
+      "value": "V01071",
+      "label": "英文标准通用Pro5(占0.7M空间)-V01071-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "en",
+      "size": 0.7
+    },
+    {
+      "value": "V01075",
+      "label": "英文标准通用Pro4(占0.7M空间)-V01075-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "en",
+      "size": 0.7
+    },
+    {
+      "value": "V01111",
+      "label": "英文标准通用Pro5(占0.6M空间)-V01111-V2",
+      "remark": null,
+      "level": 2,
+      "lang": "en",
+      "size": 0.6
+    },
+    {
+      "value": "V01206",
+      "label": "英文标准通用Pro5(占1.3M空间)-V01206-V2",
+      "remark": null,
+      "level": 2,
+      "lang": "en",
+      "size": 1.3
+    },
+    {
+      "value": "V01387",
+      "label": "英文风扇领域Pro5(占1.3M空间)-V01387-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "en",
+      "size": 1.3
+    },
+    {
+      "value": "V01112",
+      "label": "英文标准通用Pro4(占0.6M空间)-V01112-V2",
+      "remark": null,
+      "level": 2,
+      "lang": "en",
+      "size": 0.6
+    },
+    {
+      "value": "V01207",
+      "label": "英文标准通用Pro4(占1.3M空间)-V01207-V2",
+      "remark": null,
+      "level": 2,
+      "lang": "en",
+      "size": 1.3
+    },
+    {
+      "value": "V01388",
+      "label": "英文风扇领域Pro4(占1.3M空间)-V01388-V1",
+      "remark": null,
+      "level": 2,
+      "lang": "en",
+      "size": 1.3
+    },
+    {
+      "value": "V01149",
+      "label": "日文通用Pro5(占1.3M空间)-V01149-v2",
+      "remark": null,
+      "level": 2,
+      "lang": "jp",
+      "size": 1.3
+    },
+    {
+      "value": "V01150",
+      "label": "日文通用Pro4(占1.3M空间)-V01150-v2",
+      "remark": null,
+      "level": 2,
+      "lang": "jp",
+      "size": 1.3
+    },
+    {
+      "value": "V01358",
+      "label": "日文灯具Pro4(占1.3M空间)-V01358-v1",
+      "remark": null,
+      "level": 2,
+      "lang": "jp",
+      "size": 1.3
+    },
+    {
+      "value": "V01905",
+      "label": "日文通用Pro2(占1.0M空间)-V01905",
+      "remark": null,
+      "level": 2,
+      "lang": "jp",
+      "size": 1.0
+    },
+    {
+      "value": "V02156",
+      "label": "日文通用Pro5(占1.3M空间)-V02156",
+      "remark": null,
+      "level": 2,
+      "lang": "jp",
+      "size": 1.0
+    },
+    {
+      "value": "V01179",
+      "label": "韩文标准通用Pro5(占1.3M空间)-V01179-v3",
+      "remark": null,
+      "level": 2,
+      "lang": "kr",
+      "size": 1.3
+    },
+    {
+      "value": "V01147",
+      "label": "韩文标准通用Pro5(占1.3M空间)-V01147-v2",
+      "remark": null,
+      "level": 2,
+      "lang": "kr",
+      "size": 1.3
+    },
+    {
+      "value": "V01349",
+      "label": "韩文灯具领域Pro5(占1.3M空间)-V01349-v1",
+      "remark": null,
+      "level": 2,
+      "lang": "kr",
+      "size": 1.3
+    },
+    {
+      "value": "V01438",
+      "label": "韩文风扇领域Pro5(占1.3M空间)-V01438-v1",
+      "remark": null,
+      "level": 2,
+      "lang": "kr",
+      "size": 1.3
+    },
+    {
+      "value": "V01440",
+      "label": "韩文按摩椅领域Pro5(占1.3M空间)-V01440-v1",
+      "remark": null,
+      "level": 2,
+      "lang": "kr",
+      "size": 1.3
+    },
+    {
+      "value": "V01475",
+      "label": "韩文取暖器领域Pro5(占1.3M空间)-V01475-v1",
+      "remark": null,
+      "level": 2,
+      "lang": "kr",
+      "size": 1.3
+    },
+    {
+      "value": "V01581",
+      "label": "韩文玩具专用Pro5(占1.3M空间)-V01581-v1",
+      "remark": null,
+      "level": 2,
+      "lang": "kr",
+      "size": 1.3
+    },
+    {
+      "value": "V01148",
+      "label": "韩文标准通用Pro4(占1.3M空间)-V01148-v2",
+      "remark": null,
+      "level": 2,
+      "lang": "kr",
+      "size": 1.3
+    },
+    {
+      "value": "V01180",
+      "label": "韩文标准通用Pro4(占1.3M空间)-V01180-v3",
+      "remark": null,
+      "level": 2,
+      "lang": "kr",
+      "size": 1.3
+    },
+    {
+      "value": "V01350",
+      "label": "韩文灯具领域Pro4(占1.3M空间)-V01350-v1",
+      "remark": null,
+      "level": 2,
+      "lang": "kr",
+      "size": 1.3
+    },
+    {
+      "value": "V01582",
+      "label": "韩文玩具专用Pro4(占1.3M空间)-V01582-v1",
+      "remark": null,
+      "level": 2,
+      "lang": "kr",
+      "size": 1.3
+    },
+    {
+      "value": "V02055",
+      "label": "韩文通用Pro5(占1.3M空间)-V02055",
+      "remark": null,
+      "level": 2,
+      "lang": "kr",
+      "size": 1.3
+    },
+    {
+      "value": "V02056",
+      "label": "韩文通用Pro4(占1.3M空间)-V02056",
+      "remark": null,
+      "level": 2,
+      "lang": "kr",
+      "size": 1.3
+    },
+    {
+      "value": "V00487",
+      "label": "安静环境(占1.3M空间)-V00487",
+      "remark": "环境非人声噪声低于60dB，设备自身无强烈振动、强噪声（电机等）、强对流的情况，信噪比要求在3dB以上",
+      "level": 1,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00485",
+      "label": "安静环境(占1M空间)-V00485",
+      "remark": "环境非人声噪声低于60dB，设备自身无强烈振动、强噪声（电机等）、强对流的情况，信噪比要求在3dB以上",
+      "level": 1,
+      "lang": "cn",
+      "size": 1
+    },
+    {
+      "value": "V00591",
+      "label": "安静环境(占0.6M空间)-V00591",
+      "remark": "环境非人声噪声低于60dB，设备自身无强烈振动、强噪声（电机等）、强对流的情况，信噪比要求在3dB以上",
+      "level": 1,
+      "lang": "cn",
+      "size": 0.6
+    },
+    {
+      "value": "V00557",
+      "label": "低误识别(占1.25M空间，不支持自学习，只能选快速发布)-V00557",
+      "remark": "低误识专用，识别略微低于其它模型，抗噪性略微低于其它模型，不支持自学习，只能选快速发布版",
+      "level": 1,
+      "lang": "cn",
+      "size": 1.25
+    },
+    {
+      "value": "V00546",
+      "label": "烟机专用(占1M空间，需要打开稳态降噪)-V00546",
+      "remark": "烟机专用，对烟机噪声有较强的抑制，需配合降噪使用",
+      "level": 1,
+      "lang": "cn",
+      "size": 1
+    },
+    {
+      "value": "V00567",
+      "label": "烟机专用(占1.3M空间，需要打开稳态降噪)-V00567",
+      "remark": "烟机专用，对烟机噪声有较强的抑制，需配合降噪使用",
+      "level": 1,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00547",
+      "label": "取暖桌专用(占1M空间，需要打开稳态降噪)-V00547",
+      "remark": "对取暖桌领域相关命令词识别进行了增强，对取暖桌噪声有较强的抑制，需配合降噪使用",
+      "level": 1,
+      "lang": "cn",
+      "size": 1
+    },
+    {
+      "value": "V00571",
+      "label": "取暖桌专用(占1.3M空间，需要打开稳态降噪)-V00571",
+      "remark": "对取暖桌领域相关命令词识别进行了增强，对取暖桌噪声有较强的抑制，需配合降噪使用",
+      "level": 1,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00583",
+      "label": "卫浴专用(占1.3M空间，需要打开稳态降噪)-V00583",
+      "remark": "卫浴专用，对卫浴水声噪声有较强的抑制，需配合降噪使用",
+      "level": 1,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00569",
+      "label": "风扇专用(占1.3M空间，需要打开稳态降噪)-V00569",
+      "remark": "风扇专用，对风扇噪声有较强的抑制，需配合降噪使用",
+      "level": 1,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00568",
+      "label": "茶吧机专用(占1.3M空间)-V00568",
+      "remark": "茶吧机专用，对茶吧机常用环境进行了增强",
+      "level": 1,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00584",
+      "label": "晾衣杆专用(占1.3M空间)-V00584",
+      "remark": "晾衣杆专用，对晾衣杆常用环境进行了增强",
+      "level": 1,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00633",
+      "label": "晾衣杆专用(占1.1M空间)-V00633",
+      "remark": "晾衣杆专用，对晾衣杆常用环境进行了增强",
+      "level": 1,
+      "lang": "cn",
+      "size": 1.1
+    },
+    {
+      "value": "V00602",
+      "label": "灯具专用(占0.6M空间)-V00602",
+      "remark": "灯具专用，对灯具常用环境进行了增强",
+      "level": 1,
+      "lang": "cn",
+      "size": 0.6
+    },
+    {
+      "value": "V00638",
+      "label": "中控专用(占1M空间)-V00638",
+      "remark": "中控专用，对中控常用环境进行了增强",
+      "level": 1,
+      "lang": "cn",
+      "size": 1
+    },
+    {
+      "value": "V00676",
+      "label": "灯具专用(占0.6M空间，不支持自学习)-V00676",
+      "remark": "中控专用，对灯具常用环境进行了增强，不支持自学习",
+      "level": 1,
+      "lang": "cn",
+      "size": 0.6
+    },
+    {
+      "value": "V00680",
+      "label": "空气炸锅专用(占0.6M空间，不支持自学习)-V00680",
+      "remark": "空气炸锅专用，对空气炸锅常用环境进行了增强，不支持自学习",
+      "level": 1,
+      "lang": "cn",
+      "size": 0.6
+    },
+    {
+      "value": "V00688",
+      "label": "灯具专用(占0.6M空间)-V00688",
+      "remark": "灯具专用，对灯具常用环境进行了增强",
+      "level": 1,
+      "lang": "cn",
+      "size": 0.6
+    },
+    {
+      "value": "V00805",
+      "label": "浴霸专用(占0.9M空间)-V00805",
+      "remark": "浴霸专用，对浴霸常用环境进行了增强",
+      "level": 1,
+      "lang": "cn",
+      "size": 0.9
+    },
+    {
+      "value": "V00854",
+      "label": "窗帘专用(占1.3M空间)-V00854",
+      "remark": "窗帘专用，对灯具常用环境进行了增强",
+      "level": 1,
+      "lang": "cn",
+      "size": 1.3
+    },
+    {
+      "value": "V00711",
+      "label": "茶吧机专用(占0.5M空间)-V00711",
+      "remark": "茶吧机专用，对灯具常用环境进行了增强",
+      "level": 1,
+      "lang": "cn",
+      "size": 0.5
+    },
+    {
+      "value": "V00704",
+      "label": "风扇专用(占0.5M空间)-V00704",
+      "remark": "风扇专用，对风扇常用环境进行了增强",
+      "level": 1,
+      "lang": "cn",
+      "size": 0.5
+    },
+    {
+      "value": "V00488",
+      "label": "安静环境(占1M空间)-V00488",
+      "remark": "环境非人声噪声低于60dB，设备自身无强烈振动、强噪声（电机等）、强对流的情况，信噪比要求在5dB以上",
+      "level": 1,
+      "lang": "en",
+      "size": 1
+    },
+    {
+      "value": "V00570",
+      "label": "安静环境(占1.3M空间)-V00570",
+      "remark": "环境非人声噪声低于60dB，设备自身无强烈振动、强噪声（电机等）、强对流的情况，信噪比要求在5dB以上",
+      "level": 1,
+      "lang": "en",
+      "size": 1.3
+    },
+    {
+      "value": "V00614",
+      "label": "安静环境(占1.6M空间)",
+      "remark": "环境非人声噪声低于60dB，设备自身无强烈振动、强噪声（电机等）、强对流的情况，信噪比要求在5dB以上"
+    },
+    {
+      "value": "V00618",
+      "label": "安静环境(占1.6M空间)",
+      "remark": "环境非人声噪声低于60dB，设备自身无强烈振动、强噪声（电机等）、强对流的情况，信噪比要求在5dB以上"
+    },
+    {
+      "value": "V00627",
+      "label": "安静环境(占1.1M空间)-V00627",
+      "remark": "环境非人声噪声低于60dB，设备自身无强烈振动、强噪声（电机等）、强对流的情况，信噪比要求在5dB以上",
+      "level": 1,
+      "lang": "en",
+      "size": 1.1
+    },
+    {
+      "value": "V00686",
+      "label": "灯具专用(占0.6M空间)-V00686",
+      "remark": "英文灯具专用，对灯具常用环境进行了增强",
+      "level": 1,
+      "lang": "en",
+      "size": 0.6
+    },
+    {
+      "value": "V00585",
+      "label": "安静环境(占1.3M空间)-V00585",
+      "remark": "环境非人声噪声低于60dB，设备自身无强烈振动、强噪声（电机等）、强对流的情况，信噪比要求在5dB以上",
+      "level": 1,
+      "lang": "jp",
+      "size": 1.3
+    },
+    {
+      "value": "V00605",
+      "label": "安静环境(占1.3M空间)-V00605",
+      "remark": "环境非人声噪声低于60dB，设备自身无强烈振动、强噪声（电机等）、强对流的情况，信噪比要求在5dB以上",
+      "level": 1,
+      "lang": "kr",
+      "size": 1.3
+    }
+  ]
+}

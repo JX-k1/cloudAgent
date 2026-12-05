@@ -12,6 +12,11 @@ services:
     build:
       context: .
       dockerfile: deploy/kicad-app/Dockerfile
+      # 国内网络加速：在 .env 里设置即可（不设置时用官方源）
+      args:
+        PIP_INDEX_URL: "${PIP_INDEX_URL:-https://pypi.org/simple}"
+        PIP_DEFAULT_TIMEOUT: "${PIP_DEFAULT_TIMEOUT:-60}"
+        PIP_RETRIES: "${PIP_RETRIES:-5}"
     # KiCad/Python 生成比普通 API 吃内存，默认 512M 容易 OOM
     deploy:
       resources:

@@ -2618,6 +2618,24 @@ body.hw-repairing .hw-workspace-page > *:not(.hw-repair-overlay) {
   font-size: 15px;
 }
 
+.hw-version-detail-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.hw-note-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.hw-note-editor {
+  margin-top: 2px;
+}
+
 .hw-version-detail-meta {
   display: block;
   margin-top: 2px;

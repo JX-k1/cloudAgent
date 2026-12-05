@@ -9,6 +9,7 @@ import { getDevice } from "../../db/edaDevices";
 import { isDeviceOnline, requestDevice } from "../../ws/connector";
 import { readArtifactFile } from "../../hardware/storage/artifacts";
 import { kicadPreviewAsset } from "../../hardware/kicadPreview";
+import { normalizeDesignNote } from "../../hardware/designNote";
 import {
   archiveHardwareProject,
   createHardwareProject,
@@ -19,6 +20,7 @@ import {
   listHardwareDesignVersions,
   listHardwareProjects,
   restoreHardwareProject,
+  updateHardwareDesignDescription,
   updateHardwareProject,
 } from "../../db/hardware";
 import {
@@ -271,6 +273,36 @@ export function createHardwareRouter(_getConfig: () => AppConfig) {
       res.json(designs);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : "加载版本失败" });
+    }
+  });
+
+  /** 修改某个版本的备注（手写备注会覆盖保存时自动生成的摘要）。 */
+  router.patch("/designs/:id", requireAuth, async (req, res) => {
+    const session = (req as any)._session as Session;
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ error: "无效的版本 ID" });
+    if (req.body?.description === undefined) {
+      return res.status(400).json({ error: "缺少备注内容" });
+    }
+    const description = normalizeDesignNote(req.body.description);
+    try {
+      const design = await getHardwareDesignForUser(session.userId, id);
+      if (!design) return res.status(404).json({ error: "设计版本不存在" });
+      const project = await getHardwareProject(session.userId, design.project_id, true);
+      if (!project) return res.status(404).json({ error: "硬件设计不存在" });
+      if (project.status === "archived") {
+        return res.status(409).json({ error: "已归档的硬件设计为只读状态，不能修改版本备注" });
+      }
+      if (await isProductArchived(session.userId, project.product_id)) {
+        return res.status(409).json({
+          error: "产品已归档，硬件设计为只读状态，不能修改版本备注。请先恢复产品。",
+        });
+      }
+      const updated = await updateHardwareDesignDescription(id, description);
+      if (!updated) return res.status(404).json({ error: "设计版本不存在" });
+      res.json({ design: updated });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "保存版本备注失败" });
     }
   });
 

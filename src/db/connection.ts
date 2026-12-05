@@ -280,6 +280,7 @@ const MIGRATIONS = [
     huaqiu_search_enabled TINYINT(1) NOT NULL DEFAULT 1 COMMENT '是否启用网络器件库（Huaqiu）检索',
     part_download_quota INT NOT NULL DEFAULT 3 COMMENT '每次生成最多从网络库下载导入的器件数（0 禁止下载）',
     part_gate_mode VARCHAR(16) NOT NULL DEFAULT 'warn' COMMENT '下载件的试跑门禁：strict/warn/off',
+    conversation_hardware_enabled TINYINT(1) NOT NULL DEFAULT 1 COMMENT '是否允许在对话里自动生成硬件设计（0 关闭，只跑软件）',
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `ALTER TABLE hardware_settings ADD COLUMN spec_agent_deadline_seconds INT NOT NULL DEFAULT 600 AFTER daily_generate_limit`,
@@ -287,6 +288,7 @@ const MIGRATIONS = [
   `ALTER TABLE hardware_settings ADD COLUMN huaqiu_search_enabled TINYINT(1) NOT NULL DEFAULT 1 AFTER requirement_max_chars`,
   `ALTER TABLE hardware_settings ADD COLUMN part_download_quota INT NOT NULL DEFAULT 3 AFTER huaqiu_search_enabled`,
   `ALTER TABLE hardware_settings ADD COLUMN part_gate_mode VARCHAR(16) NOT NULL DEFAULT 'warn' AFTER part_download_quota`,
+  `ALTER TABLE hardware_settings ADD COLUMN conversation_hardware_enabled TINYINT(1) NOT NULL DEFAULT 1 AFTER part_gate_mode`,
   `CREATE TABLE IF NOT EXISTS module_chips (
     id INT AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(100) NOT NULL,
@@ -700,6 +702,38 @@ const MIGRATIONS = [
   `DROP TABLE IF EXISTS kicad_verifications`,
   `DROP TABLE IF EXISTS kicad_artifacts`,
   `DROP TABLE IF EXISTS kicad_jobs`,
+  // 软件固件分支（产品版本 JSON）：运行配置（单行）与用户可下载产物
+  `CREATE TABLE IF NOT EXISTS software_generation_settings (
+    id TINYINT NOT NULL PRIMARY KEY,
+    productjson_mode VARCHAR(10) NOT NULL DEFAULT '' COMMENT 'off/auto/force；空=跟随环境变量',
+    productjson_live VARCHAR(10) NOT NULL DEFAULT '' COMMENT 'off/auto/required；空=跟随环境变量',
+    productjson_base VARCHAR(500) NOT NULL DEFAULT '' COMMENT '平台接口前缀；空=跟随环境变量',
+    productjson_user VARCHAR(200) NOT NULL DEFAULT '' COMMENT '平台账号；空=跟随环境变量',
+    productjson_pwd VARCHAR(500) NOT NULL DEFAULT '' COMMENT '平台密码；空=跟随环境变量',
+    generator_dir VARCHAR(500) NOT NULL DEFAULT '' COMMENT '生成器目录；空=vendor/productjson-ts',
+    artifact_dir VARCHAR(500) NOT NULL DEFAULT '' COMMENT '产品版本 JSON 落盘目录；空=data/software/productjson',
+    train_timeout_seconds INT NOT NULL DEFAULT 0 COMMENT '云端训练最长等待（秒）；0=默认 1800',
+    firmware_timeout_seconds INT NOT NULL DEFAULT 0 COMMENT '固件构建最长等待（秒）；0=默认 900',
+    poll_interval_seconds INT NOT NULL DEFAULT 0 COMMENT '轮询间隔（秒）；0=默认 20',
+    spec_attempts INT NOT NULL DEFAULT 0 COMMENT 'spec 生成/修复次数；0=默认 2',
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS software_artifacts (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    task_id VARCHAR(64) NOT NULL COMMENT '所属任务（tasks.task_id）',
+    user_id INT NOT NULL,
+    conversation_id INT NOT NULL,
+    kind VARCHAR(30) NOT NULL DEFAULT 'product_json' COMMENT '产物类型：product_json=产品版本 JSON',
+    filename VARCHAR(255) NOT NULL DEFAULT '' COMMENT '下载时的文件名',
+    storage_key VARCHAR(500) NOT NULL COMMENT '相对产物目录的路径',
+    size_bytes INT NOT NULL DEFAULT 0,
+    sha256 CHAR(64) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE INDEX uq_software_artifacts_task_kind (task_id, kind),
+    INDEX idx_software_artifacts_conv (conversation_id),
+    CONSTRAINT fk_software_artifacts_conv FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
+    CONSTRAINT fk_software_artifacts_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 ];
 
 const COLUMN_COMMENTS: Record<string, Record<string, string>> = {
@@ -874,6 +908,7 @@ const COLUMN_COMMENTS: Record<string, Record<string, string>> = {
     huaqiu_search_enabled: "是否启用网络器件库（Huaqiu）检索：1 启用 / 0 关闭",
     part_download_quota: "每次生成最多从网络库下载导入的器件数（0-10，0 表示禁止下载）",
     part_gate_mode: "下载件试跑门禁：strict 不过就删 / warn 保留告警 / off 不试跑",
+    conversation_hardware_enabled: "是否允许在对话里自动生成硬件设计：1 允许 / 0 关闭（只跑软件生成）",
     updated_at: "更新时间",
   },
   model_scope_defaults: {
@@ -1333,6 +1368,8 @@ const TABLE_COMMENTS: Record<string, string> = {
   platform_settings: "平台基础配置表",
   model_settings: "对话模型配置表（旧版单模型配置）",
   sms_settings: "短信服务配置表",
+  software_generation_settings: "软件固件（产品版本 JSON）运行配置表",
+  software_artifacts: "软件固件产物表（产品版本 JSON 等可下载文件）",
   model_configs: "多模型配置表",
   model_configs_meta: "多模型配置迁移标记表",
   interaction_logs: "OmniHIL/WebSocket 交互日志表",

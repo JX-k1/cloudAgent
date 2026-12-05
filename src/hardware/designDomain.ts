@@ -6,7 +6,15 @@
 //   - 市电板：L/N/PE 端子 + 保险丝/压敏/X-Y 电容 + 隔离变压器 + 光耦反馈 + 24V 输出，
 //     不允许出现 USB-C/电池，板框按需求上限（常见 50x50），初-次级之间靠变压器/光耦隔离。
 //
-// 这里只放「域相关的常识」，不碰具体器件库；器件是否存在仍由 KiCad 库校验。
+// 这里只放「域相关的常识」和两类板共用的画板规则，不碰具体器件库；器件是否存在仍由 KiCad 库校验。
+//
+// 提示词对齐的规则来源（只保留 design.yaml 能表达、服务端能校验的部分）：
+//   - 原理图/网表：ERC 的通行约束——引脚全覆盖、电源被驱动、同一网络单一驱动源、
+//     去耦/上拉/控制脚固定电平、二极管与电解极性、电平匹配；
+//   - PCB：IPC-2221B 导体间距（250V 外部无涂覆 ≥1.25mm）、IPC 线宽经验（1oz 铜 0.5mm≈1A）、
+//     JLCPCB 常规工艺（2 层 1.6mm、0.25mm 线宽/间距），以及本仓库实测的板框阶梯（kicadAuto）；
+//   - 安规：IEC 62368-1（250V/PD2/材料组 IIIa）加强绝缘爬电 ≥5mm、电气间隙 ≥3mm，
+//     初-次级只允许变压器/光耦跨越（与 kicadElecLint 的 ISOLATION_BRIDGED 同口径）。
 
 export type DesignDomain = "low-voltage" | "mains";
 
@@ -88,34 +96,83 @@ export const POWER_NET_NAMES = [
   "SEC_GND",
 ] as const;
 
+/**
+ * 两类板共用的「原理图 + PCB」规则。
+ *
+ * 这些条目只写「能被 design.yaml 表达、能被服务端校验」的内容：
+ * 网络/引脚（buildDesignYaml + kicadElecLint 会逐条检查）、板框与 net_classes（Traceforge 编译）、
+ * 极性/封装（决定 DRC 与实物是否装得下）。不写位置、走线路径这类 schema 不支持的字段。
+ */
+const COMMON_BOARD_RULES = [
+  "通用画板规则（原理图网表 + PCB，两类板都必须满足）：",
+  "- 引脚完整性：每个引脚二选一——写进 pins 接网络，或写进 nc；漏掉的引脚会让整块板编译失败。",
+  "- 网络：每条 net 至少 2 个引脚（电源网只有 1 个引脚直接报错）；同名网络就是连接，不要为「占位」造只出现一次的网络。",
+  "- 电源必须被驱动：+5V/+3V3/+24V 等电源网要有明确驱动源（连接器、稳压器输出、充电 IC、电池），且同一网络只允许一个电源输出脚；两颗稳压器/两个连接器直接并联会触发 ERC 电源冲突，要并联就经肖特基二极管 ORing。",
+  "- 引用真实网络：power_nets 只列板上真实存在、且已被驱动的电源/地网；net_classes 里每个网络名都必须在板上真实存在；board.ground_plane 必须是板上真实的地网络名（低压板 GND；市电板 SEC_GND 或 GND，不能是 PE），写错覆铜就挂不到网络。",
+  "- 去耦：每颗 IC/模块的每个电源脚配 100nF 到该侧地，每条电源轨再加 ≥10uF 的 bulk 电容；去耦电容一端接电源网、另一端接这路电源对应的地。",
+  "- 控制脚固定电平：EN、RESET、BOOT、CS、ADDR 这类输入不能悬空，用 10k 上拉到电源或下拉到地；RC 复位再加 100nF 到地。",
+  "- 电平匹配：5V 器件输出进 3.3V 输入前必须转换（74AHCT1G125、LVC 缓冲或电阻分压），不能直连；3.3V 输出驱动 5V 输入要确认 VIH（AHCT/LVC 系列可以）。",
+  "- 无源件极性：Device:D / Device:D_Schottky / Device:LED 统一 1=K（阴极）、2=A（阳极）；Device:C_Polarized 1=+、2=-。LED 必须串限流电阻（R=(VCC-Vf)/If，5mA 量级取 1k），不允许直接跨电源。",
+  "- 开关器件：三极管/MOSFET 的基极/栅极串 1k-10k，栅极再加 100k 下拉；继电器/电机线圈两端并续流二极管（1=K 接电源正极侧）。",
+  "- 电源脚只能接电源网：VCC/VDD/VIN/VBUS 这类引脚接到 SDA/SCL/PWM/DATA 等信号网会被电气 lint 直接判错。",
+  "- 命名避开电源符号：分压中点、反馈/基准节点不要用 VREF、VDD、VCC、VBUS 这类电源名（Traceforge 会按电源符号生成，ERC 报 power_pin_not_driven）；这类节点用 FB_DIV、VREF_DIV 等明确信号名。",
+  "- 封装与线宽：默认 2 层、1.6mm 板厚；net_classes 按电流分档——信号 0.25mm、小电流电源 0.5mm、主电源 0.8-1.0mm（1oz 铜每 1A 至少 0.5mm）；地靠 ground_plane 覆铜，不要给地网配细线。",
+  "- 板框与工艺：板框按本域规则（器件越多板框越大；市电板写死需求上限，不按阶梯放大），margin ≥3mm；封装优先 0402/0603/0805/SOT-23/TO-220 常规件，避免 QFN/WSON/BGA（要散热过孔，易触发 annular_width/间距报错）；线性稳压器按功耗选封装，(Vin-Vout)×I > 0.5W 用 TO-220/SOT-223 并留散热铜箔。",
+  "- 安装孔是板级特征：四角 M2 孔写 board.mounting_holes: 2.2（M2.5=2.7、M3=3.2，单位是孔径 mm，不是孔数量；固定四角各 1 个）。**不要**把安装孔放进 parts：Mechanical:MountingHole 是 0 脚符号，MountingHole:* 是封装不是 symbol；也不要用 Connector_Generic:Conn_01x01 / MK1..MK4 之类的 1 脚连接器冒充定位孔（会报「没有连接任何引脚」）。",
+  "- 位号与数值：位号前缀按类型（R/C/L/D/Q/U/J/SW/F/T/MK），全局唯一；value 写真实值（10k、100nF、2k2、AP2112K-3.3），不要写「电阻」「电容」。",
+  "通用件引脚约定（写错极性会反接/短路；记不准就用 get_part 查真实引脚表）：",
+  "- Device:R / Device:C / Device:L / Device:Fuse / Device:Varistor / Device:Polyfuse：1、2 不分极性；Switch:SW_Push：1、2；Connector:TestPoint：1。",
+  "- Connector_Generic:Conn_01x02 / Conn_01x03 / Conn_01x04 与 Connector:Screw_Terminal_01x02 / 01x03：引脚号 1..N 顺序排列（1 脚接第一个网络）。",
+  "- Motor:Motor_Servo：1=PWM、2=+、3=-；Isolator:PC817：1=A、2=K、3=E、4=C。",
+  "- Regulator_Linear:AP2112K-3.3：1=VIN、2=GND、3=EN、4=NC、5=VOUT；Battery_Management:MCP73831-2-OT：1=STAT、2=VSS、3=VBAT、4=VDD、5=PROG。",
+  "- Device:Transformer_1P_SS 与 Reference_Voltage:TL431DBZ 是多脚定制件：先 get_part 取真实引脚表再写 pins（变压器 AA/AB 为初级、SA/SB 为次级；TL431 的 REF 接输出分压中点、CATHODE 接光耦 LED 阴极）。",
+];
+
 const LOW_VOLTAGE_BOARD_RULES = [
   "板级约束：",
   "- 主控优先用需求指定的模组/芯片（例如 CI-03T / SU-03T / CI-95C）；需求没指定时才用 ESP32-S3：PCB 天线用 RF_Module:ESP32-S3-WROOM-1（80x60 起），外部天线用 RF_Module:ESP32-S3-WROOM-1U（60x40 起）；两者 symbol 都是 ESP32-S3-WROOM-1。",
   "- ESP32 固定引脚（仅在使用 ESP32-S3 时适用）：1 GND, 2 3V3, 3 EN, 27 IO0(BOOT), 40 GND, 41 GND；可用 GPIO 与模块引脚号对应：4:IO4, 5:IO5, 6:IO6, 7:IO7, 12:IO8, 17:IO9, 18:IO10, 19:IO11, 20:IO12, 21:IO13, 22:IO14, 8:IO15, 9:IO16, 10:IO17, 11:IO18, 13:IO19, 14:IO20, 23:IO21, 35:IO42, 34:IO41, 33:IO40, 32:IO39, 31:IO38, 30:IO37, 29:IO36, 28:IO35, 25:IO48, 24:IO47, 38:IO2, 39:IO1；36/37 是 UART0，15/16/26 是 strapping，禁止使用。",
+  "- ESP32-S3 最小系统：EN 用 10k 上拉到 +3V3、并 100nF 到 GND，BOOT(IO0) 用 10k 上拉，两个脚各配一个按键到 GND；未用 GPIO 全部 nc。",
   "- 电源网络只用 +5V、VCC、+3V3、GND：+5V 是输入连接器/保险丝前，VCC 是保险丝后（也是电池经二极管并入的节点），+3V3 由稳压器（LDO 或升降压模块）输出且不放进 power_nets。",
   "- 电源输入按需求落地：需求写 2P 端子/排针就用 Connector_Generic:Conn_01x02（2.54mm），写端子台就用 Connector:Screw_Terminal_01x02；**需求没提 USB 就不要加 USB-C 座**。只有需求明确要 USB 时，libId 必须写完整：Connector:USB_C_Receptacle_USB2.0_16P（不存在省略后缀的 Connector:USB_C_Receptacle_USB2.0）。",
-  "- 板框：器件 ≤20 用 60x40；21-27 个用 80x60；28 个以上用 100x80（器件多时布线空间不足会产生 clearance/short 报错）；最多 48 个器件。",
+  "- 输入保护要串联：+5V →(F1 保险丝)→ VCC_F →(L1 磁珠/电感)→ VCC，π 型滤波的电容各自到 GND；**不要把电感/磁珠与保险丝并联**（否则保险丝被旁路，短路/过流时完全失去保护）。",
+  "- 板框：器件 ≤20 用 60x40；21-27 个用 80x60；28-35 个用 100x80；36 个以上用 130x110（实测 41 器件在 100x80 会大量 clearance 报错、白烧一轮编译）；最多 48 个器件。",
   "- 稳压器优先 Regulator_Linear:AP2112K-3.3（SOT-23-5）；除非需求明确要求宽压输入，不要选带散热焊盘/过孔的 QFN/WSON 器件（会触发 annular_width 与布线碰撞）。",
+  "- AP2112K 外围：VIN 加 1uF、VOUT 加 1uF 陶瓷到 GND，EN 接 VIN（或经 10k 上拉到 VIN）；LDO 输出不要与电池/USB 直并，需要双电源就各自经肖特基 ORing 到 VCC。",
   "- 单节锂电充电 IC 的 VDD 直接接 +5V（USB 侧），不要接保险丝后的中间网络，否则 ERC 会报 power_pin_not_driven。",
+  "- 充电电流：MCP73831 的 PROG 用 2k 到 GND ≈500mA；PROG 电阻不要小于 1k（>1A 会过热）；有充电 IC 就必须有电池座（Connector_Generic:Conn_01x02，1=BAT+、2=GND），STAT 串 1k + LED 到 +5V。",
+  "- USB-C（只有需求明确要 USB 时才加）：CC1、CC2 各用 5.1k 下拉到 GND（sink 身份，缺了主机不供电）；VBUS 加 10uF + 100nF 去耦；只供电时 D+/D-/SBU 全部 nc。",
   "- 每个电源输入/输出都要有去耦电容；每条 net 至少 2 个引脚；每条 I2C 总线要 4.7k 上拉到 +3V3。",
-  "- 需求提到的功能块必须各自落到具体器件上（屏幕→I2C OLED；麦克风→I2S MEMS；每个舵机→1 个 Motor:Motor_Servo 接口；锂电→充电 IC + 电池座 + ORing 肖特基；触摸→按键），不能只留外部接口或以「首版简化」为由省略。",
+  "- 舵机：每个舵机一个 Motor:Motor_Servo 3pin 接口（1 接 GPIO、2 接 VCC、3 接 GND），接口处并 100uF 电解 + 100nF，储能电容靠近接口；舵机电源网必须有电源来源（VCC/+5V 或稳压器输出）。",
+  "- 需求提到的功能块必须各自落到具体器件上（屏幕→I2C OLED；麦克风/咪头→按需求：目标模组 MIC± 直连的 2P 咪头端子（Connector_Generic:Conn_01x02）或 2 脚 ECM，只有需求明确要数字麦克风或主控没有音频外设（ESP32-S3 等）时才用 Sensor_Audio:* I2S MEMS 且 libId 必须经 search_parts 确认；每个舵机→1 个 Motor:Motor_Servo 接口；锂电→充电 IC + 电池座 + ORing 肖特基；触摸→按键），不能只留外部接口或以「首版简化」为由省略。",
 ];
 
 const MAINS_BOARD_RULES = [
   "板级约束（市电/安规电源板，本需求域）：",
   "- 板框严格按需求给的上限（例如 50x50），不要自动放大；放不下时精简外围元件，不改板框。",
-  "- 输入链路顺序：L/N/PE 端子 → 保险丝（Device:Fuse）→ 压敏电阻（Device:Varistor）→ X 电容（Device:C）→ 共模电感（Device:L）→ 整流桥（用 4 只 Device:D 组桥；官方库 Device:D_Bridge_* 没有封装，不要用）→ 高压电解（Device:C_Polarized）→ 变压器初级。",
+  "- 输入链路顺序：L/N/PE 端子 → 保险丝（Device:Fuse，串在 L 线最前端、其他任何器件之前）→ 压敏电阻（Device:Varistor）→ X 电容（Device:C，两端并 470k-1M 泄放电阻）→ 共模电感（Device:L）→ 整流桥（用 4 只 Device:D 组桥；官方库 Device:D_Bridge_* 没有封装，不要用）→ 高压电解（Device:C_Polarized）→ 变压器初级。",
   "- Y 电容用 Device:C，L-PE 与 N-PE 各一只、对称接法；PE 网络必须同时连到输入端子 PE 与两只 Y 电容（power_nets 里写出 PE）。",
   "- 隔离：初级网络与次级网络之间只允许经变压器（Device:Transformer_1P_SS）和光耦（Isolator:PC817）跨越；GND 与 PE 之间只允许经 Y 电容相连，禁止任何电阻/二极管把两者直连。",
+  "- 安规间距（250V/PD2/材料组 IIIa）：L-N 爬电 ≥2.5mm、初级-次级加强绝缘爬电 ≥5mm / 电气间隙 ≥3mm；高压初级区不铺地平面、不与次级走线交叉，安全件沿板边排布。",
   "- 反馈用 Isolator:PC817 + Reference_Voltage:TL431DBZ（SOT-23，有封装）；输出整流用 Device:D_Schottky；输出滤波用 Device:C_Polarized。",
-  "- 电源网络用 +24V / +12V / GND / PE 这类真实轨名并写进 power_nets，不要硬套 +5V/+3V3。",
-  "- 初级地与次级地必须分开：初级侧用 PRI_GND，次级侧用 SEC_GND（输出地）；两者禁止直连，只能经变压器/光耦隔离；PE 只经 Y 电容与两侧相连。",
+  "- 反激开关：24V/1.5A 级（约 36W）优先用一体化离线开关 Regulator_Switching:TOP258YN（TO-220-7，内置 MOSFET，60W 级）；≤20W 用 TOP254EN，更大功率用 TOP267EG；需要外置开关管才用 Regulator_Controller:UC3842_DIP8/SOIC8 + 600V N-MOSFET。选定一个型号后不要再换。",
+  "- TOP25x 接线：D（漏极）接变压器初级下端，S（源极）接 PRI_GND，C（控制）接 PC817 集电极，V（电压检测）经 2-4M 电阻接 +HV，X/F 接 S 或按数据手册；引脚号以 get_part 返回的引脚表为准。",
+  "- 反馈跨隔离：PC817 的 1/2（A/K）在次级侧接 TL431 与限流电阻，3/4（E/C）在初级侧接控制器 FB 与 PRI_GND；TL431 的 REF 接输出电压分压中点（按 Vout/2.5-1 定上下臂比例）。",
+  "- 输出余量：整流二极管反向耐压 ≥2× 输出电压，输出电解耐压 ≥1.5× 输出电压；线性稳压器（如 LM7812_TO220）压差×电流 >0.5W 时必须用 TO-220 并留散热铜箔。",
+  "- 电源网络用 +24V / +12V 这类真实轨名并写进 power_nets，不要硬套 +5V/+3V3。",
+  "- 初级地与次级地必须分开命名：初级侧用 PRI_GND，次级/输出侧用 SEC_GND 或 GND；两者禁止直连，只能经变压器/光耦隔离。PE 只经 Y 电容与两侧相连。board.ground_plane 填输出侧地（SEC_GND 或 GND），不要填 PE。",
   "- 端子：输入 Connector:Screw_Terminal_01x03（L/N/PE），输出 Connector:Screw_Terminal_01x02（24V/GND）；服务端回填 5.08mm 端子封装。",
   "- 不要出现 USB-C、锂电、ESP32 之类与本需求无关的器件；也不要用「首版简化」省略变压器/光耦/保险丝。",
 ];
 
+/**
+ * 板级规则 = 本域硬约束 + 通用画板规则。
+ * 通用规则放在后面收口：先给本域必须落地的器件/网络，再用 ERC/DRC 的通行约束防止
+ * 「器件都对、但网表接不通」的隐性错误（电源没驱动、控制脚悬空、极性写反、板框太挤）。
+ */
 export function boardRulesLines(domain: DesignDomain): string[] {
-  return domain === "mains" ? MAINS_BOARD_RULES : LOW_VOLTAGE_BOARD_RULES;
+  const domainRules = domain === "mains" ? MAINS_BOARD_RULES : LOW_VOLTAGE_BOARD_RULES;
+  return [...domainRules, ...COMMON_BOARD_RULES];
 }
 
 const LOW_VOLTAGE_GENERIC_IDS = [
@@ -156,7 +213,11 @@ const MAINS_GENERIC_IDS = [
   "Connector:TestPoint",
 ];
 
-/** 无需检索、由服务端回填封装/引脚的通用件（按域区分） */
+/**
+ * 无需检索、可直接使用的通用件（按域区分）。
+ * 注意：服务端只回填 symbol/footprint，「引脚号」仍由模型写、由真实引脚表校验，
+ * 所以提示词里附了通用件引脚约定；变压器/TL431 这类多脚件要先 get_part。
+ */
 export function genericPartLibIds(domain: DesignDomain): string[] {
   return domain === "mains" ? MAINS_GENERIC_IDS : LOW_VOLTAGE_GENERIC_IDS;
 }

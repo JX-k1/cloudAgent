@@ -9,6 +9,7 @@ import {
   getHardwareProject,
   listHardwareDesignVersions,
   restoreHardwareProject,
+  updateHardwareDesignDescription,
   updateHardwareProject,
   type HardwareDesignVersion,
   type HardwareProject,
@@ -43,6 +44,12 @@ const selectedVersion = ref<HardwareDesignVersion | null>(null);
 const viewingVersion = ref<HardwareDesignVersion | null>(null);
 const kicadDialogOpen = ref(false);
 const confirmState = ref<null | "archive" | "restore">(null);
+
+/** 版本备注编辑（任意历史版本都可改，归档后只读） */
+const noteEditing = ref(false);
+const noteDraft = ref("");
+const noteError = ref("");
+const noteSaving = ref(false);
 
 const isArchived = computed(() => project.value?.status === "archived");
 const projectPrompt = computed(
@@ -138,6 +145,46 @@ function viewVersion(version: HardwareDesignVersion) {
 function returnToCurrent() {
   viewingVersion.value = null;
 }
+
+function startEditNote() {
+  const version = selectedVersion.value;
+  if (!version || isArchived.value) return;
+  noteDraft.value = version.description || "";
+  noteError.value = "";
+  noteEditing.value = true;
+}
+
+function cancelEditNote() {
+  if (noteSaving.value) return;
+  noteEditing.value = false;
+  noteError.value = "";
+}
+
+async function saveNote() {
+  const version = selectedVersion.value;
+  if (!version || noteSaving.value) return;
+  noteSaving.value = true;
+  noteError.value = "";
+  try {
+    const updated = await updateHardwareDesignDescription(
+      version.id,
+      noteDraft.value.trim() || null,
+    );
+    // 直接改原对象：versions 列表、selectedVersion、viewingVersion 都会同步
+    version.description = updated.description;
+    noteEditing.value = false;
+    notice.value = `已保存 v${version.revision} 的版本备注`;
+  } catch (err) {
+    noteError.value = errMsg(err);
+  } finally {
+    noteSaving.value = false;
+  }
+}
+
+watch(selectedVersion, () => {
+  noteEditing.value = false;
+  noteError.value = "";
+});
 
 async function confirmAction() {
   const action = confirmState.value;
@@ -370,6 +417,9 @@ onMounted(() => {
                 <span class="hw-version-meta">
                   <span>{{ formatVersionDate(version.created_at) }}</span>
                   <span>{{ versionStatusLabel(version.status) }}</span>
+                  <span v-if="version.description" class="hw-version-desc">
+                    {{ version.description }}
+                  </span>
                 </span>
                 <span v-if="version.id === design?.id" class="hw-version-current">当前</span>
               </button>
@@ -385,18 +435,61 @@ onMounted(() => {
                     {{ formatVersionDate(selectedVersion.created_at) }} ·
                     {{ versionStatusLabel(selectedVersion.status) }}
                   </span>
-                  <p class="hw-version-detail-desc">
+                  <p v-if="!noteEditing" class="hw-version-detail-desc">
                     {{ selectedVersion.description || "未填写版本描述" }}
                   </p>
                 </div>
-                <button
-                  class="hw-btn hw-btn-primary"
-                  type="button"
-                  :disabled="!selectedVersion.kicad_preview_id"
-                  @click="viewVersion(selectedVersion)"
-                >
-                  查看该版本
-                </button>
+                <div class="hw-version-detail-actions">
+                  <button
+                    v-if="!isArchived"
+                    class="hw-btn hw-btn-ghost"
+                    type="button"
+                    @click="startEditNote"
+                  >
+                    {{ selectedVersion.description ? "编辑备注" : "写备注" }}
+                  </button>
+                  <button
+                    class="hw-btn hw-btn-primary"
+                    type="button"
+                    :disabled="!selectedVersion.kicad_preview_id"
+                    @click="viewVersion(selectedVersion)"
+                  >
+                    查看该版本
+                  </button>
+                </div>
+              </div>
+
+              <div v-if="noteEditing" class="hw-note-editor">
+                <textarea
+                  v-model="noteDraft"
+                  class="hw-version-description"
+                  maxlength="500"
+                  placeholder="例如：第二版把麦克风换成 ECM，补了 5V 供电端子"
+                  @keydown.esc.prevent="cancelEditNote"
+                ></textarea>
+                <div class="hw-save-meta">
+                  <span>{{ noteDraft.length }}/500</span>
+                  <span>留空保存后显示为“未填写版本描述”</span>
+                </div>
+                <div v-if="noteError" class="hw-save-error">{{ noteError }}</div>
+                <div class="hw-note-actions">
+                  <button
+                    class="hw-btn"
+                    type="button"
+                    :disabled="noteSaving"
+                    @click="cancelEditNote"
+                  >
+                    取消
+                  </button>
+                  <button
+                    class="hw-btn hw-btn-primary"
+                    type="button"
+                    :disabled="noteSaving"
+                    @click="saveNote"
+                  >
+                    {{ noteSaving ? "保存中..." : "保存备注" }}
+                  </button>
+                </div>
               </div>
               <div class="hw-version-kicad">
                 <strong>KiCad 版本</strong>

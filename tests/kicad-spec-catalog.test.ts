@@ -162,3 +162,36 @@ test("预筛结果进入提示词后体积可控", () => {
   const extra = renderExtraCatalog(selected);
   assert.ok(extra.length < 2200, `预筛后第 9 组应小于 2200 字符，实际 ${extra.length}`);
 });
+
+test("自建器件的说明与「内部已集成」会写进提示词", () => {
+  const part: SpecCatalogPart = {
+    ...PART,
+    description: "自建温湿度传感器，I2C 接口",
+    integration: "内置上拉电阻与 LDO，不要外接上拉/稳压",
+  };
+  const text = renderExtraCatalog([part]);
+  assert.match(text, /说明: 自建温湿度传感器，I2C 接口/);
+  assert.match(text, /内部已集成: 内置上拉电阻与 LDO/);
+  assert.match(text, /不要为这些功能重复设计外围电路/);
+
+  // 没有说明/集成字段时保持原样（不额外占 token）
+  assert.doesNotMatch(renderExtraCatalog([PART]), /内部已集成/);
+
+  // 预筛字符预算把说明/集成也算进去，避免体积失控
+  assert.ok(estimatePartChars(part) > estimatePartChars(PART));
+});
+
+test("toSpecCatalogParts 透传 integration 字段", () => {
+  const [part] = toSpecCatalogParts([
+    {
+      name: "CI-03T 语音模组",
+      lib_id: "ci03t:CI-03T",
+      footprint: "ci03t:CI-03T",
+      pins_json: [{ number: "1", name: "VCC" }],
+      description: "离线语音模组",
+      integration: "内置麦克风与功放",
+    },
+  ]);
+  assert.equal(part.integration, "内置麦克风与功放");
+  assert.equal(part.description, "离线语音模组");
+});

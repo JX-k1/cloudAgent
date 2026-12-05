@@ -224,3 +224,108 @@ test("官方库同名时优先，额外库不覆盖", () => {
   assert.ok(lib.read("Test:PARENT"));
   assert.equal(lib.read("Test:C2040"), null);
 });
+
+// ── 自建模组：符号与封装的引脚顺序必须一致 ────────────────────────────────
+//
+// KiCad 的 .kicad_sym 是 Y 向上、.kicad_mod 是 Y 向下（官方封装里 1 脚在负 Y 一侧）。
+// 手绘封装如果照抄符号坐标，PCB 上整颗模组会上下颠倒（真实翻车过：SU-03T 焊上去引脚全反）。
+function curatedSymbolPins(lib: string): Array<{ num: string; x: number; y: number }> {
+  const file = path.join(process.cwd(), "data", "kicad-curated", `${lib}.kicad_sym`);
+  const text = fs.readFileSync(file, "utf8");
+  const start = text.indexOf(`(symbol "`);
+  const slice = start >= 0 ? text.slice(start) : text;
+  const pins: Array<{ num: string; x: number; y: number }> = [];
+  const re = /\(pin [^\n]*\n?\s*\(at (-?[\d.]+) (-?[\d.]+)[\s\S]{0,300}?\(number "([^"]+)"/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(slice))) {
+    pins.push({ num: match[3], x: Number(match[1]), y: Number(match[2]) });
+  }
+  return pins;
+}
+
+function curatedFootprintPads(lib: string): Array<{ num: string; x: number; y: number }> {
+  const dir = path.join(process.cwd(), "data", "kicad-curated", `${lib}.pretty`);
+  const file = fs
+    .readdirSync(dir)
+    .filter((name) => name.endsWith(".kicad_mod"))
+    .map((name) => path.join(dir, name))[0];
+  const text = fs.readFileSync(file, "utf8");
+  const pads: Array<{ num: string; x: number; y: number }> = [];
+  const re = /\(pad "([^"]+)"[\s\S]{0,60}?\(at (-?[\d.]+) (-?[\d.]+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text))) {
+    pads.push({ num: match[1], x: Number(match[2]), y: Number(match[3]) });
+  }
+  return pads;
+}
+
+test("自建模组：1 脚在左上（封装负 Y / 符号正 Y），封装焊盘与符号引脚编号一一对应", () => {
+  for (const lib of ["ci03t", "ci73t", "jl17t", "su03t", "su23t", "su63t"]) {
+    const pins = curatedSymbolPins(lib);
+    const pads = curatedFootprintPads(lib);
+    assert.ok(pins.length > 0 && pads.length > 0, `${lib} 引脚/焊盘解析失败`);
+    assert.equal(pads.length, pins.length, `${lib} 焊盘数与引脚数不一致`);
+    assert.deepEqual(
+      pads.map((pad) => pad.num).sort(),
+      pins.map((pin) => pin.num).sort(),
+      `${lib} 焊盘编号与符号引脚编号不一致`,
+    );
+    // 符号：1 脚在左上（X 负、Y 正）
+    const pin1 = pins.find((pin) => pin.num === "1");
+    assert.ok(pin1, `${lib} 符号缺少 1 脚`);
+    assert.ok(pin1.x < 0 && pin1.y > 0, `${lib} 符号 1 脚不在左上（${pin1.x}, ${pin1.y}）`);
+    // 封装：1 脚在左上（X 负、Y 负）——KiCad 封装 Y 向下，写反了 PCB 上模组会上下颠倒
+    const pad1 = pads.find((pad) => pad.num === "1");
+    assert.ok(pad1, `${lib} 封装缺少 1 号焊盘`);
+    assert.ok(
+      pad1.x < 0 && pad1.y < 0,
+      `${lib} 封装 1 脚不在左上（${pad1.x}, ${pad1.y}）；KiCad 封装 Y 向下，符号 Y 向上，坐标不能直接照抄`,
+    );
+  }
+});
+
+test("CI-95C 参考封装：4P 焊盘 2.54 间距、3 个 Ø3.5 定位孔（按规格书 V1.1 §2.2）", () => {
+  const pads = curatedFootprintPads("ci95c");
+  assert.equal(pads.length, 8);
+  assert.deepEqual(
+    pads.map((pad) => pad.num).sort(),
+    ["1", "2", "3", "4", "5", "6", "7", "8"],
+  );
+  // 1-4 是底部 4P/2.54 母座（VCC/GND/TX0/RX0）：同一排、间距 2.54
+  const row = ["1", "2", "3", "4"].map((num) => pads.find((pad) => pad.num === num)!);
+  const ys = new Set(row.map((pad) => pad.y));
+  assert.equal(ys.size, 1, "1-4 号焊盘应排成一排");
+  for (let i = 1; i < row.length; i += 1) {
+    const pitch = row[i].x - row[i - 1].x;
+    assert.ok(Math.abs(pitch - 2.54) < 0.05, `4P 间距应为 2.54，实际 ${pitch.toFixed(2)}`);
+  }
+  // 3 个 Ø3.5 定位孔：3.5 mm 孔 + 距板边 3.5 mm（板 29 x 39 -> 角点 ±11, ±16）
+  const text = fs.readFileSync(
+    path.join(process.cwd(), "data", "kicad-curated", "ci95c.pretty", "CI-95C.kicad_mod"),
+    "utf8",
+  );
+  const holes = [...text.matchAll(/\(pad "" np_thru_hole circle \(at (-?[\d.]+) (-?[\d.]+)\) \(size 3\.5 3\.5\) \(drill 3\.5\)/g)].map(
+    (match) => ({ x: Number(match[1]), y: Number(match[2]) }),
+  );
+  assert.equal(holes.length, 3, "应有 3 个 Ø3.5 定位孔");
+  const expected = [
+    { x: 11, y: -16 },
+    { x: -11, y: 16 },
+    { x: 11, y: 16 },
+  ];
+  for (const hole of expected) {
+    assert.ok(
+      holes.some((item) => Math.abs(item.x - hole.x) < 0.01 && Math.abs(item.y - hole.y) < 0.01),
+      `缺少定位孔 (${hole.x}, ${hole.y})`,
+    );
+  }
+});
+
+test("每个自建模组都有预览图（由 scripts/gen-module-previews.py 生成）", () => {
+  for (const lib of ["ci03t", "ci73t", "ci95c", "jl17t", "su03t", "su23t", "su63t"]) {
+    assert.ok(
+      fs.existsSync(path.join(process.cwd(), "data", "kicad-curated", `${lib}-preview.png`)),
+      `${lib} 缺少预览图（运行 python scripts/gen-module-previews.py 生成）`,
+    );
+  }
+});

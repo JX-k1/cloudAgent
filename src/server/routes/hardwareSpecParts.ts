@@ -352,6 +352,7 @@ router.post("/", requireAdmin, async (req, res) => {
       footprint: req.body?.footprint ? String(req.body.footprint) : null,
       description: req.body?.description ? String(req.body.description) : null,
       keywords: req.body?.keywords ? String(req.body.keywords) : null,
+      integration: req.body?.integration ? String(req.body.integration) : null,
       pins: readPins(req.body),
       // 新建一律为候选：必须先试跑通过再启用
       enabled: false,
@@ -398,6 +399,9 @@ router.put("/:id", requireAdmin, async (req, res) => {
         : {}),
       ...(req.body?.keywords !== undefined
         ? { keywords: req.body.keywords ? String(req.body.keywords) : null }
+        : {}),
+      ...(req.body?.integration !== undefined
+        ? { integration: req.body.integration ? String(req.body.integration) : null }
         : {}),
       ...(pins !== undefined ? { pins } : {}),
       ...(req.body?.enabled !== undefined ? { enabled: readEnabled(req.body) } : {}),

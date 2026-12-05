@@ -45,6 +45,9 @@ const tab = ref<Tab>("schematic");
 const saving = ref(false);
 const savedRevision = ref<number | null>(null);
 const saveError = ref("");
+/** 保存版本前先让用户填一句备注（选填），留空则回退到自动摘要 */
+const saveDialogOpen = ref(false);
+const noteDraft = ref("");
 const localPrompt = ref("");
 const promptText = ref("");
 const savedPreviewId = ref<string | null>(null);
@@ -426,10 +429,12 @@ async function save() {
       projectId: props.projectId,
       model: result.value?.model,
       usage: result.value?.usage,
-      description: `KiCad AI · ${item.metrics.parts} 器件 · ${item.metrics.board.width}×${item.metrics.board.height}`,
+      description: noteDraft.value.trim(),
     });
     savedRevision.value = design.revision;
     savedPreviewId.value = item.id;
+    saveDialogOpen.value = false;
+    noteDraft.value = "";
     if (result.value) result.value.model = "saved";
     emit("saved", design);
   } catch (err) {
@@ -438,6 +443,26 @@ async function save() {
     saving.value = false;
     void loadUsage();
   }
+}
+
+/** 自动摘要：备注留空时后端会写入同一句，这里提前展示给用户看 */
+const autoDescription = computed(() => {
+  const item = preview.value;
+  if (!item) return "";
+  const board = item.metrics.board;
+  return `KiCad AI · ${item.metrics.parts} 器件 · ${board.width}×${board.height}`;
+});
+
+function openSaveDialog() {
+  if (!preview.value || saving.value) return;
+  saveError.value = "";
+  noteDraft.value = "";
+  saveDialogOpen.value = true;
+}
+
+function closeSaveDialog() {
+  if (saving.value) return;
+  saveDialogOpen.value = false;
 }
 </script>
 
@@ -583,7 +608,7 @@ async function save() {
           class="hw-kicad-save-btn"
           type="button"
           :disabled="saving"
-          @click="save"
+          @click="openSaveDialog"
         >
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
             <path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z" />
@@ -679,6 +704,68 @@ async function save() {
       <p>暂无数据。</p>
     </div>
     </section>
+
+    <div v-if="saveDialogOpen" class="hw-modal-overlay" @click.self="closeSaveDialog">
+      <div
+        class="hw-save-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="hw-save-title"
+      >
+        <div class="hw-modal-head">
+          <div>
+            <h2 id="hw-save-title">保存版本</h2>
+            <span class="hw-save-meta">
+              保存后写入版本历史；备注可留空，留空时自动生成摘要
+            </span>
+          </div>
+          <button
+            class="hw-modal-close"
+            type="button"
+            aria-label="关闭"
+            @click="closeSaveDialog"
+          >
+            ×
+          </button>
+        </div>
+        <div class="hw-save-body">
+          <label class="hw-field-label" for="hw-save-note">
+            版本备注 <span>选填 · 最多 500 字</span>
+          </label>
+          <textarea
+            id="hw-save-note"
+            v-model="noteDraft"
+            class="hw-version-description"
+            maxlength="500"
+            placeholder="例如：第二版把麦克风换成 ECM，补了 5V 供电端子"
+            @keydown.esc.prevent="closeSaveDialog"
+          ></textarea>
+          <div class="hw-save-meta">
+            <span>{{ noteDraft.length }}/500</span>
+            <span>留空则使用：{{ autoDescription }}</span>
+          </div>
+          <div v-if="saveError" class="hw-save-error">{{ saveError }}</div>
+        </div>
+        <div class="hw-save-actions">
+          <button
+            class="hw-action-btn"
+            type="button"
+            :disabled="saving"
+            @click="closeSaveDialog"
+          >
+            取消
+          </button>
+          <button
+            class="hw-action-btn is-primary"
+            type="button"
+            :disabled="saving"
+            @click="save"
+          >
+            {{ saving ? "保存中..." : "保存版本" }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 

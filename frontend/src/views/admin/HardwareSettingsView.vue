@@ -3,6 +3,9 @@ import { onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { adminApi, type AdminHardwareSettings } from "@/api/admin";
 import { errMsg } from "@/api/client";
+import { useBrandingStore } from "@/stores/branding";
+
+const branding = useBrandingStore();
 
 const settings = ref<AdminHardwareSettings | null>(null);
 const artifactDir = ref("data/hardware");
@@ -12,6 +15,7 @@ const requirementMaxChars = ref(600);
 const huaqiuSearchEnabled = ref(true);
 const partDownloadQuota = ref(3);
 const partGateMode = ref<"strict" | "warn" | "off">("warn");
+const conversationHardwareEnabled = ref(true);
 const loading = ref(false);
 const saving = ref(false);
 
@@ -24,6 +28,7 @@ function applySettings(next: AdminHardwareSettings) {
   huaqiuSearchEnabled.value = next.huaqiuSearchEnabled ?? true;
   partDownloadQuota.value = next.partDownloadQuota ?? 3;
   partGateMode.value = next.partGateMode ?? "warn";
+  conversationHardwareEnabled.value = next.conversationHardwareEnabled !== false;
 }
 
 async function load() {
@@ -53,8 +58,11 @@ async function save() {
       huaqiuSearchEnabled: huaqiuSearchEnabled.value,
       partDownloadQuota: partDownloadQuota.value,
       partGateMode: partGateMode.value,
+      conversationHardwareEnabled: conversationHardwareEnabled.value,
     });
     applySettings(next);
+    // 对话页的硬件入口读的是平台公开配置：保存后立即刷新，避免同一浏览器里状态不一致
+    await branding.load(true).catch(() => {});
     ElMessage.success("硬件运行配置已保存");
   } catch (e) {
     ElMessage.error(errMsg(e));
@@ -74,7 +82,7 @@ defineExpose({ refresh: load });
       <header class="hwadmin-panel-head">
         <div class="hwadmin-panel-title">
           <h2>运行参数</h2>
-          <span>产物目录、每日配额、器件选型时间上限与需求字段长度</span>
+          <span>对话硬件开关、产物目录、每日配额、器件选型时间上限与需求字段长度</span>
         </div>
         <div class="hwadmin-panel-tools">
           <el-button type="primary" :loading="saving" @click="save">保存配置</el-button>
@@ -83,6 +91,28 @@ defineExpose({ refresh: load });
 
       <div v-loading="loading" class="hwadmin-form">
         <el-form label-position="top">
+          <el-form-item label="对话中的硬件生成">
+            <el-switch
+              v-model="conversationHardwareEnabled"
+              active-text="开启"
+              inactive-text="关闭"
+            />
+            <el-tag
+              :type="conversationHardwareEnabled ? 'success' : 'info'"
+              size="small"
+              style="margin-left: 8px"
+            >
+              {{ conversationHardwareEnabled ? "对话会生成硬件" : "对话只跑软件" }}
+            </el-tag>
+            <div class="hwadmin-help">
+              关闭后，对话不再自动生成硬件设计：需求简报只规划软件/固件，
+              确认后只创建软件任务，「确认并开始硬件设计」按钮和
+              <code>POST /api/hardware/chat/start</code> 都会被拦截，已经存在的硬件卡片仍可查看。
+              适合单独测试软件生成链路；<b>硬件工作台里的手动生成不受影响</b>。
+              保存后立即对新对话生效（已打开的页面刷新后同步）。
+            </div>
+          </el-form-item>
+
           <el-form-item label="产物存储目录">
             <el-input
               v-model="artifactDir"

@@ -8,6 +8,8 @@ export interface HardwareSpecPart {
   footprint: string;
   description: string | null;
   keywords: string | null;
+  /** 内部已集成/应用说明：硬件生成时注入，避免对模组内部已有功能重复设计 */
+  integration: string | null;
   pins_json: unknown;
   source: string;
   source_ref: string | null;
@@ -173,6 +175,7 @@ export interface HardwareSpecPartInput {
   kind?: string;
   description?: string | null;
   keywords?: string | null;
+  integration?: string | null;
   pins?: Array<{ number: string; name?: string }>;
   priority?: number;
 }

@@ -269,6 +269,8 @@ export async function autoGenerateKicad(
   let lastPreview: KicadPreviewResult | null = null;
   const maxRounds = autoRoundLimit();
 
+  let lastDrcErrors: number | null = null;
+  let enlargeCount = 0;
   for (let round = 1; round <= maxRounds; round += 1) {
     assertNotCancelled(hooks?.signal);
     let preview: KicadPreviewResult;
@@ -350,10 +352,20 @@ export async function autoGenerateKicad(
       return { ok: true, preview, yaml, model, usage, attempts };
     }
 
-    // 布线类问题优先放大板框（阶梯到 150×120），比让模型改网络更有效
-    if (round < maxRounds && isRoutingIssue(drcText)) {
+    // 布线类问题优先放大板框；但只在「上一轮确实有改善」时继续扩，
+    // 否则一直扩板（80×60→150×120）既浪费时间又会把板子撑爆需求上限。
+    const improved = lastDrcErrors === null || metrics.drcErrors < lastDrcErrors;
+    const canEnlarge =
+      round < maxRounds &&
+      metrics.ercErrors === 0 &&
+      enlargeCount < 2 &&
+      improved &&
+      isRoutingIssue(drcText);
+    lastDrcErrors = metrics.drcErrors;
+    if (canEnlarge) {
       const nextYaml = enlargeBoard(yaml, { parts: metrics.parts });
       if (nextYaml !== yaml) {
+        enlargeCount += 1;
         attempts[attempts.length - 1].action = "enlarge-board";
         await reportAttempt(hooks, attempts[attempts.length - 1]);
         yaml = nextYaml;

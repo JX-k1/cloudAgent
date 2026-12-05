@@ -17,6 +17,11 @@ export interface LintIssue {
 export interface LintOptions {
   /** 设计域：市电板的初/次级地是分开的，不能套低压板"地脚一律接 GND"的规则 */
   domain?: DesignDomain;
+  /**
+   * 目标模组自带 3V3 输出脚（SU-03T 的脚 3 等）：它本身就是 +3V3 的驱动源，
+   * 不能再要求补一颗 LDO（否则两个电源输出并到同一网络）。
+   */
+  module3V3?: boolean;
 }
 
 const ESP32_LIB = /^RF_Module:ESP32/;
@@ -90,8 +95,9 @@ function resistorBetween(built: BuiltDesign, netA: string, netB: string): boolea
 }
 
 /** 用了 +3V3 但没有任何 Regulator_* 时，返回 true（可自动补一颗通用 LDO） */
-export function needsRegulatorInjection(built: BuiltDesign): boolean {
+export function needsRegulatorInjection(built: BuiltDesign, options: LintOptions = {}): boolean {
   const uses3V3 = (built.nets["+3V3"]?.length ?? 0) > 0;
+  if (options.module3V3) return false;
   return uses3V3 && !hasRegulatorOnNet(built, "+3V3");
 }
 
@@ -280,6 +286,83 @@ export function hasRegulatorOnNet(built: BuiltDesign, net: string): boolean {
   );
 }
 
+/**
+ * 保险丝被旁路：模型会把 π 型滤波的磁珠/电感写成和保险丝**并联**（+5V→VCC 两条路），
+ * 这时保险丝完全失效——短路/过流时电流从电感走，保护形同虚设。
+ * 只查「两端刚好跨在保险丝输入/输出上」的电感/磁珠。
+ */
+export function checkFuseBypass(built: BuiltDesign): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const bypassLibs = /^Device:(L|FerriteBead|Ferrite_Bead|Ferrite|L_Small)$/;
+  const fuses = built.parts.filter((part) => /^Device:(Polyfuse|Fuse)/.test(part.libId));
+  if (!fuses.length) return issues;
+  for (const fuse of fuses) {
+    const netsOfFuse = new Set(fuse.pins.map((pin) => pin.net).filter(Boolean));
+    if (netsOfFuse.size !== 2) continue;
+    const [inNet, outNet] = [...netsOfFuse];
+    for (const part of built.parts) {
+      if (part === fuse || part.pins.length !== 2) continue;
+      if (!bypassLibs.test(part.libId)) continue;
+      const nets = new Set(part.pins.map((pin) => pin.net));
+      if (nets.size !== 2 || !nets.has(inNet) || !nets.has(outNet)) continue;
+      issues.push({
+        severity: "error",
+        code: "FUSE_BYPASSED",
+        message: `${fuse.ref}（保险丝）的 ${inNet} 与 ${outNet} 被 ${part.ref}（${part.libId}）直接并联，输入保护被旁路；π 滤波的磁珠/电感要串在保险丝之后（+5V→F1→VCC_F→L1→VCC），不能与保险丝并接`,
+      });
+    }
+  }
+  return issues;
+}
+
+/**
+ * 按键/复位件挂到串口数据线：真实生成里出现过「CI-95C 只有 8 个脚、没有 GPIO」时，
+ * 模型把按键经 1k 电阻接到 RX0 上——按下按键就把串口接收脚拉低，通信直接出错。
+ * 直连或经限流电阻都算。
+ */
+export function checkKeyOnSerial(built: BuiltDesign): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const serialPinRe = /(^|[^a-z])(tx|rx)d?([^a-z]|$)/i;
+  const serialNetRe = /(^|[^a-z])(tx|rx|txd|rxd)([^a-z]|$)/i;
+  const serialNets = new Set<string>();
+  for (const [net, entries] of Object.entries(built.nets)) {
+    if (serialNetRe.test(net) || entries.some((entry) => serialPinRe.test(String(entry.pinName ?? "")))) {
+      serialNets.add(net);
+    }
+  }
+  if (!serialNets.size) return issues;
+  const switches = built.parts.filter((part) => /^Switch:/.test(part.libId));
+  if (!switches.length) return issues;
+  const resistors = built.parts.filter(
+    (part) => /^Device:R/.test(part.libId) && part.pins.length === 2,
+  );
+  for (const sw of switches) {
+    for (const pin of sw.pins) {
+      if (!pin.net) continue;
+      if (serialNets.has(pin.net)) {
+        issues.push({
+          severity: "error",
+          code: "KEY_ON_SERIAL",
+          message: `${sw.ref} 的按键网络 ${pin.net} 直接接在串口数据线上：按键会干扰串口通信，应接模组 GPIO；模组没有 GPIO 可接时删掉这颗按键或改由外部 MCU 处理`,
+        });
+        continue;
+      }
+      const series = resistors.find((resistor) =>
+        resistor.pins.some((item) => item.net === pin.net),
+      );
+      if (!series) continue;
+      const other = series.pins.find((item) => item.net !== pin.net);
+      if (!other || !serialNets.has(other.net)) continue;
+      issues.push({
+        severity: "error",
+        code: "KEY_ON_SERIAL",
+        message: `${sw.ref} 的按键网络 ${pin.net} 经 ${series.ref}（${series.value || "电阻"}）接到串口数据线 ${other.net}：按键会干扰串口通信，应接模组 GPIO；模组没有 GPIO 可接时删掉这颗按键或改由外部 MCU 处理`,
+      });
+    }
+  }
+  return issues;
+}
+
 /** 允许跨越隔离边界的器件：变压器与光耦 */
 const ISOLATION_BARRIER_RE = /^(Isolator:|Device:Transformer|Transformer:)/;
 /** 划分初/次级只从变压器引脚出发（光耦的 A/K 引脚名会被误当成"初级"） */
@@ -379,9 +462,18 @@ export function lintDesign(built: BuiltDesign, options: LintOptions = {}): LintI
   const add = (severity: LintIssue["severity"], code: string, message: string) =>
     issues.push({ severity, code, message });
 
-  // 1) 3.3V 必须有稳压器
-  if ((nets["+3V3"]?.length ?? 0) > 0 && !hasRegulatorOnNet(built, "+3V3")) {
+  // 1) 3.3V 必须有驱动源：稳压器，或目标模组自带的 3V3 输出脚
+  const uses3V3 = (nets["+3V3"]?.length ?? 0) > 0;
+  const regulatorOn3V3 = hasRegulatorOnNet(built, "+3V3");
+  if (uses3V3 && !regulatorOn3V3 && !options.module3V3) {
     add("error", "REGULATOR_MISSING", "用了 +3V3 但没有稳压器（Regulator_*），ERC 会报 power_pin_not_driven");
+  }
+  if (uses3V3 && regulatorOn3V3 && options.module3V3) {
+    add(
+      "error",
+      "POWER_OUT_CONFLICT",
+      "目标模组自带 3V3 输出，又加了一颗稳压器并到 +3V3：两个电源输出会互相倒灌，模组供电的板子不要再补 LDO",
+    );
   }
 
   // 1.5) 引脚名与网络名对不上：地脚必须接地（市电板允许 PRI_GND/SEC_GND），电源脚不能接信号网
@@ -505,6 +597,12 @@ export function lintDesign(built: BuiltDesign, options: LintOptions = {}): LintI
       add("warning", "NO_DECOUPLING", `电源网络 ${net} 上没有去耦电容`);
     }
   }
+
+  // 6.5) 保险丝被旁路：π 型滤波的电感/磁珠如果和保险丝并联，保护就失效了
+  issues.push(...checkFuseBypass(built));
+
+  // 6.6) 按键挂到串口数据线（直连或经限流电阻）：会干扰通信，且通常不是需求本意
+  issues.push(...checkKeyOnSerial(built));
 
   // 7) 舵机供电与储能
   for (const part of parts) {

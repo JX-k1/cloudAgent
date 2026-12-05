@@ -75,7 +75,9 @@ const briefs = computed(() => detail.value?.briefs || null);
 const stageLabel = computed(() => {
   if (!product.value) return "";
   if (product.value.status === "archived") return "已归档";
-  if (firmwareArtifacts.value.length) return "已产出固件";
+  // 固件与产品版本 JSON 都算软件交付物，但阶段文案要区分（JSON ≠ 可烧录固件）
+  if (firmwareArtifacts.value.some((item) => item.kind === "firmware")) return "已产出固件";
+  if (firmwareArtifacts.value.length) return "已产出软件配置";
   if (
     hardwareProjects.value.some(
       (project) => project.design_status === "checked",

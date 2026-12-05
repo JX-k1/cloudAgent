@@ -1,0 +1,44 @@
+{
+  "_comment": "允许键白名单。2026-12-04 用 demo 环境 ProductH::exportProduct 导出了 CI-03T/SU-03T/JL-17T 三个产品做键并集，得到的就是下面的真值（exportProduct 用 field('*') 取全部列再剥掉 u_id，所以导出键 == 库列名）。required 缺失即报错；forbidden 出现即报错；其余未知名默认告警，--strict 升级为错误。",
+  "_verified_at": "2026-12-04",
+  "_verified_how": "GET /home/product/exportProduct?id=<pid>，取 md_product / md_product_sdk 全部键的并集",
+  "product": {
+    "db_columns": [
+      "id", "u_id", "goods_id", "scene_id", "module_id", "p_name", "p_language",
+      "create_time", "updata_time", "label", "from_tag"
+    ],
+    "required": ["goods_id", "scene_id", "module_id", "p_name", "p_language"],
+    "optional": [
+      "label", "create_time", "updata_time", "from_tag",
+      "goods_name", "_module_name_", "_p_system_", "_protocol_ids", "_protocol_",
+      "_ver_list", "_export_product_"
+    ],
+    "forbidden": ["u_id"],
+    "ignored_on_import": ["id"]
+  },
+  "version": {
+    "db_columns": [
+      "id", "p_id", "u_id", "version", "version_describe", "mode", "plan_id",
+      "base_id", "appkey", "secret", "sign", "status", "download_url", "down_file",
+      "create_time", "create_sdk_time", "fail_reason", "acoustic_mode",
+      "action_config", "audio_config", "cmd", "comm_config", "custom_voice",
+      "ext_config", "help_config", "optimize_config", "other_config", "pin_config",
+      "pin_config_ext", "signal", "study_config", "var_config", "wakeup"
+    ],
+    "required": [
+      "mode", "version", "signal", "wakeup", "cmd", "action_config",
+      "pin_config", "custom_voice", "other_config", "var_config",
+      "study_config", "help_config", "ext_config", "optimize_config", "audio_config"
+    ],
+    "optional": [
+      "plan_id", "version_describe", "status", "base_id", "pin_config_ext",
+      "comm_config", "acoustic_mode", "create_time"
+    ],
+    "forbidden": ["u_id"],
+    "ignored_on_import": ["id", "p_id"],
+    "server_generated": [
+      "appkey", "secret", "sign", "create_sdk_time", "download_url", "down_file",
+      "fail_reason"
+    ]
+  }
+}

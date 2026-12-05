@@ -24,6 +24,7 @@ import {
 } from "./kicadPartTools";
 import { type FunctionalBlock } from "./kicadSpecPlan";
 import { boardRulesLines, genericPartLibIds, type DesignDomain } from "./designDomain";
+import { renderModuleGuidance, type ModulePeripheralProfile } from "./moduleProfiles";
 import { assertNotCancelled, HardwareJobCancelledError } from "./cancellation";
 import { getHardwareSettingsSync } from "../db/hardwareSettings";
 import { parseCandidateId } from "./partSearchHuaqiu";
@@ -71,13 +72,13 @@ function agentPromptLines(domain: DesignDomain): string[] {
     "",
     "输出 JSON 结构：",
     mains
-      ? '{"name":"board-name","board":{"width":50,"height":50,"layers":2,"thickness":1.6,"corner_radius":2,"ground_plane":"GND","margin":3},'
-      : '{"name":"board-name","board":{"width":100,"height":80,"layers":2,"thickness":1.6,"corner_radius":2,"ground_plane":"GND","margin":3},',
+      ? '{"name":"board-name","board":{"width":50,"height":50,"layers":2,"thickness":1.6,"corner_radius":2,"ground_plane":"GND","margin":3,"mounting_holes":2.2},'
+      : '{"name":"board-name","board":{"width":100,"height":80,"layers":2,"thickness":1.6,"corner_radius":2,"ground_plane":"GND","margin":3,"mounting_holes":2.2},',
     mains
       ? ' "power_nets":["+24V","GND","PE"],"net_classes":{"Power":{"nets":["+24V","GND"],"track_width":0.8}},'
       : ' "power_nets":["+5V","VCC","GND"],"net_classes":{"Power":{"nets":["+5V","VCC","+3V3"],"track_width":0.8}},',
     mains
-      ? ' "parts":[{"ref":"T1","libId":"Device:Transformer_1P_SS","value":"EI25 flyback xfmr","pins":{"1":"AC_RECT+","2":"AC_RECT-"},"nc":["3","4","5"]}]}'
+      ? ' "parts":[{"ref":"U2","libId":"Isolator:PC817","value":"PC817","pins":{"1":"SEC_A","2":"SEC_K","3":"PRI_E","4":"PRI_C"},"nc":[]}]}'
       : ' "parts":[{"ref":"U1","libId":"RF_Module:ESP32-S3-WROOM-1","value":"ESP32-S3-WROOM-1","pins":{"1":"GND","2":"+3V3"},"nc":["5"]}]}',
     "",
     "硬性规则：",
@@ -93,6 +94,8 @@ function agentPromptLines(domain: DesignDomain): string[] {
     mains
       ? "- 板框严格按需求给的上限（如 50x50），不要自动放大；最多 48 个器件；"
       : "- 器件 ≥28 个时板框用 100x80，否则 80x60；最多 48 个器件；",
+    "- 安装孔不要放进 parts：四角孔写 board.mounting_holes（M2=2.2、M2.5=2.7、M3=3.2，单位 mm，不是孔数量；固定四角各 1 个）；Mechanical:MountingHole 是 0 脚符号，MountingHole:* 是封装不是 symbol，也不要用 Connector_Generic:Conn_01x01 / MK1..MK4 冒充定位孔。",
+    "- 咪头/喇叭/串口按需求走端子、排针、插座外接时（例如「咪头接口使用 PH2.0/2P 端子」），只用 Connector_Generic:Conn_01x02 等通用连接器引出，不要为它们再放麦克风/功放器件；麦克风只有需求明确要数字 MEMS 时才用 Sensor_Audio:*，而且 libId 必须是 search_parts / get_part 实际返回过的（凭记忆写的型号本机多半不存在，例如 Sensor_Audio:ICS-40618 就不在库）；",
     ...(mains
       ? [
           "- 市电板禁止出现 USB-C / 锂电 / ESP32 等无关器件；",
@@ -104,7 +107,7 @@ function agentPromptLines(domain: DesignDomain): string[] {
         ]),
     "- 必须输出 parts 数组，不允许输出 blockers / status / design_notes / firmware 等字段。",
     "",
-    `通用件（无需检索，服务端回填引脚与封装）：${genericPartLibIds(domain).join("、")}`,
+    `通用件（无需检索；封装由服务端回填，引脚号必须按下面「通用件引脚约定」写，记不准先 get_part）：${genericPartLibIds(domain).join("、")}`,
     "",
     ...boardRulesLines(domain),
   ];
@@ -113,7 +116,11 @@ function agentPromptLines(domain: DesignDomain): string[] {
 /** 系统提示词：工具调用次数/轮数不设上限，只受整段选型的时间上限约束 */
 export function buildAgentSystemPrompt(
   domain: DesignDomain = "low-voltage",
-  options: { huaqiuSearch?: boolean } = {},
+  options: {
+    huaqiuSearch?: boolean;
+    /** 目标模组内部已集成的功能：放在提示词末尾，覆盖「麦克风→I2S MEMS」等默认规则 */
+    moduleProfile?: ModulePeripheralProfile | null;
+  } = {},
 ): string {
   const lines = agentPromptLines(domain);
   if (options.huaqiuSearch) {
@@ -129,6 +136,9 @@ export function buildAgentSystemPrompt(
     ];
     lines.splice(anchor >= 0 ? anchor : lines.length, 0, ...extra);
   }
+  // 模组集成信息放最后：它必须覆盖前面「需求提到麦克风就放 I2S MEMS」的硬规则
+  const moduleGuidance = renderModuleGuidance(options.moduleProfile);
+  if (moduleGuidance.length) lines.push("", ...moduleGuidance);
   return lines.join("\n");
 }
 
@@ -286,6 +296,8 @@ export interface AgentOptions {
   blocks?: FunctionalBlock[];
   /** 设计域：市电板与低压板的板级规则、通用件、电源网完全不同 */
   domain?: DesignDomain;
+  /** 目标模组内部已集成的功能：用于收敛功能块与提示词，避免外围重复设计 */
+  moduleProfile?: ModulePeripheralProfile | null;
   /** 器件选型过程日志：同时打到服务端控制台和硬件任务日志（给用户看） */
   onLog?: (line: string) => void;
   /** 每步模型调用的用量回调：选型超时/失败时也靠它把已消耗的 token 记下来 */
@@ -386,6 +398,7 @@ export async function runPartSelectionAgent(
     new SystemMessage(
       buildAgentSystemPrompt(options.domain ?? "low-voltage", {
         huaqiuSearch: settings.huaqiuSearchEnabled && settings.partDownloadQuota > 0,
+        moduleProfile: options.moduleProfile,
       }),
     ),
     new HumanMessage(`用户需求：\n${requirement}`),

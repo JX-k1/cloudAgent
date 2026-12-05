@@ -126,6 +126,11 @@ const routes: RouteRecordRaw[] = [
         name: "admin-sms-settings",
         component: () => import("@/views/admin/SmsSettingsView.vue"),
       },
+      {
+        path: "software-settings",
+        name: "admin-software-settings",
+        component: () => import("@/views/admin/SoftwareSettingsView.vue"),
+      },
       { path: "users", name: "admin-users", component: () => import("@/views/admin/UsersView.vue") },
       {
         path: "products",

@@ -1,0 +1,76 @@
+{
+  "_comment": "LLM 友好的配置意图（spec）。刻意不写 signal/发音人/音量/引脚，用来演示业务默认：声学模型=普通话通用Pro V00864(dnn_level=2)、发音人=小英-高兴、音量=100、串口=UART1。",
+  "env": {
+    "module_id": 21,
+    "goods_id": 3,
+    "scene_id": 2
+  },
+  "product": {
+    "name": "智能台灯",
+    "language": "cn",
+    "module": "CI-03T",
+    "goods_name": "智能家居"
+  },
+  "version": {
+    "mode": 2,
+    "describe": "初版：开关灯 + 串口上报",
+    "date": "20261203"
+  },
+  "wakeup": {
+    "sensitive": "middle",
+    "words": ["你好小美"],
+    "replies": ["我在", "有什么可以帮到你"]
+  },
+  "voice": {
+    "welcome": {
+      "enable": true,
+      "text": "台灯已就绪"
+    },
+    "exit": {
+      "time": 20,
+      "cmds": ["退下"],
+      "replies": ["有需要再叫我"]
+    }
+  },
+  "pins": [],
+  "behaviors": [
+    {
+      "action": "TurnOn",
+      "trigger": ["cmd"],
+      "words": ["打开台灯", "开灯"],
+      "reply": "好的，已开灯",
+      "controls": [
+        {"type": "gpio", "function": "GPIO_A0", "op": "set", "voltage": "high"},
+        {"type": "uart_send", "data": "AA 55 01 00 55 AA"}
+      ]
+    },
+    {
+      "action": "TurnOff",
+      "trigger": ["cmd"],
+      "words": ["关闭台灯", "关灯"],
+      "reply": "好的，已关灯",
+      "controls": [
+        {"type": "gpio", "function": "GPIO_A0", "op": "set", "voltage": "low"}
+      ]
+    },
+    {
+      "action": "BrightUp",
+      "trigger": ["cmd"],
+      "words": ["调亮一点"],
+      "reply": "灯光已调亮",
+      "controls": [
+        {"type": "gpio", "function": "GPIO_A1", "op": "increase", "duty": 10}
+      ]
+    },
+    {
+      "action": "ReportStatus",
+      "trigger": ["uart_in"],
+      "msgno": 1,
+      "params": []
+    }
+  ],
+  "variables": [],
+  "study": {"enable": false},
+  "help": {"enable": false},
+  "timers": []
+}

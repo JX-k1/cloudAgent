@@ -54,182 +54,184 @@ npm run kicad:setup
 
 ## 生产部署（Docker Compose）
 
-前端**不在 Docker 里构建**。`vite build` 峰值内存约 2.5 GB（`@tscircuit/runframe/preview`
-单个 chunk 就有 11.8 MB），2 GB 内存的 ECS 会在构建阶段被 OOM 打爆。所以改成本地打包、服务器只拷贝产物，镜像里只有 Nginx + `dist`。
+前端在开发机构建（`vite build` 峰值约 2.5 GB，小内存服务器会 OOM），服务器只跑容器：`frontend`（Nginx 托管 dist）+ `app` + `mysql` + `redis`；公网入口是宿主机 Nginx。
 
-> 各目录的职责、三个 `dist/` 的区别，以及「哪些目录需要上传 / 不需要上传」的完整清单，
-> 见 [docs/目录说明与部署清单.md](docs/目录说明与部署清单.md)。
+> 需要硬件生成（KiCad）用 **KiCad 镜像**，不需要用基础镜像；步骤相同，只有第 4 步命令不同。
 
-### 1. 本地打包（开发机）
+### 1. 开发机：构建前端并打包
 
 ```bash
-cd frontend
-npm ci            # 首次安装；仓库自带 .npmrc（legacy-peer-deps=true，绕过 3d-viewer 的 peer 冲突）
-npm run build     # vue-tsc 类型检查 + vite build，产物在 frontend/dist
+npm run frontend:build        # 首次先 npm --prefix frontend ci
+
+tar -czf cloudAgent-deploy.tgz \
+  --exclude='deploy/kicad-generator/.venv' \
+  --exclude='deploy/kicad-generator/previews' \
+  docker-compose.yml docker-compose.kicad.yml Dockerfile .dockerignore .npmrc tsconfig.json \
+  package.json package-lock.json .env.example readme.md \
+  src vendor frontend/dist frontend/Dockerfile frontend/nginx.conf deploy \
+  data/connector data/kicad-curated data/spec-parts-seed.json
 ```
 
-- 需要 Node.js 22+；构建时峰值内存约 2.5 GB，构建机内存不足时先加 swap（见下方“常见问题”）。
-- 也可以在仓库根目录执行 `npm run frontend:build`，效果相同。
-- `VITE_*` 变量是**打包时写入** `dist` 的：生产打包前确认 `frontend/.env` 中
-  `VITE_API_BASE_URL=/api`（由 Nginx 反代到后端），需要不同环境时再加 `frontend/.env.production`。
+- **必须带上** `frontend/dist`、`vendor/`、`deploy/`；自建器件库 `data/kicad-curated/` 和器件目录种子 `data/spec-parts-seed.json` 也在这一步打进发布包。
+- 不要带：`node_modules/`、`.env`、根 `dist/`、`connector/`、`tests/`。
+- `vendor/`、`data/kicad-curated/`、`data/spec-parts-seed.json` 都**没有被 git 跟踪**：走 git 发布或只同步 `src/` 都会漏，镜像构建会直接报 `缺少文件：vendor/...`；`data/` 另在 `.gitignore` 里，必须按本步骤单独打包或同步（见第 6 步）。
 
-### 2. 同步产物到服务器
+### 2. 上传到服务器
 
 ```bash
-# 推荐：rsync，只传有变化的文件
-rsync -avz --delete frontend/dist/ root@<服务器>:/www/wwwroot/cloudAgent/frontend/dist/
-
-# 或者 scp（先删掉服务器上的旧目录，避免 scp -r 在已有 dist 里再套一层 dist）
-ssh root@<服务器> 'rm -rf /www/wwwroot/cloudAgent/frontend/dist'
-scp -r frontend/dist root@<服务器>:/www/wwwroot/cloudAgent/frontend/
+scp cloudAgent-deploy.tgz root@<服务器>:/tmp/
+ssh root@<服务器> 'mkdir -p /www/wwwroot/cloudAgent && tar -xzf /tmp/cloudAgent-deploy.tgz -C /www/wwwroot/cloudAgent'
 ```
 
-> Windows 开发机可用 PowerShell 自带的 `scp`（同样建议先删服务器上的旧 `dist`，再
-> `scp -r .\dist root@<服务器>:/www/wwwroot/cloudAgent/frontend/`），
-> 或先 `tar -czf dist.tgz -C frontend dist` 打包上传，在服务器上 `tar -xzf dist.tgz -C frontend/` 解压。
-> ⚠️ `frontend/dist` 写在 `.gitignore` 里，**不会被 git 提交**。若通过 git 发布，需要在 CI 里构建，
-> 或像上面那样单独同步 `dist` 目录；否则服务器上的镜像会包含旧的前端产物。
-
-### 3. 服务器构建并启动
+### 3. 配置 `.env`
 
 ```bash
 cd /www/wwwroot/cloudAgent
-docker compose up -d --build               # 构建并启动 frontend/app/mysql/redis
-docker compose up -d --build app           # 只重建后端
-docker compose up -d --build frontend      # 只重建前端（需先同步 frontend/dist）
+cp .env.example .env
+sed -i "s/^MYSQL_PASSWORD=.*/MYSQL_PASSWORD=$(openssl rand -hex 16)/" .env
+sed -i "s/^REDIS_PASSWORD=.*/REDIS_PASSWORD=$(openssl rand -hex 16)/" .env
+sed -i "s/^WS_AUTH_TOKEN=.*/WS_AUTH_TOKEN=$(openssl rand -hex 32)/" .env
+chmod 600 .env
 ```
 
-> `frontend` 容器内 Nginx 监听 80，compose 映射到宿主机 `127.0.0.1:${FRONTEND_PORT:-8080}`；
-> 宿主机 Nginx 把 `/` 反代到 `8080`，`/api/` 直连 `3000`，`/ws/*` 分别到 `3011/3012`。
-> 宝塔 Docker 项目的反向代理列表保持 `/`→8080、`/api/`→3000、
-> `/ws/executor`→3011、`/ws/connector`→3012 即可。
-> 如果不想用前端容器，也可以删除面板的 `/` 反代，改为宿主机直接托管 `frontend/dist`，
-> 并自行配置静态站点（`/api`、`/ws/executor`、`/ws/connector` 仍按上面的端口反代）。
-> `app` 的 `3000/3011/3012` 和 `frontend` 的 `8080` 都只绑定宿主机 `127.0.0.1`；
-> 若执行器需要直连 `3011`，或连接器需要直连 `3012`，再把对应端口改成 `0.0.0.0` 并放行安全组。
+- `MYSQL_PASSWORD` / `REDIS_PASSWORD` 为空会拒绝启动；生产 `WS_AUTH_TOKEN` 不能用默认值。
+- 端口默认 `3000/3011/3012/8080`，都只绑 `127.0.0.1`，一般不用改。
+- 国内服务器建议在 `.env` 里加 `PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/`（阿里云 ECS 首选；其他网络可换清华源 `https://pypi.tuna.tsinghua.edu.cn/simple`），KiCad 镜像的 pip 下载超时基本都是这个原因。
 
-`frontend/Dockerfile` 现在只有一个 `nginx:stable-alpine` + `COPY dist`，构建十几秒完成，
-不占用 Node 构建内存，服务器也不需要 swap。
-
-- 前端（容器 Nginx）：`http://127.0.0.1:8080`，负责 SPA 回退 + `/api` 反向代理（已关闭缓冲以支持 SSE 长连接），公网只通过宿主机 Nginx 的 443 访问
-- 宿主机 Nginx：`/` → `127.0.0.1:8080`，`/api/` → `127.0.0.1:3000`，
-  `/ws/executor` → `3011`，`/ws/connector` → `3012`
-- 后端 `app` 仅提供 API，不托管任何静态页面
-- KiCad 连接器网关：`app` 额外监听 `3012`（`CONNECTOR_WS_PORT`），默认只绑定宿主机
-  `127.0.0.1`，由宿主机 Nginx 以 `wss://<域名>/ws/connector` 转发；若让连接器直连
-  `ws://<服务器>:3012`，需把 compose 中该端口改为 `0.0.0.0` 并放行安全组。
-  修改 compose 后在服务器执行 `docker compose up -d app` 重建容器。
-- 连接器默认连 `ws://<服务器>:3012/ws/connector`；公网部署建议走上面的 TLS 反向代理，
-  连接器改用 `wss://<域名>/ws/connector`。
-
-### 硬件生成需要的 app 镜像
-
-默认根 `Dockerfile` 基于 `node:22-alpine`，**没有 Python 与 `kicad-cli`**，硬件生成/预览（`/api/kicad-preview/auto`）
-会报「未找到 KiCad 生成器 Python 环境」。需要真实硬件生成时，改用带 KiCad 的 app 镜像：
+### 4. 构建并启动
 
 ```bash
-# 仓库根目录；镜像明显更大，首次构建需要联网、耗时更长
-docker compose -f docker-compose.yml -f docker-compose.kicad.yml up -d --build
-# 等价的一键脚本
+# 需要硬件生成（推荐）
 sh deploy/up-kicad.sh
+
+# 不需要硬件生成
+docker compose up -d --build
 ```
 
-构建完成后可以自检（不用等生成失败）：
+首次构建需联网拉 Docker Hub / npm / PyPI，KiCad 镜像较大。数据库表由服务启动时自动创建，**无需导入 SQL**。
+
+### 5. 首次初始化
 
 ```bash
-sh deploy/check-kicad.sh        # 容器内检查 python / traceforge / kicad-cli / generate.py
-curl -s -H "x-auth-token: <token>" "http://127.0.0.1:3000/api/kicad-preview/env?deep=1"
+# 1) 生成密码哈希（与登录校验同算法）
+docker compose exec -T app node -e 'const c=require("crypto");const s=c.randomBytes(16).toString("hex");console.log(s+":"+c.scryptSync(process.argv[1],s,64).toString("hex"))' '你的密码'
+
+# 2) 用输出的哈希建管理员
+docker compose exec -T mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" cloud_agent -e "INSERT INTO users (username,phone,password_hash,is_admin) VALUES (\"admin\",NULL,\"<上一步的哈希>\",1);"'
 ```
 
-硬件设计页启动时也会自动做一次路径自检：缺少环境时，「需求输入」上方会直接提示缺失项并禁用「开始生成」。
+- 新库首次部署需要建管理员（注册要短信验证码，首个注册用户才会自动成为管理员，见 [users.ts](src/db/users.ts#L30)）；沿用已有数据库时跳过本节。
+- 登录 `https://<域名>/admin/login`，到 **平台配置 → 模型配置** 填 API Key——不填则对话和生成都不可用。
+- 按需再配短信、平台名称/Logo、硬件运行次数等。
 
-该镜像基于 `kicad/kicad:9.0`，安装 Node 22、Python venv（`traceforge-pcb`）与 `kicad-cli`，
-并把 `KICAD_POC_DIR=/app/deploy/kicad-generator`、`KICAD_POC_PYTHON`、`KICAD_CLI` 指向镜像内路径。
+### 6. 同步自建器件库（本地 → 云）
 
-> `deploy/kicad-generator/` 必须随代码同步到服务器（不要只传 `src/` 和 `frontend/dist`）。
-> 如果使用你自己的 KiCad 镜像，请确保容器内能执行 `python3` / `kicad-cli`，并设置
-> `KICAD_POC_DIR`、`KICAD_POC_PYTHON`、`KICAD_CLI` 三个环境变量。
-> 不需要硬件生成的部署继续用 `docker compose up -d --build` 即可。
+自建模组要同步**两部分**，缺一不可：
 
-### 器件库与器件目录同步（自建模组）
-
-自建模组（CI-03T、SU-03T、JL-17T1 …）分两部分，持久化方式不同：
-
-| 数据 | 存在哪 | 重新 `up -d --build` 后 |
+| 内容 | 本地 | 线上 |
 |---|---|---|
-| 库文件 `.kicad_sym` / `.pretty` | 仓库 `data/kicad-curated/` → 打进镜像；运行时挂 `kicad_curated` 卷 | 容器启动时由 `entrypoint.sh` 合并进卷，**保留** |
-| 后台器件目录（引脚/试跑/启用） | MySQL 卷 `mysql_data` | **保留**；但本地开发库录入的记录**不会自动到线上** |
+| 库文件 `*.kicad_sym` / `*.pretty/` | `data/kicad-curated/` | 镜像内置 → `kicad_curated` 卷 |
+| 器件目录（引脚 / 验证 / 启用） | 本地 MySQL | 线上 MySQL（种子导入） |
 
-> ⚠️ Docker 只在卷**首次创建**时用镜像内容初始化。线上已有 `kicad_curated` 卷时，镜像里新加的库
-> 不会自动出现——所以 `deploy/kicad-app/entrypoint.sh` 会在每次启动时把镜像内置副本
-> （`/opt/kicad-curated-builtin`）合并进 `/app/data/kicad-curated`：默认只补缺失文件，不覆盖卷里已有的
-> （用户导入的优先）；`KICAD_CURATED_SYNC_FORCE=1` 覆盖同名文件，`KICAD_CURATED_SYNC=0` 跳过。
-
-**发版三步**：
+发布包已包含库和种子，第 4 步构建时库文件已进镜像，启动时由 entrypoint 合并进 `kicad_curated` 卷。随后在服务器执行：
 
 ```bash
-# 1) 开发机：导出后台器件目录（本地新增/修改器件后都要重新导出）
-npm run kicad:spec-parts-export          # → data/spec-parts-seed.json，随代码一起发版
-
-# 2) 服务器：重建并启动（entrypoint 自动把新库合并进 kicad_curated 卷）
-docker compose -f docker-compose.yml -f docker-compose.kicad.yml up -d --build
-
-# 3) 服务器：幂等导入器件目录（按 lib_id 匹配，重复执行不会重复建行）
+# 导入器件目录（幂等，按 lib_id 匹配，重复执行安全）
 docker compose -f docker-compose.yml -f docker-compose.kicad.yml exec -T app \
   npx tsx scripts/seed-spec-parts.ts
 ```
 
-种子导入规则：已存在的器件更新元数据/引脚、**保留原有启用状态**；引脚与封装没变化时也保留原试跑结论
-（只有真的改了引脚/封装才作废）；种子是“试跑通过”而线上没记录的，补写 `verify_status=ok` 并启用。
-
-**部署后自检**：
+seed 在独立进程里写库，导入完成后重启 app 让「已启用器件」缓存生效（否则生成提示词里还没有新器件）：
 
 ```bash
-# 容器内库文件
-docker compose -f docker-compose.yml -f docker-compose.kicad.yml exec -T app \
-  sh -c 'ls /app/data/kicad-curated/*.kicad_sym'
-
-# 后台页面：硬件 → 器件目录（应有 ci03t/ci73t/ci95c/jl17t/su03t/su23t/su63t 共 7 条）、
-#           库数据（同样 7 个自建库）
+docker compose -f docker-compose.yml -f docker-compose.kicad.yml restart app
 ```
 
-**备份 / 手工同步**（运行时导入的器件写在卷里，`down -v` 会丢）：
+刷新库索引：后台 **硬件 → 器件目录** 点「刷新库」，或调接口（需管理员 token）：
 
 ```bash
-# 备份
-docker run --rm -v cloud_agent_kicad_curated:/src -v "$PWD":/backup alpine \
-  tar czf /backup/kicad-curated-$(date +%F).tgz -C /src .
-
-# 不走 entrypoint、手工把仓库里的库塞进容器
-docker cp data/kicad-curated/. cloud-agent:/app/data/kicad-curated/
+curl -X POST -H "x-auth-token: <管理员 token>" \
+  http://127.0.0.1:3000/api/admin/hardware-spec-parts/library/reload
 ```
 
-完整说明见 [docs/kicad-server-deployment.md §1.2.1](docs/kicad-server-deployment.md)。
+单独更新自建库（不进发布包）时，先在开发机导出种子，再同步文件并重建 app：
 
-### 常见问题
+```bash
+# 开发机：导出器件目录种子（含引脚、验证与启用状态）
+npm run kicad:spec-parts-export
 
-- **`COPY failed: dist: not found`**：服务器上的 `frontend/dist` 不存在或为空，先完成第 1、2 步；
-- **`failed to solve: failed to read dockerfile: .../frontend/Dockerfile`**：服务器上只有 `frontend/dist`，
-  缺少 `frontend/Dockerfile` / `frontend/nginx.conf`。需要把整个 `frontend/` 目录（排除 `node_modules`）
-  同步到服务器，再执行 `docker compose up -d --build frontend`；只同步 `dist` 是不够的。
-- **项目根目录出现 `pip-install-*` / `pip-unpack-*` / `pip-build-tracker-*` 等目录**：
-  pip 安装中断留下的临时目录，可以直接删（`.gitignore` / `.dockerignore` 已忽略，不会进镜像）；
-  新版 `npm run kicad:setup` 会把临时目录放到系统 TEMP，不再落在项目里。
-- **构建机内存不足**：临时加 4 GB swap 后再 `npm run build`：
-  ```bash
-  fallocate -l 4G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=4096
-  chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
-  ```
-- **接口报 `Incorrect arguments to mysqld_stmt_execute`**：MySQL 8.0.22+ 对预编译语句的
-  `LIMIT ?` / `OFFSET ?` 参数类型更严格，mysql2 用 `execute` 绑定数字会失败。分页查询已统一改用
-  `query()`（或把服务端算好的整数直接拼进 SQL），回归测试见 `tests/mysql-limit-placeholder.test.ts`；
-  新写查询不要再用 `.execute` 绑 LIMIT/OFFSET。
-- **启动报 `The requested module '../config' does not provide an export named 'loadConfig'`**：
-  说明构建上下文里的源码不全（典型是 `src/config.ts` 没同步、残留旧的 `src/config/index.ts`）。
-  删掉旧的 `src/config/` 目录、**把完整仓库同步到服务器后重建**，不要只覆盖个别文件：
-  `docker compose build --no-cache app && docker compose up -d app`（KiCad 版用 `sh deploy/up-kicad.sh`）。
-- **不想在本地装 Node**：也可以在一台内存 ≥ 4 GB 的 Linux 机器（或 CI）上执行 `npm run build`，
-  再把 `dist` 同步到服务器；服务器始终只做拷贝。
+# 开发机 → 服务器：库文件与种子
+rsync -av data/kicad-curated/ root@<服务器>:/www/wwwroot/cloudAgent/data/kicad-curated/
+rsync -av data/spec-parts-seed.json root@<服务器>:/www/wwwroot/cloudAgent/data/
+
+# 服务器：重建 app（让镜像带上新库），再执行上面的导入与刷新
+sh deploy/up-kicad.sh app
+```
+
+注意：
+
+- entrypoint 默认 `cp -an` **不覆盖**同名文件；改了同名库文件时，重建后强制覆盖一次：
+  `docker compose -f docker-compose.yml -f docker-compose.kicad.yml exec -T app sh -c 'cp -a /opt/kicad-curated-builtin/. /app/data/kicad-curated/'`。
+- 不想重建镜像时，可直接 `docker compose -f docker-compose.yml -f docker-compose.kicad.yml cp data/kicad-curated/. app:/app/data/kicad-curated/`，种子同理 `... cp data/spec-parts-seed.json app:/app/data/`，再刷新库。
+- 新器件导入后默认禁用；后台 **器件目录 → 试跑** 通过后才能启用。
+- 库名/符号名就是 libId 前缀，同步后不要改名；与官方库同名时官方库优先。
+- 删除后台器件会连带删除卷里的 symbol 块；`docker compose down -v` 会删卷，自建库全丢。
+
+### 7. 宿主机 Nginx + HTTPS
+
+```bash
+cp deploy/nginx-agent.aimachip.com.conf /etc/nginx/conf.d/cloudagent.conf
+# 修改 server_name、证书路径、root
+nginx -t && systemctl reload nginx
+```
+
+- 路由：`/`→`8080`、`/api/`→`3000`（关缓冲）、`/ws/executor`→`3011`、`/ws/connector`→`3012`。
+- WebSocket 依赖 http 块里的 `map $http_upgrade $connection_upgrade`；缺了就补上。
+- 宝塔用户直接粘贴模板，不要再用面板「反向代理」保存（会覆盖手工段）。
+- HTTPS：宝塔申请证书，或 `certbot --nginx -d <域名>`。
+
+### 8. 自检
+
+```bash
+docker compose ps
+curl -fsS http://127.0.0.1:3000/api/health
+curl -fsS https://<域名>/api/health
+
+sh deploy/check-kicad.sh                             # KiCad 部署
+COMPOSE_OVERLAY=kicad sh deploy/check-software.sh    # 软件固件分支
+```
+
+页面登录后各发一次对话与硬件生成，确认链路可用。
+
+### 9. 日常更新
+
+| 改动 | 操作 |
+|---|---|
+| 后端 / 生成器 / 器件库 | 同步后 `docker compose up -d --build app`（KiCad：`sh deploy/up-kicad.sh app`） |
+| 前端 | 本地 `npm run frontend:build` → 同步 `frontend/dist` → `docker compose up -d --build frontend` |
+| `.env` / 端口 | `docker compose up -d app` |
+| 自建器件库 | 见第 6 步 |
+| 小助手安装包 | `docker compose cp data/connector/. app:/app/data/connector/` |
+
+只 `restart` 不会更新镜像；改代码/环境变量必须 `--build` 重建。软件固件分支的产物写在 `software_data` 卷（`/app/data/software`），重建容器不丢。
+
+### 10. 常见问题
+
+| 现象 | 处理 |
+|---|---|
+| `COPY failed: dist: not found` | 服务器没有 `frontend/dist`，先执行第 1 步 |
+| 前端构建 OOM | 开发机加 4G swap 后重跑 `npm run frontend:build`，或换内存 ≥4G 的机器构建 |
+| 构建时 pip `Read timed out` | 访问 PyPI 太慢：`.env` 设 `PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/` 后重跑 `sh deploy/up-kicad.sh`（只重建 pip 层，npm/apt 层仍走缓存） |
+| `failed to read dockerfile: .../frontend/Dockerfile` | 只同步了 `dist`，把 `frontend/Dockerfile`、`frontend/nginx.conf` 一起同步 |
+| 构建报 `缺少文件：vendor/...` | `vendor/` 没有同步到服务器（git 未跟踪），把 `vendor/productjson-ts/` 整个目录传上去后重跑 |
+| 页面提示缺少硬件生成环境 | 用的是基础镜像，改用 `sh deploy/up-kicad.sh`；或 `sh deploy/check-kicad.sh` 看缺项 |
+| compose 拒绝启动 | `.env` 缺 `MYSQL_PASSWORD`/`REDIS_PASSWORD`，或生产缺 `WS_AUTH_TOKEN` |
+| 502 Bad Gateway | `docker compose ps` / `docker compose logs -f app`，确认 app 健康 |
+| 自建器件搜不到 | 库文件没进卷或索引没刷新：查容器内 `/app/data/kicad-curated`，再点「刷新库」 |
+| 改代码后没变化 | 只 `restart` 了，需 `up -d --build` |
+| 启动报 `loadConfig` 导出错误 | 源码同步不完整，整仓覆盖后 `docker compose build --no-cache app` |
+
+> 备份：`mysql_data`、`hardware_data`、`kicad_curated`、`connector_data`、`software_data` 等命名卷不要 `down -v`；迁移前先 `mysqldump` + 卷打包。详见 [部署清单](docs/目录说明与部署清单.md#L272)、[KiCad 服务端配置](docs/kicad-server-deployment.md#L40)。
 
 ## 环境变量
 
@@ -349,6 +351,90 @@ npm run frontend:build     # 前端类型检查 + 生产构建（产物 frontend
   图片读取走 `GET /api/product-covers/media/:key`（随机 32 位 key，公开不可枚举）。
 - 封面池里没有启用项时不分配封面，产品按原有「无封面」样式展示。
 
+## 软件固件生成（产品版本 JSON 分支）
+
+软件任务现在有两条生成分支，按「需求是否涉及已支持的模组芯片」自动选择：
+
+| 分支 | 适用 | 执行位置 | 产物 |
+| --- | --- | --- | --- |
+| 远端执行器（原链路） | 默认，任何软件需求 | Studio / OmniHIL | 代码工程、固件链接（`FIRMWARE_LINK`） |
+| 产品版本 JSON（新增） | 需求涉及已支持模组（当前 **CI-03T**） | 本服务 + 厂商平台 | 产品版本 JSON、固件下载链接 |
+
+新增分支的流程：**需求简报 → spec（LLM）→ build 产品版本 JSON → 三层校验 →
+（可选）导入平台 → 云端训练 → 固件构建 → 下载链接**：
+
+- 生成器实现来自 `tools/productjson-ts`（产品版本 JSON 生成器/校验器），
+  以 `vendor/productjson-ts/`（`src/` + `data/`）随仓库发布，运行时按目录动态加载，
+  不参与本项目的 `tsc` 类型检查，也不需要构建步骤；上游更新时整目录替换即可（见
+  [vendor/productjson-ts/UPSTREAM.md](vendor/productjson-ts/UPSTREAM.md)）。
+- **分支判定**（`src/server/services/softwareBranch.ts`）：先按目标芯片名 / 简报推荐的芯片模组名
+  与能力字典精确匹配（忽略大小写与符号，如 `CI-03T` / `CI03T` / `qytl_ci1302` / `CI1302`），
+  再扫需求正文；命中才走新分支，其余一律保持原链路。
+- **spec 生成**：模型只看能力字典（引脚可用功能、发音人、默认值、枚举白名单）与软件范围需求，
+  输出 spec JSON；服务端立刻 `build()` + `validate()`，不过就带「规则码 + 路径 + 原因」让模型修一次
+  （`PRODUCTJSON_SPEC_ATTEMPTS`，默认 2 次）。模型编造引脚/发音人/枚举会被校验器当场拦下。
+- **平台在线链**（可选）：`importProduct` → `generateSdk` → 轮询训练状态 → 轮询固件记录，
+  拿 `firm_url` 写进 `tasks.firmware_link`。因此「产品工作台 → 软件固件」无需改动即可看到新固件。
+- **任务外观与远端链一致**：同样落 `tasks` 行、`task_progress` 卡片与 SSE 帧
+  （`task` / `phase` / `task_completed` / `task_failed` / `task_timeout`），
+  任务 ID 为本地生成的 `pj` + 32 位 hex；确认接口在此期间保持 SSE 连接，最长 `TASK_TIMEOUT_SECONDS`。
+- **产物与下载**：`data/software/productjson/<taskId>/product.json`（+ `spec.json` / `report.json`）。
+  生成成功后登记到 `software_artifacts`，在**产品 → 软件固件**里和厂商固件一起列出，
+  点「下载 JSON」即可拿到（下载走 `GET /api/software/productjson/:taskId/product.json`，
+  需要 `x-auth-token`，按任务归属校验；前端用 fetch + blob 触发下载，文件名形如
+  `智能台灯-20261204001.json`）。只关掉在线构建（`live=off`）时 JSON 一样会出现并可下载。
+
+### 开关、账号与运行参数（管理后台可配）
+
+配置入口：**管理后台 → 平台运维 → 软件固件配置**（`GET/PUT /api/admin/software-settings`）。
+数据库存的是「显式覆盖」，**留空/0 表示跟随环境变量**，环境变量也没有时用内置默认值：
+
+| 配置项 | 环境变量 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| 软件生成分支 | `SOFTWARE_PRODUCTJSON` | `auto` | `off` 关闭新分支；`auto` 命中才走、生成器不可用时回退远端；`force` 命中必须走（不可用直接报错） |
+| 在线固件构建 | `SOFTWARE_PRODUCTJSON_LIVE` | `auto` | `off` 只生成并校验 JSON；`auto` 有账号才连云；`required` 缺账号直接报错 |
+| 平台接口地址 | `PRODUCTJSON_BASE` | `https://demoapi.aimachip.com/home` | 厂商平台 `/home` 前缀（**接口地址**，不是用户打开的官网） |
+| 平台账号 / 密码 | `PRODUCTJSON_USER` / `PRODUCTJSON_PWD` | 空 | 密码只存数据库、接口不回传明文；后台留空提交表示不修改，可勾选「清除」回到跟随环境变量 |
+| 生成器目录 | `SOFTWARE_PRODUCTJSON_DIR` | `vendor/productjson-ts` | 需包含 `src/` 与 `data/` |
+| 产物目录 | `SOFTWARE_PRODUCTJSON_ARTIFACT_DIR` | `data/software/productjson` | 产品版本 JSON 落盘目录 |
+| 训练超时 | `PRODUCTJSON_TRAIN_TIMEOUT_SECONDS` | `1800` | 云端训练最长等待（实测 2–3 分钟） |
+| 固件超时 | `PRODUCTJSON_FIRMWARE_TIMEOUT_SECONDS` | `900` | 固件构建最长等待（实测约 30 秒） |
+| 轮询间隔 | `PRODUCTJSON_POLL_INTERVAL_SECONDS` | `20` | 状态轮询间隔 |
+| spec 尝试次数 | `PRODUCTJSON_SPEC_ATTEMPTS` | `2` | 第一次生成 + 一次带校验报告修复 |
+
+后台页面同时显示**当前生效状态**（合并后的开关、生成器能否加载、加载入口与错误、
+支持的模组及引脚数、平台账号是否齐全），保存后立即对新任务生效。
+
+排查接口（需登录）：`GET /api/software/productjson/status`（开关、生成器能否加载、支持的模组、
+平台账号是否齐全）、`POST /api/software/productjson/validate`（`{spec, strict?}` 离线编译校验）。
+
+> **产品版本 JSON 要用户自己去平台导入**：它不是可直接烧录的固件。用户下载后要到
+> **智能公元平台（https://smartpi.cn/）→「产品管理 → 导入产品」**导入，再在平台上生成 SDK / 固件。
+> 所以「产品 → 软件固件」页、对话任务结果、`HelpView` 都带这句提示。
+> 注意官网（smartpi.cn）和接口地址（`PRODUCTJSON_BASE`，如 demoapi.aimachip.com）不是一个域名。
+
+> **退出配置的默认值**：spec 不写 `voice.exit` 时，生成器用
+> 超时退出 **15 秒**、退出回复「**有需要再叫我**」（`exitReply` / `timeExitReply`）、
+> 退出词「退下」；显式写了就尊重用户的值。实现在
+> `vendor/productjson-ts/src/normalize.ts` 的 `_build_other()`，上游同源（`tools/productjson-ts`）。
+
+> **`study_config` 必须带全 9 条 `(CWSL_*)`**（`open=0` 也一样）：平台的版本详情页
+> `updVerStudyCfg()` 假定 `(CWSL_REGISTRATION_WAKE)` 一定存在，`actions: []` 会让页面初始化
+> 抛 `Cannot read properties of null`，`cannotSave=1`，点「保存」只弹「保存失败」且不发请求。
+> `normalize.ts` 的 `STUDY_ACTIONS` 已无条件输出这 9 条；固件不受影响（`open != "1"` 时编译器不读 actions）。
+
+> **不影响现有业务**：`off` 时连生成器都不加载；`auto` 下不涉及 CI-03T 的需求与以前完全一致；
+> 生成器目录缺失时自动回退远端执行器（只有 `force` 会报错）。部署时需要把 `vendor/productjson-ts/`
+> 一起同步到服务器（`COPY . .` 已包含，单独同步 `src/` 的旧做法需要补上这个目录）。
+>
+> 产物目录在 `data/software/productjson`；Docker 部署已挂 `software_data` 卷（`/app/data/software`），
+> 重建容器不丢，备份该卷即可。固件链接写在 `tasks.firmware_link`，不受影响。
+>
+> **想让「选模组」就能选中 CI-03T**：平台能力目录（`module_chips`）目前只有 ESP32S3 一类条目时，
+> 需求里不写型号、模型也不会推荐 CI-03T。把 CI-03T 录入 **管理后台 → 模组/芯片** 后，
+> 需求简报会把 CI-03T 作为推荐项（`kind=module`），分支就能按「目标芯片命中」自动选择；
+> 不录入也可以——需求文本里直接写 CI-03T / ci03t / qytl_ci1302 同样会命中。
+
 ## 硬件设计（KiCad 链，现行）
 
 新生成不走 tscircuit，流程是 **需求 → design.yaml → Traceforge 编译 KiCad 工程 →
@@ -365,6 +451,10 @@ kicad-cli ERC/DRC → 自动修复（≤3 轮）→ 保存版本**：
   阶段切换、每轮 ERC/DRC 与 Traceforge / kicad-cli 关键输出；生成中可离开页面，
   回来会恢复进度与日志。完成后点「保存版本」写 `hardware_designs`
   （`design_kind='kicad'`，同时归档工程 / Gerber / 原理图 SVG / PCB PNG / 网表）。
+- **版本备注**：保存版本时先弹框填一句备注（选填、≤500 字），留空则自动生成
+  `KiCad AI · N 器件 · W×H`；工作台「版本历史」里可改任意历史版本的备注
+  （`PATCH /api/hardware/designs/:id`，写入 `hardware_designs.description`），
+  归档或产品归档后只读。对话卡片、版本列表和管理后台的版本详情都读同一字段。
 - **发送到本地 KiCad**：工作台顶部按钮 → `POST /api/hardware/designs/:id/send-to-kicad`
   直接把该版本的工程 zip 通过连接器（`draft.import`）推送到本机，用 KiCad 打开
   `.kicad_pro` 继续设计（需小助手在线）。
@@ -456,7 +546,10 @@ kicad-cli ERC/DRC → 自动修复（≤3 轮）→ 保存版本**：
 
 | 检查 | 级别 | 说明 |
 | --- | --- | --- |
-| `REGULATOR_MISSING` | error | 用了 `+3V3` 却没有 `Regulator_*`，ERC 必报 power_pin_not_driven |
+| `REGULATOR_MISSING` | error | 用了 `+3V3` 却没有 `Regulator_*`，ERC 必报 power_pin_not_driven（目标模组自带 3V3 输出且该脚真的接在 `+3V3` 上时不算） |
+| `POWER_OUT_CONFLICT` | error | 模组自带 3V3 输出，又补了一颗 LDO 并到 `+3V3`（两个电源输出互相倒灌） |
+| `FUSE_BYPASSED` | error | 保险丝被电感/磁珠并联旁路（π 型滤波必须串联：`+5V→F1→VCC_F→L1→VCC`） |
+| `KEY_ON_SERIAL` | error | 按键直接或经限流电阻接到串口的 TX/RX 网络（例如模组没有 GPIO 时把按键挂到 RX0） |
 | `STRAPPING_PIN` | error | ESP32 的 36/37（UART0）、15/16/26（strapping）被接出去 |
 | `CHARGE_CURRENT_TOO_HIGH` | error | MCP73831 的 PROG 电阻换算出的充电电流 >1A |
 | `I2C_NO_PULLUP` | warning | SCL/SDA 没有上拉到 +3V3 |
@@ -477,6 +570,15 @@ GND/VSS 脚强制接 `GND`；被挤掉的悬空信号网（`MIC_BCLK` / `MIC_WS`
 **板框阶梯**：布线类 DRC（clearance / short / unconnected / annular_width）出现时，自动修复轮先把板框
 放大一档（60×40 → 80×60 → 100×80 → 110×90）再重编译，到顶才交给 AI 改网络。实测 30 器件在 80×60 有
 6 个 DRC + 3 个未连接，放到 100×80 直接 0 错误（`design.yaml` 不支持指定器件位置，放大板框是唯一有效手段）。
+
+**安装孔（四角）**：安装孔是板级特征，不是器件——`Mechanical:MountingHole` 是 0 脚符号，
+`MountingHole:*` 是封装不是 symbol，写进 `parts` 必然校验失败。生成提示词要求写
+`board.mounting_holes: 2.2`（M2；M2.5=2.7、M3=3.2，单位是孔径 mm、不是孔数量，Traceforge 会在四角各放 1 个）。
+服务端还有确定性兜底：模型误把 `MH1..MH4` / `MK1..MK4`（包括用 `Connector_Generic:Conn_01x01`
+冒充定位孔的写法）或 `MountingHole:*` 写进 `parts` 时，自动合并成 `board.mounting_holes`
+（从料号/封装/位号推断 2.2/2.7/3.2），并写一条日志；`search_parts` 不再返回 0 脚符号和
+`Mechanical:*` 机械符号，命中安装孔类检索词（含 mechanical hole / M2 hole）时直接提示改用
+`board.mounting_holes`。
 
 **LCSC 自动补库**：工具循环里新增 `fetch_lcsc_part(lcscId)`——库里确实没有、但知道料号时
 （如 `C1525`），服务端调用 `easyeda2kicad` 转换到 `data/kicad-curated/`，重建索引后即可被
@@ -531,6 +633,55 @@ GND/VSS 脚强制接 `GND`；被挤掉的悬空信号网（`MIC_BCLK` / `MIC_WS`
   `GET /api/admin/hardware-spec-parts/lcsc/status`、`POST /api/admin/hardware-spec-parts/lcsc/fetch`（按料号拉取）、
   `POST /api/admin/hardware-spec-parts/import`（粘贴快照）。
 
+### 自建器件的参考信息与「模组内部已集成」
+
+硬件生成时模型能看到的器件参考信息有四个来源：
+
+1. **KiCad 符号本身**：`Description` / `Keywords` / `Datasheet` / footprint / 引脚表。
+   `search_parts`、`get_part` 直接读本机库（含 `data/kicad-curated` 里的自建符号），
+   模型只拿到这些字段与引脚号，**拿不到数据手册和参考电路**；
+2. **后台器件目录**：`description`（会写进 `KICAD_SPEC_MODE=catalog` 的「后台补充器件」组，
+   工具结果里以 `catalogDescription` 返回）与 `integration`（新增的「内部已集成/应用说明」，
+   工具结果里以 `integration` + `duplicateWarning` 返回）；
+3. **内置模组资料**（`src/hardware/moduleProfiles.ts`）：CI-03T / SU-03T / SU-23T / SU-63T /
+   CI-73T / CI-95C / JL-17T1 / ESP32-S3 的内部音频链路与麦克风接法，来自 `docs/*-module.md`；
+4. **需求文本**：需求简报里的 `hardwareRequirement` + 「目标芯片/模组」行。
+   芯片文档站 MCP（`search_chip_docs`）目前只服务对话助手，**不进入 PCB 生成链路**。
+
+因此自建器件（尤其是语音模组）如果内部已经带麦克风/音频 Codec/功放，请到
+**管理后台 → 硬件与 EDA → 器件目录 → 编辑 → 内部已集成** 写清楚，例如：
+
+> 内置麦克风、音频 Codec 与 1W 功放；咪头/喇叭直接接模组 MIC±/SPK±，不要再放 MEMS 麦克风或功放芯片。
+
+生成时（需求点名了模组，显式「目标芯片/模组」行优先，其次正文里的型号）：
+
+- 规划与选型提示词追加 **「目标模组参考信息 · 避免重复设计」**（放在板级规则之后，覆盖
+  「需求提到麦克风→放 I2S MEMS」的默认规则）；
+- 功能块收敛：内部已集成的麦克风/音频/功放块不再检索；只有偏置/放大的模组（CI-03T、SU-03T 等）
+  改写为「2 脚驻极体 ECM 直连 MIC±」；需求写「咪头/喇叭走 PH2.0/PH2.54 2P 端子」时，
+  对应功能块改写为 `Connector_Generic:Conn_01x02`（端子就是落地点，板上不放麦克风/喇叭器件），
+  覆盖率检查也接受 2P 端子；
+- 确定性兜底：最终 parts 里若出现 `Sensor_Audio:*`（MEMS 麦）或 `Amplifier_Audio:*`（独立功放），
+  先由服务端**直接删除**并写日志（「已移除 MK1：需求要求咪头走 2P 端子外接」），
+  删不干净的再按模组接法报错进入修复轮；
+- 模组自身的电气知识也进提示词（`docs/*-module.md` 同步维护），并写进对应
+  `data/kicad-curated/*.kicad_sym` 的 `Description`，`get_part` 就能看到；
+- 符号里的 `no_connect` 脚（模组 NC/预留脚）会在 `get_part` 里标 `type: no_connect`，
+  写进 pins 会直接报错（必须放 nc）；
+- 例：CI-03T/SU-03T 只外接 ECM 咪头或 2P 咪头端子；CI-95C 的咪头/喇叭插在模组母座上，载板不放麦克风/功放。
+
+各内置模组的关键电气差异（生成时按这张表判断，不再「一个规则套所有语音模组」）：
+
+| 模组 | 3V3 脚语义 | 对外串口（3.3V 电平除注明外） | 音频接法 |
+|---|---|---|---|
+| CI-03T（22 脚） | 脚 3 **输出**（<20mA）；脚 4 1V1 内核口放 nc | UART0 PB5/TX=18、PB6/RX=19（烧录）；UART1 PA2=14 TX、PA3=15 RX | ECM 偏置经 2.2k 接 B1/B2（10/11，power_out），信号 M1±/M2±；SPK± BTL |
+| SU-03T（18 脚） | 脚 3 **输出**（≤150mA） | B0=14 TX、B1=15 RX；B6/B7 烧录、B2/B3 升级 | ECM → MIC+/MIC−（内部偏置）；SPK± BTL |
+| SU-23T（18 脚） | 脚 1 **输入** 2.2–3.6V（5V 板必须先 LDO） | UART0 IO5=10 TX / IO6=11 RX；UART1 TX1=14 / RX1=15 | ECM → M+/M−；0.31W 功放 |
+| SU-63T（18 脚） | 脚 3 **输出**（≤150mA，PWR=5V 时稳压） | UART1_TX=14 / UART1_RX=15（烧录）；UART0/2 在 PB1/PA0/PA1/PB9/PB10/PB11 | ECM → M+/M−；SPK± BTL；底部 7.5mm 天线区 |
+| CI-73T（22 脚） | **没有 3V3 输出**（脚 3 是 PB7），需要 3.3V 另加 LDO；1V1=4 放 nc | UART0 PB5/TX=18、PB6/RX=19（烧录）；UART1 PA2=14 / PA3=15 | ECM → M1±；SPK± BTL；10/11 是 NC |
+| CI-95C（8 脚接线板） | 内部 3 个 LDO，**无 3V3 脚** | TX0=3 / RX0=4，**5V 电平**（5V MCU 可直连） | 咪头/喇叭是模组母座，MIC±/SPK± 放 nc 或接 2P 端子 |
+| JL-17T1（36 脚） | 脚 35 **输出**（≤200mA）；脚 3 IO_VDD 放 nc | UART0 PA5=30 TX / PA6=29 RX；UART1 复用 USB_DM/DP(21/22)、PH6=34 | ECM → M1±/M2±；SPK± BTL；17/18/19/31/32/33 放 nc |
+
 ### 已移除的 TSX/tscircuit 内容
 
 旧链的代码、后台入口和数据库对象已清理：
@@ -554,6 +705,11 @@ GND/VSS 脚强制接 `GND`；被挤掉的悬空信号网（`MIC_BCLK` / `MIC_WS`
 中维护，配置保存在 MySQL `hardware_settings` 表：
 
 - 产物存储目录：制造文件 ZIP 的保存路径，默认 `data/hardware`；相对路径基于服务进程工作目录
+- 对话中的硬件生成：默认开启。关闭后对话链路不再产出硬件设计——需求简报只规划软件/固件、
+  确认简报只创建软件任务、对话里的「改电路」意图不再触发修改、`POST /api/hardware/chat/start`
+  直接返回 409（提示去后台开启）；已存在的硬件卡片仍可查看和下载。
+  **硬件工作台里的手动生成不受影响**，因此关掉它就能单独测试软件生成链路。
+  保存后立即生效，已打开的对话页刷新一次即可同步按钮文案。
 - 每日生成上限：按用户统计当日 AI 生成与修复次数，默认 10，0 表示不限制；
   对话内异步任务与 `/api/kicad-preview/auto` 共用同一份计数（`hardware_generation_logs`）；
   **失败的生成同样计一次**（模型调用已经发生，费用已经产生），额度校验通过后开始的那次生成

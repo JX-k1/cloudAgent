@@ -1,0 +1,596 @@
+{
+  "_comment": "平台模组能力字典。pins 来自 front/newhome/src/view/product/component/PinConfigQytl.vue 的 actionOptions + defaultConfig；module_id 来自 OpenProduct.php:21-44；发音人映射来自 SdkQytl.php:195-288 与 blockToJson/ci03t.php:285-345。",
+  "modules": {
+    "CI-03T": {
+      "module_id": 21,
+      "p_system": "qytl_ci1302",
+      "family": "qytl",
+      "chip_type": "CI1302",
+      "language_default": "cn",
+      "languages": [
+        "cn",
+        "en"
+      ],
+      "supports": {
+        "iot": false,
+        "mcp": false,
+        "study": true,
+        "help": true,
+        "comm_config": false,
+        "audio_config": true,
+        "optimize": true,
+        "timers": true,
+        "ir": true
+      },
+      "flash_limit_kb": 2048,
+      "signal_default": {
+        "number": "1",
+        "field": "far",
+        "denoise": "0",
+        "aec": "disable",
+        "ACmodel": "V00864",
+        "dnn_level": 2,
+        "zi_ran_shuo": "0",
+        "alg_use": "asr",
+        "mult_intent": "1"
+      },
+      "signal_enums": {
+        "number": [
+          "1",
+          "2"
+        ],
+        "field": [
+          "far",
+          "near"
+        ],
+        "denoise": [
+          "0",
+          "1"
+        ],
+        "aec": [
+          "disable",
+          "enable"
+        ],
+        "dnn_level": [
+          1,
+          2
+        ],
+        "zi_ran_shuo": [
+          "0",
+          "1",
+          "2"
+        ],
+        "alg_use": [
+          "asr",
+          "asr+bf",
+          "asr+aec",
+          "asr+aec+denoise_nn",
+          "asr+doa",
+          "asr+cwsl",
+          "asr+cwsl+aec",
+          "asr+cwsl+doa",
+          "asr+cwsl+aec+denoise_nn",
+          "asr+vpr",
+          "asr+wman_vpr",
+          "asr+dereverb"
+        ],
+        "mult_intent": [
+          "1",
+          "2",
+          "3"
+        ]
+      },
+      "pins": [
+        {
+          "pin": "6",
+          "default_function": "GPIO_A0",
+          "functions": [
+            "GPIO_A0",
+            "PWM5",
+            "XIN",
+            "IR_TX",
+            "IR_RX"
+          ],
+          "params": {
+            "def_voltage": "low",
+            "frequency": 2000,
+            "reverse_voltage": "disable",
+            "mode": "out",
+            "pulse_range": 100,
+            "frequency_soft": 100,
+            "reverse_voltage_soft": "disable",
+            "gpio_base": "PA",
+            "gpio_pin": "pin_0",
+            "pwm_base": "PWM5"
+          }
+        },
+        {
+          "pin": "7",
+          "default_function": "GPIO_A1",
+          "functions": [
+            "GPIO_A1",
+            "XOUT",
+            "IR_RX"
+          ],
+          "params": {
+            "def_voltage": "low",
+            "frequency": 2000,
+            "reverse_voltage": "disable",
+            "mode": "out",
+            "pulse_range": 100,
+            "frequency_soft": 100,
+            "reverse_voltage_soft": "disable",
+            "gpio_base": "PA",
+            "gpio_pin": "pin_1"
+          }
+        },
+        {
+          "pin": "9",
+          "default_function": "GPIO_A2",
+          "functions": [
+            "GPIO_A2",
+            "UART1_TX",
+            "PWM0",
+            "LOG1_T",
+            "IR_TX",
+            "IR_RX",
+            "IIS0_SDI"
+          ],
+          "params": {
+            "def_voltage": "low",
+            "baud_rate": 9600,
+            "data_bits": 8,
+            "stop_bits": 1,
+            "parity_bits": "none",
+            "frequency": 2000,
+            "reverse_voltage": "disable",
+            "mode": "out",
+            "pulse_range": 100,
+            "frequency_soft": 100,
+            "reverse_voltage_soft": "disable",
+            "gpio_base": "PA",
+            "gpio_pin": "pin_2",
+            "pwm_base": "PWM0"
+          }
+        },
+        {
+          "pin": "10",
+          "default_function": "GPIO_A3",
+          "functions": [
+            "GPIO_A3",
+            "UART1_RX",
+            "PWM1",
+            "LOG1_R",
+            "IR_TX",
+            "IR_RX",
+            "IIS0_LRCLK"
+          ],
+          "params": {
+            "def_voltage": "low",
+            "frequency": 2000,
+            "reverse_voltage": "disable",
+            "mode": "out",
+            "pulse_range": 100,
+            "frequency_soft": 100,
+            "reverse_voltage_soft": "disable",
+            "rx_mode": "0",
+            "rx_head": "AA 55",
+            "rx_foot": "55 AA",
+            "gpio_base": "PA",
+            "gpio_pin": "pin_3",
+            "pwm_base": "PWM1"
+          }
+        },
+        {
+          "pin": "11",
+          "default_function": "GPIO_A5",
+          "functions": [
+            "GPIO_A5",
+            "PWM3",
+            "IR_TX",
+            "IR_RX",
+            "IIS0_SCLK"
+          ],
+          "params": {
+            "def_voltage": "low",
+            "baud_rate": 9600,
+            "data_bits": 8,
+            "stop_bits": 1,
+            "parity_bits": "none",
+            "frequency": 2000,
+            "reverse_voltage": "disable",
+            "mode": "out",
+            "pulse_range": 100,
+            "frequency_soft": 100,
+            "reverse_voltage_soft": "disable",
+            "gpio_base": "PA",
+            "gpio_pin": "pin_5",
+            "pwm_base": "PWM3"
+          }
+        },
+        {
+          "pin": "12",
+          "default_function": "GPIO_A4",
+          "functions": [
+            "GPIO_A4",
+            "PWM2",
+            "IR_TX",
+            "IR_RX",
+            "IIS0_SDO"
+          ],
+          "params": {
+            "def_voltage": "low",
+            "frequency": 2000,
+            "reverse_voltage": "disable",
+            "mode": "out",
+            "pulse_range": 100,
+            "frequency_soft": 100,
+            "reverse_voltage_soft": "disable",
+            "gpio_base": "PA",
+            "gpio_pin": "pin_4",
+            "pwm_base": "PWM2"
+          }
+        },
+        {
+          "pin": "13",
+          "default_function": "GPIO_A6",
+          "functions": [
+            "GPIO_A6",
+            "IR_RX",
+            "IIS0_MCLK"
+          ],
+          "params": {
+            "def_voltage": "low",
+            "frequency": 2000,
+            "reverse_voltage": "disable",
+            "mode": "out",
+            "pulse_range": 100,
+            "frequency_soft": 100,
+            "reverse_voltage_soft": "disable",
+            "rx_mode": "0",
+            "rx_head": "AA 55",
+            "rx_foot": "55 AA",
+            "gpio_base": "PA",
+            "gpio_pin": "pin_6"
+          }
+        },
+        {
+          "pin": "14",
+          "default_function": "DEFAULT_P14",
+          "functions": [
+            "DEFAULT_P14",
+            "UART0_TX",
+            "GPIO_B5",
+            "PWM1",
+            "IR_TX",
+            "IR_RX"
+          ],
+          "params": {
+            "def_voltage": "low",
+            "baud_rate": 9600,
+            "data_bits": 8,
+            "stop_bits": 1,
+            "parity_bits": "none",
+            "frequency": 2000,
+            "reverse_voltage": "disable",
+            "mode": "out",
+            "pulse_range": 100,
+            "frequency_soft": 100,
+            "reverse_voltage_soft": "disable",
+            "gpio_base": "PB",
+            "gpio_pin": "pin_5",
+            "pwm_base": "PWM1"
+          }
+        },
+        {
+          "pin": "15",
+          "default_function": "DEFAULT_P15",
+          "functions": [
+            "DEFAULT_P15",
+            "UART0_RX",
+            "GPIO_B6",
+            "PWM2",
+            "IR_TX",
+            "IR_RX"
+          ],
+          "params": {
+            "def_voltage": "low",
+            "frequency": 2000,
+            "reverse_voltage": "disable",
+            "mode": "out",
+            "pulse_range": 100,
+            "frequency_soft": 100,
+            "reverse_voltage_soft": "disable",
+            "rx_mode": "0",
+            "rx_head": "AA 55",
+            "rx_foot": "55 AA",
+            "gpio_base": "PB",
+            "gpio_pin": "pin_6",
+            "pwm_base": "PWM2"
+          }
+        },
+        {
+          "pin": "16",
+          "default_function": "GPIO_C4",
+          "functions": [
+            "GPIO_C4",
+            "PWM0",
+            "IR_TX",
+            "IR_RX"
+          ],
+          "params": {
+            "def_voltage": "low",
+            "frequency": 2000,
+            "reverse_voltage": "disable",
+            "mode": "out",
+            "adc_range": 100,
+            "pulse_range": 100,
+            "frequency_soft": 100,
+            "reverse_voltage_soft": "disable",
+            "gpio_base": "PC",
+            "gpio_pin": "pin_4",
+            "pwm_base": "PWM0"
+          }
+        }
+      ],
+      "speakers": {
+        "cn": [
+          {
+            "id": 201,
+            "name": "橙子",
+            "name_pinyin": "chengzi",
+            "i_img": "http://images.smartpi.cn/xuanxuan.png",
+            "i_type": "甜美客服",
+            "origin": 2,
+            "lang": 1
+          },
+          {
+            "id": 202,
+            "name": "小美",
+            "name_pinyin": "xiaomei",
+            "i_img": "http://images.smartpi.cn/lingling.png",
+            "i_type": "娇美女声",
+            "origin": 2,
+            "lang": 1
+          },
+          {
+            "id": 203,
+            "name": "小小",
+            "name_pinyin": "xiaoxiao",
+            "i_img": "http://images.smartpi.cn/tangtang.png",
+            "i_type": "伶俐女声",
+            "origin": 2,
+            "lang": 1
+          },
+          {
+            "id": 204,
+            "name": "乐乐",
+            "name_pinyin": "lele",
+            "i_img": "http://images.smartpi.cn/kiyo.png",
+            "i_type": "可爱女声",
+            "origin": 2,
+            "lang": 1
+          },
+          {
+            "id": 205,
+            "name": "方方",
+            "name_pinyin": "fangfang",
+            "i_img": "http://images.smartpi.cn/xiaowen.png",
+            "i_type": "标准女声",
+            "origin": 2,
+            "lang": 1
+          },
+          {
+            "id": 206,
+            "name": "阿栋",
+            "name_pinyin": "adong",
+            "i_img": "http://images.smartpi.cn/xiaofeng.png",
+            "i_type": "浑厚男声",
+            "origin": 2,
+            "lang": 1
+          },
+          {
+            "id": 207,
+            "name": "程程",
+            "name_pinyin": "chengcheng",
+            "i_img": "http://images.smartpi.cn/tiantian.png",
+            "i_type": "标准男童",
+            "origin": 2,
+            "lang": 1
+          },
+          {
+            "id": 208,
+            "name": "小英-高兴",
+            "name_pinyin": "xiaoying_gaoxing",
+            "i_img": "http://images.smartpi.cn/xiaowen.png",
+            "i_type": "情感女声",
+            "origin": 2,
+            "lang": 1
+          },
+          {
+            "id": 209,
+            "name": "小英-日常",
+            "name_pinyin": "xiaoying_richang",
+            "i_img": "http://images.smartpi.cn/xiaowen.png",
+            "i_type": "情感女声",
+            "origin": 2,
+            "lang": 1
+          },
+          {
+            "id": 210,
+            "name": "小英-温和",
+            "name_pinyin": "xiaoying_wenhe",
+            "i_img": "http://images.smartpi.cn/xiaowen.png",
+            "i_type": "情感女声",
+            "origin": 2,
+            "lang": 1
+          },
+          {
+            "id": 211,
+            "name": "小英-认真",
+            "name_pinyin": "xiaoying_renzhen",
+            "i_img": "http://images.smartpi.cn/xiaowen.png",
+            "i_type": "情感女声",
+            "origin": 2,
+            "lang": 1
+          },
+          {
+            "id": 212,
+            "name": "可可V1",
+            "name_pinyin": "keke_v1",
+            "i_img": "http://images.smartpi.cn/kiyo.png",
+            "i_type": "欢快女童",
+            "origin": 2,
+            "lang": 1
+          },
+          {
+            "id": 213,
+            "name": "可可V2",
+            "name_pinyin": "keke_v2",
+            "i_img": "http://images.smartpi.cn/kiyo.png",
+            "i_type": "欢快女童",
+            "origin": 2,
+            "lang": 1
+          },
+          {
+            "id": 214,
+            "name": "小萌V1",
+            "name_pinyin": "xiaomeng_v1",
+            "i_img": "http://images.smartpi.cn/kiyo.png",
+            "i_type": "可爱女童",
+            "origin": 2,
+            "lang": 1
+          }
+        ],
+        "en": [
+          {
+            "id": 251,
+            "name": "Dora",
+            "name_pinyin": "Dora",
+            "i_img": "http://images.smartpi.cn/xuanxuan.png",
+            "i_type": "英语女声",
+            "origin": 2,
+            "lang": 2
+          },
+          {
+            "id": 252,
+            "name": "Rebecca",
+            "name_pinyin": "Rebecca",
+            "i_img": "http://images.smartpi.cn/lingling.png",
+            "i_type": "英语女声",
+            "origin": 2,
+            "lang": 2
+          },
+          {
+            "id": 253,
+            "name": "Ana",
+            "name_pinyin": "Ana",
+            "i_img": "http://images.smartpi.cn/tangtang.png",
+            "i_type": "英语女声",
+            "origin": 2,
+            "lang": 2
+          },
+          {
+            "id": 254,
+            "name": "Dane",
+            "name_pinyin": "Dane",
+            "i_img": "http://images.smartpi.cn/xiaofeng.png",
+            "i_type": "英语男声",
+            "origin": 2,
+            "lang": 2
+          },
+          {
+            "id": 255,
+            "name": "Allen",
+            "name_pinyin": "Allen",
+            "i_img": "http://images.smartpi.cn/tiantian.png",
+            "i_type": "英语男声",
+            "origin": 2,
+            "lang": 2
+          },
+          {
+            "id": 256,
+            "name": "Ava",
+            "name_pinyin": "Ava",
+            "i_img": "http://images.smartpi.cn/kiyo.png",
+            "i_type": "英语女童",
+            "origin": 2,
+            "lang": 2
+          }
+        ],
+        "jp": [
+          {
+            "id": 280,
+            "name": "樱子",
+            "name_pinyin": "yingzi",
+            "i_img": "http://images.smartpi.cn/xuanxuan.png",
+            "i_type": "日语女声",
+            "origin": 2,
+            "lang": 3
+          }
+        ],
+        "kr": [
+          {
+            "id": 291,
+            "name": "智恩",
+            "name_pinyin": "zhien",
+            "i_img": "http://images.smartpi.cn/xuanxuan.png",
+            "i_type": "韩语女声",
+            "origin": 2,
+            "lang": 4
+          },
+          {
+            "id": 292,
+            "name": "尤金",
+            "name_pinyin": "youjin",
+            "i_img": "http://images.smartpi.cn/lingling.png",
+            "i_type": "韩语女声",
+            "origin": 2,
+            "lang": 4
+          },
+          {
+            "id": 293,
+            "name": "俊昊",
+            "name_pinyin": "junhao",
+            "i_img": "http://images.smartpi.cn/xiaofeng.png",
+            "i_type": "韩语男声",
+            "origin": 2,
+            "lang": 4
+          }
+        ]
+      },
+      "uart_defaults": {
+        "baud_rate": 9600,
+        "data_bits": 8,
+        "stop_bits": 1,
+        "parity_bits": "none",
+        "rx_mode": "0",
+        "rx_head": "AA 55",
+        "rx_foot": "55 AA"
+      },
+      "baud_rates": [
+        4800,
+        9600,
+        19200,
+        38400,
+        57600,
+        115200
+      ],
+      "default_env": {
+        "goods_id": 1,
+        "scene_id": 1,
+        "module_id": 21
+      },
+      "default_voice": {
+        "speaker": "xiaoying_gaoxing",
+        "volume": 100,
+        "speed": 50,
+        "brightness": 50
+      },
+      "uart_priority": [
+        "UART1",
+        "UART0"
+      ]
+    }
+  }
+}

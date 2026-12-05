@@ -22,6 +22,7 @@ import {
   findLatestHardwareProjectByConversation,
   getCurrentHardwareDesign,
 } from "../../db/hardware";
+import { isConversationHardwareEnabled } from "../../db/hardwareSettings";
 import {
   enqueueHardwareRevise,
   hardwareDesignMessageContent,
@@ -43,7 +44,10 @@ import { detectTaskCategory } from "../../taskDetector";
 import { omnihilProxy } from "../services/omnihil";
 import { streamChat } from "../services/chatService";
 import { resolveTargetChipFromBrief } from "../services/targetChip";
-import { composeSoftwareTaskContent } from "../services/taskContent";
+import { composeSoftwareTaskContent, briefSoftwareRequirement } from "../services/taskContent";
+import { resolveSoftwareBranch } from "../services/softwareBranch";
+import { runProductJsonFirmwareFlow } from "../services/productJsonFlow";
+import { addTaskPlaceholder, taskProgressContent } from "../services/taskPlaceholder";
 import { stripHardwareDeliverables } from "../../hardware/requirementScope";
 import {
   briefExplanation,
@@ -118,38 +122,6 @@ function summarize(value: unknown, max = 500): string {
     return s.length > max ? `${s.slice(0, max)}…(${s.length})` : s;
   } catch {
     return String(value);
-  }
-}
-
-/**
- * 任务创建后立即落库一条 task_progress 占位消息（status=running），
- * 这样用户切换会话/刷新后仍能看到任务卡，任务结束时再更新该消息。
- */
-async function addTaskPlaceholder(
-  convId: number,
-  userId: number,
-  taskId: string,
-  name: string,
-  description: string
-): Promise<number | null> {
-  try {
-    const row = await addMessage(
-      convId,
-      "system",
-      JSON.stringify({
-        type: "task_progress",
-        task: { taskId, name, description, status: "running", result: "", firmwareLink: "" },
-        phases: [],
-      })
-    );
-    try { invalidateMessages(userId, convId); } catch {}
-    return row.id;
-  } catch (err) {
-    log.error(
-      { convId, taskId, err: err instanceof Error ? err.message : err },
-      "任务占位消息写入失败"
-    );
-    return null;
   }
 }
 
@@ -248,6 +220,9 @@ export function createChatRouter(
     );
 
     const config = getChatConfig();
+    // 管理后台「硬件工作台 → 运行配置」可关闭「对话中的硬件生成」：
+    // 关闭后对话不再识别硬件修改意图，也不会在确认简报时启动硬件设计。
+    const hardwareEnabled = isConversationHardwareEnabled();
     const modelConfig = getModelConfigForScopeSync("chat");
     if (!modelConfig || !modelConfig.apiKey) {
       return res.status(503).json({
@@ -434,11 +409,11 @@ export function createChatRouter(
         return;
       }
 
-      // 会话里已有硬件项目时，先识别“改电路”的意图，命中则排队修改而不是走普通问答
-      const hardwareProject = await findLatestHardwareProjectByConversation(
-        session.userId,
-        convId,
-      );
+      // 会话里已有硬件项目时，先识别“改电路”的意图，命中则排队修改而不是走普通问答。
+      // 关闭对话硬件生成后跳过这一步：不再产生新的硬件生成任务，消息按普通问答处理。
+      const hardwareProject = hardwareEnabled
+        ? await findLatestHardwareProjectByConversation(session.userId, convId)
+        : null;
       if (hardwareProject) {
         const design = await getCurrentHardwareDesign(hardwareProject.id);
         // KiCad 版本的 spec_json 只有 metrics，没有 board/components；
@@ -775,18 +750,42 @@ export function createChatRouter(
         safeEnd();
         return;
       }
+      // 管理后台关闭「对话中的硬件生成」后，确认只跑软件；
+      // 老前端仍可能带 mode=hardware，这里直接给出可读提示。
+      const hardwareEnabled = isConversationHardwareEnabled();
+      if (!hardwareEnabled && req.body?.mode === "hardware") {
+        safeWrite(`data: ${JSON.stringify({
+          error: "管理后台已关闭「对话中的硬件生成」，当前只能执行软件任务。",
+        })}\n\n`);
+        safeWrite("data: [DONE]\n\n");
+        safeEnd();
+        return;
+      }
       // 重试只重跑软件部分；硬件项目已经存在时会被复用，不会重复创建
-      const softwareMode = retry || req.body?.mode === "software";
-      const hardwareMode = !retry && req.body?.mode === "hardware";
+      const softwareMode = retry || req.body?.mode === "software" || !hardwareEnabled;
+      const hardwareMode = hardwareEnabled && !retry && req.body?.mode === "hardware";
       if (
         !softwareMode &&
         !hardwareMode &&
+        hardwareEnabled &&
         (brief.feasibility?.level === "blocked" ||
           brief.feasibility?.softwareOnly === false)
       ) {
         safeWrite(`data: ${JSON.stringify({
           error:
             "这个需求包含硬件范围，请在对话里点「确认并开始」——软件任务和硬件设计会同时开始。",
+        })}\n\n`);
+        safeWrite("data: [DONE]\n\n");
+        safeEnd();
+        return;
+      }
+
+      // 关闭对话硬件生成后，纯硬件需求没有可交给执行器的软件部分：
+      // 不要提交一个空的软件任务，直接提示用户补充软件需求。
+      if (!hardwareEnabled && !briefSoftwareRequirement(brief).trim()) {
+        safeWrite(`data: ${JSON.stringify({
+          error:
+            "管理后台已关闭「对话中的硬件生成」，这份需求只包含硬件设计。请补充软件/固件需求后再确认，或在运行配置里重新开启硬件生成。",
         })}\n\n`);
         safeWrite("data: [DONE]\n\n");
         safeEnd();
@@ -873,6 +872,60 @@ export function createChatRouter(
         record;
       brief = confirmed.brief;
       await syncBriefMessage(convId, session.userId, confirmed);
+
+      // 软件生成分支：需求涉及已支持的模组芯片（如 CI-03T）时，走本地
+      // 「产品版本 JSON → 固件」；其余情况保持原链路（远端执行器）。
+      // 生成器不可用时 auto 模式自动回退，force 模式直接报错。
+      const softwareBranch = await resolveSoftwareBranch({
+        brief,
+        chipNames: [targetChip?.name, moduleChipName],
+      }).catch((err) => {
+        log.warn(
+          { convId, err: err instanceof Error ? err.message : err },
+          "软件生成分支判定失败，回退远端执行器",
+        );
+        return null;
+      });
+      if (softwareBranch?.branch === "productjson" && softwareBranch.module) {
+        log.info(
+          { convId, briefId, module: softwareBranch.module.name, reason: softwareBranch.reason },
+          "软件生成走产品版本 JSON / 固件分支",
+        );
+        await runProductJsonFirmwareFlow({
+          res,
+          write: safeWrite,
+          end: safeEnd,
+          userId: session.userId,
+          conversationId: convId,
+          briefId,
+          brief,
+          taskContent,
+          module: softwareBranch.module,
+          config,
+          timeoutMs: config.taskTimeoutMs,
+        });
+        return;
+      }
+      if (softwareBranch?.forced) {
+        log.error({ convId, reason: softwareBranch.reason }, "产品版本固件生成器不可用（force）");
+        const failed = await markRequirementBriefExecutionFailed(
+          briefId,
+          softwareBranch.reason.slice(0, 500),
+        );
+        if (failed) {
+          await syncBriefMessage(convId, session.userId, failed);
+          safeWrite(`data: ${JSON.stringify({ brief: failed.brief })}\n\n`);
+        }
+        safeWrite(
+          `data: ${JSON.stringify({ text: `产品版本固件生成器不可用：${softwareBranch.reason}` })}\n\n`,
+        );
+        safeWrite("data: [DONE]\n\n");
+        safeEnd();
+        return;
+      }
+      if (softwareBranch?.libError) {
+        log.warn({ convId, libError: softwareBranch.libError }, "产品版本 JSON 生成器不可用，回退远端执行器");
+      }
 
       let remoteTaskId: string | null = null;
       try {
@@ -963,19 +1016,18 @@ export function createChatRouter(
               : "failed";
       await setRequirementBriefExecution(briefId, tid, finalExecutionStatus).catch(() => {});
       if (placeholderId) {
-        const taskProgressData = JSON.stringify({
-          type: "task_progress",
-          task: {
+        await updateMessage(
+          placeholderId,
+          taskProgressContent({
             taskId: tid,
             name: brief.taskName,
             description: brief.taskDescription || brief.summary,
             status: task?.status || "completed",
             result: task?.result || "",
             firmwareLink: task?.firmware_link || "",
-          },
-          phases: phasesEmitted,
-        });
-        await updateMessage(placeholderId, taskProgressData).catch(() => {});
+            phases: phasesEmitted,
+          }),
+        ).catch(() => {});
         try { invalidateMessages(session.userId, convId); } catch {}
       }
 

@@ -140,12 +140,19 @@ export interface ProductSummary extends Product {
 }
 
 export interface ProductFirmwareArtifact {
+  /** firmware=平台构建的固件；product_json=本服务生成的产品版本 JSON */
+  kind: "firmware" | "product_json" | string;
   task_id: string;
   task_name: string;
-  firmware_link: string;
+  firmware_link: string | null;
   conversation_id: number;
   conversation_title: string;
   created_at: string;
+  /** product_json 才有 */
+  filename?: string | null;
+  size_bytes?: number | null;
+  /** product_json 才有：下载地址（需 x-auth-token） */
+  download_url?: string | null;
 }
 
 export interface ProductDetail {

@@ -9,6 +9,7 @@ import { loadConfig } from "../config";
 import { ChatAgent } from "../agent";
 import { timeoutStaleTasks, timeoutOrphanTasks, pruneInteractionLogs } from "../db";
 import { ensureHardwareSettings } from "../db/hardwareSettings";
+import { ensureSoftwareSettings } from "../db/softwareSettings";
 import { ensureProductTemplates } from "../db/productTemplates";
 import { ensureProductCoverPresets } from "../db/productCoverPresets";
 import { pruneOrphanTemplateMedia } from "../db/productTemplateMedia";
@@ -62,6 +63,7 @@ import { inspectKicadEnv } from "../hardware/kicadEnv";
 import { ensureHardwareSpecPartsTable, refreshSpecPartsCache } from "../db/hardwareSpecParts";
 import hardwareSpecPartsRoutes from "./routes/hardwareSpecParts";
 import { createKicadPreviewRouter } from "./routes/kicadPreview";
+import { createSoftwareRouter } from "./routes/software";
 import { syncDatabaseComments } from "../db/connection";
 import { startConnectorGateway } from "../ws/connector";
 import {
@@ -125,6 +127,7 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
 
   try {
     await ensureHardwareSettings();
+    await ensureSoftwareSettings();
     await ensurePlatformSettings();
     await ensureSmsSettings();
     await ensureProductTemplates();
@@ -284,6 +287,8 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
   );
   app.use("/api/eda", createEdaRouter());
   app.use("/api/kicad-preview", createKicadPreviewRouter(() => config));
+  // 软件固件分支（产品版本 JSON）：只读状态/校验/产物下载
+  app.use("/api/software", createSoftwareRouter());
 
   app.use((err: any, req: Request, res: Response, next: NextFunction) => {
     if (res.headersSent) return next(err);

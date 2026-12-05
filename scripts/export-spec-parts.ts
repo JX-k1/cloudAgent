@@ -27,6 +27,8 @@ export interface SpecPartSeed {
     priority: number;
     description: string | null;
     keywords: string | null;
+    /** 内部已集成/应用说明（老种子可能没有这个字段） */
+    integration?: string | null;
     pins: Array<{ number: string; name: string }>;
     verifyStatus: string;
     enabled: number;
@@ -65,7 +67,7 @@ async function main(): Promise<void> {
   const config = loadConfig();
   await initMySQL(config.mysql);
   const [rows] = await getPool().query(
-    `SELECT lib_id, name, footprint, kind, priority, description, keywords,
+    `SELECT lib_id, name, footprint, kind, priority, description, keywords, integration,
             pins_json, verify_status, enabled
        FROM hardware_spec_parts
       WHERE lib_id <> ''
@@ -83,6 +85,7 @@ async function main(): Promise<void> {
       priority: Number(row.priority ?? 100) || 100,
       description: row.description ? String(row.description) : null,
       keywords: row.keywords ? String(row.keywords) : null,
+      integration: row.integration ? String(row.integration) : null,
       pins: parseSeedPins(row.pins_json),
       verifyStatus: String(row.verify_status ?? "unknown"),
       enabled: Number(row.enabled ?? 0) ? 1 : 0,

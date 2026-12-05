@@ -390,6 +390,22 @@ export async function updateHardwareDesignMeta(
   );
 }
 
+/** 修改版本备注（description 共用字段：保存时的自动摘要也可以被用户改写）。 */
+export async function updateHardwareDesignDescription(
+  designId: number,
+  description: string | null
+): Promise<HardwareDesignRow | null> {
+  const pool = getPool();
+  await pool.execute(`UPDATE hardware_designs SET description = ? WHERE id = ?`, [
+    description,
+    designId,
+  ]);
+  const [rows] = await pool.execute(`SELECT * FROM hardware_designs WHERE id = ?`, [
+    designId,
+  ]);
+  return (rows as HardwareDesignRow[])[0] || null;
+}
+
 export interface AdminHardwareProjectRow extends HardwareProjectRow {
   username: string;
   product_name: string | null;

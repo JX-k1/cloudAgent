@@ -152,6 +152,18 @@ export async function listHardwareDesignVersions(
   return data;
 }
 
+/** 修改版本备注（手写备注会覆盖保存时自动生成的摘要，传空串即清空）。 */
+export async function updateHardwareDesignDescription(
+  designId: number,
+  description: string | null,
+): Promise<HardwareDesignVersion> {
+  const { data } = await http.patch<{ design: HardwareDesignVersion }>(
+    `/hardware/designs/${designId}`,
+    { description },
+  );
+  return data.design;
+}
+
 export async function listHardwareArtifacts(designId: number): Promise<HardwareArtifact[]> {
   const { data } = await http.get<HardwareArtifact[]>(
     `/hardware/designs/${designId}/artifacts`,

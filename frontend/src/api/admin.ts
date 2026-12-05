@@ -309,11 +309,69 @@ export interface AdminHardwareSettings {
   partDownloadQuota: number;
   /** 下载件试跑门禁：strict / warn / off */
   partGateMode: "strict" | "warn" | "off";
+  /** 是否允许在对话里自动生成硬件设计（关闭后对话只跑软件生成） */
+  conversationHardwareEnabled: boolean;
   updatedAt?: string;
 }
 
-export interface AdminLibraryReport {
-  generatedAt: string;
+export interface AdminSoftwareSettings {
+  /** 数据库里的显式配置（空串/0 表示跟随环境变量） */
+  settings: {
+    productJsonMode: "" | "off" | "auto" | "force";
+    productJsonLive: "" | "off" | "auto" | "required";
+    productJsonBase: string;
+    productJsonUser: string;
+    hasPassword: boolean;
+    generatorDir: string;
+    artifactDir: string;
+    trainTimeoutSeconds: number;
+    firmwareTimeoutSeconds: number;
+    pollIntervalSeconds: number;
+    specAttempts: number;
+    updatedAt?: string;
+  };
+  /** 合并后台 + 环境变量后的生效值（不含明文密码） */
+  resolved: {
+    mode: "off" | "auto" | "force";
+    live: "off" | "auto" | "required";
+    base: string;
+    user: string;
+    hasPassword: boolean;
+    dir: string;
+    artifactDir: string;
+    trainTimeoutSec: number;
+    firmwareTimeoutSec: number;
+    pollIntervalSec: number;
+    specAttempts: number;
+  };
+  /** 环境变量里是否已配置（用于「留空 = 跟随环境变量」提示） */
+  env: {
+    mode: string;
+    live: string;
+    hasBase: boolean;
+    hasUser: boolean;
+    hasPassword: boolean;
+    hasGeneratorDir: boolean;
+  };
+}
+
+export interface AdminSoftwareSettingsInput {
+  productJsonMode?: "" | "off" | "auto" | "force";
+  productJsonLive?: "" | "off" | "auto" | "required";
+  productJsonBase?: string;
+  productJsonUser?: string;
+  /** 留空表示不修改 */
+  productJsonPassword?: string;
+  clearPassword?: boolean;
+  generatorDir?: string;
+  artifactDir?: string;
+  trainTimeoutSeconds?: number;
+  firmwareTimeoutSeconds?: number;
+  pollIntervalSeconds?: number;
+  specAttempts?: number;
+}
+
+export interface AdminLibraryReport {  generatedAt: string;
   official: {
     symbolsDir: string;
     footprintsDir: string;
@@ -956,6 +1014,7 @@ export const adminApi = {
     huaqiuSearchEnabled?: boolean;
     partDownloadQuota?: number;
     partGateMode?: "strict" | "warn" | "off";
+    conversationHardwareEnabled?: boolean;
   }) =>
     http
       .put<AdminHardwareSettings>("/admin/hardware-settings", input)
@@ -965,6 +1024,14 @@ export const adminApi = {
   hardwareLibrary: (refresh = false) =>
     http
       .get<AdminLibraryReport>("/admin/hardware-library", { params: { refresh: refresh ? 1 : undefined } })
+      .then((r) => r.data),
+
+  /** 软件固件（产品版本 JSON）配置 */
+  softwareSettings: () =>
+    http.get<AdminSoftwareSettings>("/admin/software-settings").then((r) => r.data),
+  updateSoftwareSettings: (input: AdminSoftwareSettingsInput) =>
+    http
+      .put<AdminSoftwareSettings>("/admin/software-settings", input)
       .then((r) => r.data),
 
   modelConfigs: () =>

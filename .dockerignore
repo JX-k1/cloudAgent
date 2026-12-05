@@ -19,3 +19,17 @@ test-report
 deploy/kicad-generator/.venv
 deploy/kicad-generator/previews
 deploy/kicad-generator/build
+# 本地运行时产物：镜像里不需要（运行时由卷挂载或启动时重建）
+data/hardware
+data/kicad-previews
+data/product-images
+data/product-covers
+data/product-template-images
+data/software
+# 服务器运行不需要：桌面连接器打包工具、测试、文档与编辑器配置
+# （connector/ 约 167MB；scripts/ 不能排除——种子脚本要在容器里跑）
+connector
+tests
+docs
+docs-site-migration
+.vscode

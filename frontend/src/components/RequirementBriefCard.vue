@@ -11,6 +11,8 @@ const props = defineProps<{
   busy?: boolean;
   /** 用户已点击“确认并开始”，后端状态回写前先锁定操作 */
   locked?: boolean;
+  /** 管理后台是否允许在对话里生成硬件；false 时卡片只按软件范围展示 */
+  hardwareEnabled?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -39,8 +41,19 @@ const isCancelled = computed(() => props.brief.status === "cancelled");
 
 const feasibility = computed(() => props.brief.feasibility);
 const isBlocked = computed(() => feasibility.value?.level === "blocked");
-const hasHardware = computed(() => feasibility.value?.softwareOnly === false);
-const hardwareOnly = computed(() => feasibility.value?.hardwareOnly === true);
+/** 管理后台关闭「对话中的硬件生成」时，卡片不再展示任何硬件入口 */
+const hardwareAllowed = computed(() => props.hardwareEnabled !== false);
+const hasHardware = computed(
+  () => hardwareAllowed.value && feasibility.value?.softwareOnly === false,
+);
+const hardwareOnly = computed(
+  () => hardwareAllowed.value && feasibility.value?.hardwareOnly === true,
+);
+/** 简报本来有硬件范围，但对话硬件生成被后台关闭：只执行软件部分 */
+const hardwareSuppressed = computed(
+  () =>
+    !hardwareAllowed.value && feasibility.value?.softwareOnly === false,
+);
 
 const questions = computed(() => props.brief.questions || []);
 const currentQuestion = computed(() => questions.value[step.value] || null);
@@ -365,7 +378,15 @@ function submitRecommended() {
           </template>
         </div>
         <span v-if="brief.status === 'awaiting_confirmation'" class="brief-ready-badge">
-          {{ hardwareOnly ? "可直接开始硬件设计" : hasHardware ? "软件 + 硬件" : "可以确认" }}
+          {{
+            hardwareSuppressed
+              ? "仅软件"
+              : hardwareOnly
+                ? "可直接开始硬件设计"
+                : hasHardware
+                  ? "软件 + 硬件"
+                  : "可以确认"
+          }}
         </span>
       </div>
 
@@ -417,6 +438,9 @@ function submitRecommended() {
         <div class="brief-foot-main">
           <template v-if="brief.status === 'awaiting_confirmation'">
             <span v-if="locked" class="brief-hint">已确认，正在启动执行…</span>
+            <span v-else-if="hardwareSuppressed" class="brief-hint">
+              管理后台已关闭「对话中的硬件生成」，确认后只执行软件部分。
+            </span>
             <span v-else-if="hardwareOnly" class="brief-hint">
               确认后会直接在对话中生成硬件设计，不创建软件任务。
             </span>
@@ -462,19 +486,23 @@ function submitRecommended() {
             class="brief-btn brief-btn-primary"
             type="button"
             :disabled="busy"
-            :title="hardwareOnly
-              ? '确认后直接在对话中生成硬件设计，不创建软件任务'
-              : hasHardware
-                ? '同时开始软件任务，并在对话中生成硬件设计'
-                : '确认计划并开始执行'"
+            :title="hardwareSuppressed
+              ? '管理后台已关闭对话中的硬件生成，确认后只执行软件部分'
+              : hardwareOnly
+                ? '确认后直接在对话中生成硬件设计，不创建软件任务'
+                : hasHardware
+                  ? '同时开始软件任务，并在对话中生成硬件设计'
+                  : '确认计划并开始执行'"
             @click="emit('confirm')"
           >
             {{
-              hardwareOnly
-                ? "确认并开始硬件设计"
-                : hasHardware
-                  ? "确认并开始（软件 + 硬件）"
-                  : "确认并开始"
+              hardwareSuppressed
+                ? "确认并开始（仅软件）"
+                : hardwareOnly
+                  ? "确认并开始硬件设计"
+                  : hasHardware
+                    ? "确认并开始（软件 + 硬件）"
+                    : "确认并开始"
             }}
           </button>
         </div>
