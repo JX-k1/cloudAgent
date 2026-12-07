@@ -26,10 +26,6 @@ const softwareFailed = computed(
   () => softwareStatus.value === "failed" || softwareStatus.value === "timeout",
 );
 const softwareRunning = computed(() => softwareStatus.value === "running");
-/** 有没有「产品版本 JSON」这类产物：有就要提示用户去智能公元平台导入 */
-const hasProductJson = computed(() =>
-  artifacts.value.some((artifact) => artifact.kind === "product_json"),
-);
 
 function kindLabel(artifact: ProductFirmwareArtifact): string {
   return artifact.kind === "product_json" ? "产品版本 JSON" : "固件";
