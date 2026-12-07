@@ -749,6 +749,12 @@ onMounted(() => {
           </div>
         </template>
       </el-table-column>
+      <el-table-column label="内部已集成" min-width="220" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span v-if="row.integration" class="spec-integration">{{ row.integration }}</span>
+          <span v-else class="muted">—</span>
+        </template>
+      </el-table-column>
       <el-table-column label="symbol" min-width="190" show-overflow-tooltip>
         <template #default="{ row }">
           <code class="spec-code">{{ row.lib_id }}</code>
@@ -1126,6 +1132,13 @@ onMounted(() => {
 .spec-code {
   font-size: 12px;
   color: var(--c-text2);
+}
+
+/* 「内部已集成」说明：自建模组的关键约束，生成时用来避免重复设计 */
+.spec-integration {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--c-warning, #b45309);
 }
 
 .spec-parts-pagination {
