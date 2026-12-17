@@ -321,6 +321,7 @@ export async function ensureModelConfigs(): Promise<void> {
   await migrateLegacySystemPrompts();
   await refreshCache();
   await ensureModelScopeDefaults();
+  await ensureUserModelPreferences();
   loaded = true;
 }
 
@@ -430,6 +431,159 @@ export async function setModelScopeDefault(
   );
   scopeDefaults[scope] = modelConfigId;
   cacheVersion += 1;
+}
+
+// ── 用户自选模型（对话 / 硬件设计） ──
+
+/**
+ * 用户自选模型的持久化偏好：按用户 + 场景保存一行。
+ * 不设外键：模型被停用/删除时保留原选择，下次启用还能恢复；读取时校验有效性。
+ */
+export interface UserModelChoice {
+  id: number;
+  displayName: string;
+  modelName: string;
+  isDefault: boolean;
+}
+
+export interface UserModelScopeOptions {
+  scope: ModelScope;
+  label: string;
+  models: UserModelChoice[];
+  /** 用户为该场景选的模型 ID；null = 跟随管理员默认 */
+  selectedModelConfigId: number | null;
+  /** 该场景当前管理员默认模型；没有可用模型时为 null */
+  defaultModelConfigId: number | null;
+  defaultModelName: string | null;
+  defaultModelLabel: string | null;
+}
+
+export interface UserModelPreferences {
+  scopes: UserModelScopeOptions[];
+}
+
+let userPreferencesReady = false;
+
+export async function ensureUserModelPreferences(): Promise<void> {
+  if (userPreferencesReady) return;
+  await getPool().query(`
+    CREATE TABLE IF NOT EXISTS user_model_preferences (
+      user_id INT NOT NULL COMMENT '用户 ID',
+      scope VARCHAR(20) NOT NULL COMMENT '模型用途：chat=对话，hardware=硬件设计，eda=工程问答',
+      model_config_id INT NOT NULL COMMENT '用户选择的模型配置 ID',
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+      PRIMARY KEY (user_id, scope)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+  `);
+  userPreferencesReady = true;
+}
+
+/** 用户在某场景下自选的模型 ID；未选过返回 null（跟随管理员默认） */
+export async function getUserModelPreferenceId(
+  userId: number,
+  scope: ModelScope,
+): Promise<number | null> {
+  if (!Number.isInteger(userId) || userId <= 0) return null;
+  if (!isModelScope(scope)) return null;
+  await ensureUserModelPreferences();
+  const [rows] = await getPool().execute<RowDataPacket[]>(
+    "SELECT model_config_id FROM user_model_preferences WHERE user_id = ? AND scope = ?",
+    [userId, scope],
+  );
+  const value = (rows[0] as { model_config_id?: number } | undefined)?.model_config_id;
+  return value == null ? null : Number(value);
+}
+
+/** 保存用户选择；modelConfigId=null 表示恢复为「跟随管理员默认」 */
+export async function setUserModelPreference(
+  userId: number,
+  scope: string,
+  modelConfigId: number | null,
+): Promise<void> {
+  if (!Number.isInteger(userId) || userId <= 0) throw new Error("无效的用户");
+  if (!isModelScope(scope)) throw new Error("无效的模型场景");
+  await ensureModelConfigs();
+  if (modelConfigId != null) {
+    const config = all.find((item) => item.id === modelConfigId);
+    if (!config) throw new Error("模型配置不存在");
+    if (!config.enabled) throw new Error("该模型未启用，不能选择");
+  }
+  await ensureUserModelPreferences();
+  if (modelConfigId == null) {
+    await getPool().execute(
+      "DELETE FROM user_model_preferences WHERE user_id = ? AND scope = ?",
+      [userId, scope],
+    );
+    return;
+  }
+  await getPool().execute(
+    `INSERT INTO user_model_preferences (user_id, scope, model_config_id)
+     VALUES (?, ?, ?)
+     ON DUPLICATE KEY UPDATE model_config_id = VALUES(model_config_id)`,
+    [userId, scope, modelConfigId],
+  );
+}
+
+/**
+ * 该用户在某场景实际使用的模型：用户自选优先，模型被停用/删除或未选择时回退管理员默认。
+ * 对话与硬件生成都走这里，保证用户切换后立即生效。
+ */
+export async function resolveModelConfigForUser(
+  userId: number,
+  scope: ModelScope,
+): Promise<ModelConfig | null> {
+  await ensureModelConfigs();
+  const prefId = await getUserModelPreferenceId(userId, scope).catch(() => null);
+  if (prefId) {
+    const found = getEnabledModelConfigsSync().find((config) => config.id === prefId);
+    if (found) return found;
+  }
+  return getModelConfigForScopeSync(scope);
+}
+
+/** 前端模型下拉：每个场景的已启用模型、当前生效的默认模型与用户选择 */
+export async function listUserModelPreferences(
+  userId: number,
+): Promise<UserModelPreferences> {
+  await ensureModelConfigs();
+  await ensureUserModelPreferences();
+  const enabled = getEnabledModelConfigsSync();
+  const [rows] = await getPool().execute<RowDataPacket[]>(
+    "SELECT scope, model_config_id FROM user_model_preferences WHERE user_id = ?",
+    [userId],
+  );
+  const chosen = new Map<string, number>();
+  for (const row of rows as Array<{ scope: string; model_config_id: number }>) {
+    chosen.set(String(row.scope), Number(row.model_config_id));
+  }
+  const scopes = MODEL_SCOPES.map((scope) => {
+    const fallback = getModelConfigForScopeSync(scope);
+    const selectedRaw = chosen.get(scope);
+    const selected =
+      selectedRaw && enabled.some((config) => config.id === selectedRaw)
+        ? selectedRaw
+        : null;
+    return {
+      scope,
+      label: MODEL_SCOPE_LABELS[scope],
+      models: enabled.map((config) => ({
+        id: config.id,
+        displayName: config.displayName,
+        modelName: config.modelName,
+        isDefault: config.id === fallback?.id,
+      })),
+      selectedModelConfigId: selected,
+      defaultModelConfigId: fallback?.id ?? null,
+      defaultModelName: fallback?.modelName ?? null,
+      defaultModelLabel: fallback?.displayName ?? null,
+    };
+  });
+  return { scopes };
+}
+
+/** 已启用且存在的模型；用于校验前端显式传入的 modelConfigId */
+export function getEnabledModelConfigByIdSync(id: number): ModelConfig | null {
+  return getEnabledModelConfigsSync().find((config) => config.id === id) ?? null;
 }
 
 export function getModelConfigByModelNameSync(modelName: string): ModelConfig | null {

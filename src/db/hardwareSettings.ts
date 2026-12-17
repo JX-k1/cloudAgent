@@ -19,6 +19,10 @@ export interface HardwareSettingsRow {
   part_gate_mode: string | null;
   /** 是否允许在对话里自动生成硬件设计 */
   conversation_hardware_enabled: number | boolean | null;
+  /** PCB 布局分散代价权重（0 关闭） */
+  spread_cost: number | null;
+  /** 分散代价启用阈值：板面积/器件数（mm²/器件） */
+  spread_min_slack: number | null;
   updated_at: string;
 }
 
@@ -37,6 +41,10 @@ export interface HardwareSettings {
   partGateMode: PartGateMode;
   /** 是否允许在对话里自动生成硬件设计（关闭后对话只跑软件生成，方便单测软件链路） */
   conversationHardwareEnabled: boolean;
+  /** PCB 布局分散代价权重，0 保留基准布局，20 为自适应搜索推荐起点 */
+  spreadCost: number;
+  /** 分散代价启用阈值：板面积/器件数（mm²/器件），低于它不铺开 */
+  spreadMinSlack: number;
   updatedAt?: string;
 }
 
@@ -49,6 +57,9 @@ export interface HardwareSettingsInput {
   partDownloadQuota?: number;
   partGateMode?: PartGateMode;
   conversationHardwareEnabled?: boolean;
+  /** 0 保留基准布局，正值启用自适应搜索和布线比较 */
+  spreadCost?: number;
+  spreadMinSlack?: number;
 }
 
 export const DEFAULT_HARDWARE_ARTIFACT_DIR = "data/hardware";
@@ -59,6 +70,8 @@ export const DEFAULT_HUAQIU_SEARCH_ENABLED = true;
 export const DEFAULT_PART_DOWNLOAD_QUOTA = 3;
 export const DEFAULT_PART_GATE_MODE: PartGateMode = "warn";
 export const DEFAULT_CONVERSATION_HARDWARE_ENABLED = true;
+export const DEFAULT_SPREAD_COST = 0;
+export const DEFAULT_SPREAD_MIN_SLACK = 175;
 
 /** 允许在管理后台配置的范围（与运行时代码的 clamp 保持一致） */
 export const MIN_SPEC_AGENT_DEADLINE_SECONDS = 120;
@@ -67,6 +80,12 @@ export const MIN_REQUIREMENT_MAX_CHARS = 100;
 export const MAX_REQUIREMENT_MAX_CHARS = 4000;
 export const MIN_PART_DOWNLOAD_QUOTA = 0;
 export const MAX_PART_DOWNLOAD_QUOTA = 10;
+/** 分散代价权重：0 关闭，>0 启用；上限 100 防止把器件推到板外 */
+export const MIN_SPREAD_COST = 0;
+export const MAX_SPREAD_COST = 100;
+/** 余量阈值：低于 50 几乎对任何板子都生效，高于 1000 基本不会生效 */
+export const MIN_SPREAD_MIN_SLACK = 50;
+export const MAX_SPREAD_MIN_SLACK = 1000;
 
 export const PART_GATE_MODES: PartGateMode[] = ["strict", "warn", "off"];
 
@@ -143,6 +162,21 @@ export function normalizeHuaqiuSearchEnabled(value: unknown): boolean {
   return DEFAULT_HUAQIU_SEARCH_ENABLED;
 }
 
+/** PCB 布局分散代价权重（0–100，默认 0 = 关闭，走事后铺开） */
+export function normalizeSpreadCost(value: unknown): number {
+  return normalizeIntInRange(value, DEFAULT_SPREAD_COST, MIN_SPREAD_COST, MAX_SPREAD_COST);
+}
+
+/** 分散代价的余量阈值：板面积/器件数（50–1000 mm²/器件，默认 175） */
+export function normalizeSpreadMinSlack(value: unknown): number {
+  return normalizeIntInRange(
+    value,
+    DEFAULT_SPREAD_MIN_SLACK,
+    MIN_SPREAD_MIN_SLACK,
+    MAX_SPREAD_MIN_SLACK,
+  );
+}
+
 /** 对话中的硬件生成开关：接受 true/false、1/0、"on"/"off"；NULL/空串按开启处理 */
 export function normalizeConversationHardwareEnabled(value: unknown): boolean {
   if (typeof value === "boolean") return value;
@@ -168,6 +202,8 @@ function toSettings(row: HardwareSettingsRow): HardwareSettings {
     conversationHardwareEnabled: normalizeConversationHardwareEnabled(
       row.conversation_hardware_enabled,
     ),
+    spreadCost: normalizeSpreadCost(row.spread_cost),
+    spreadMinSlack: normalizeSpreadMinSlack(row.spread_min_slack),
     updatedAt: row.updated_at,
   };
 }
@@ -184,6 +220,8 @@ let cached: HardwareSettings = {
   partDownloadQuota: DEFAULT_PART_DOWNLOAD_QUOTA,
   partGateMode: DEFAULT_PART_GATE_MODE,
   conversationHardwareEnabled: DEFAULT_CONVERSATION_HARDWARE_ENABLED,
+  spreadCost: DEFAULT_SPREAD_COST,
+  spreadMinSlack: DEFAULT_SPREAD_MIN_SLACK,
 };
 
 async function refreshCache(): Promise<HardwareSettings> {
@@ -233,7 +271,9 @@ export async function updateHardwareSettings(
             huaqiu_search_enabled = ?,
             part_download_quota = ?,
             part_gate_mode = ?,
-            conversation_hardware_enabled = ?
+            conversation_hardware_enabled = ?,
+            spread_cost = ?,
+            spread_min_slack = ?
       WHERE id = 1`,
     [
       normalizeArtifactDir(input.artifactDir),
@@ -248,6 +288,8 @@ export async function updateHardwareSettings(
       )
         ? 1
         : 0,
+      normalizeSpreadCost(input.spreadCost ?? current.spreadCost),
+      normalizeSpreadMinSlack(input.spreadMinSlack ?? current.spreadMinSlack),
     ],
   );
   return refreshCache();

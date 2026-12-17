@@ -9,12 +9,25 @@ export async function createTask(params: {
   taskName: string;
   taskDescription?: string;
   userMessage?: string;
+  /** 执行后端：默认 sf（productjson 本地链显式传 executor） */
+  executor?: TaskRow["executor"];
+  /** 远端任务标识（SF issueId 等） */
+  externalId?: string | null;
 }): Promise<TaskRow> {
   const pool = getPool();
   await pool.execute(
-    `INSERT INTO tasks (task_id, conversation_id, user_id, task_name, task_description, user_message, status)
-     VALUES (?, ?, ?, ?, ?, ?, 'pending')`,
-    [params.taskId, params.conversationId, params.userId, params.taskName, params.taskDescription || null, params.userMessage || null]
+    `INSERT INTO tasks (task_id, conversation_id, user_id, task_name, task_description, user_message, status, executor, external_id)
+     VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+    [
+      params.taskId,
+      params.conversationId,
+      params.userId,
+      params.taskName,
+      params.taskDescription || null,
+      params.userMessage || null,
+      params.executor || "sf",
+      params.externalId ?? null,
+    ]
   );
   const [rows] = await pool.execute("SELECT * FROM tasks WHERE task_id = ?", [params.taskId]);
   return (rows as TaskRow[])[0];
@@ -41,7 +54,8 @@ export async function updateTaskStatus(
 
   params.push(taskId);
   const [r] = await pool.execute(
-    `UPDATE tasks SET ${sets.join(", ")} WHERE task_id = ?`,
+    `UPDATE tasks SET ${sets.join(", ")} WHERE task_id = ?
+     ${status === "timeout" ? "AND status IN ('pending', 'running')" : ""}`,
     params
   );
   return (r as mysql.ResultSetHeader).affectedRows > 0;
@@ -82,21 +96,10 @@ export async function timeoutStaleTasks(olderThanMs: number): Promise<number> {
     `UPDATE tasks
      SET status = 'timeout', result = COALESCE(result, '任务超时或服务中断')
      WHERE status IN ('pending', 'running')
+       AND (executor <> 'sf' OR NOT EXISTS (
+         SELECT 1 FROM sf_task_links l WHERE l.task_id = tasks.task_id
+       ))
        AND updated_at < DATE_SUB(NOW(), INTERVAL ${seconds} SECOND)`
-  );
-  return (r as mysql.ResultSetHeader).affectedRows;
-}
-
-/**
- * 服务重启后内存中的任务流全部丢失，此时所有 pending/running 任务都是孤儿任务，
- * 直接标记为 timeout，避免前端反复重连、以及用户并发限制被永久占用。
- */
-export async function timeoutOrphanTasks(): Promise<number> {
-  const pool = getPool();
-  const [r] = await pool.execute(
-    `UPDATE tasks
-     SET status = 'timeout', result = COALESCE(result, '服务中断，任务未完成')
-     WHERE status IN ('pending', 'running')`
   );
   return (r as mysql.ResultSetHeader).affectedRows;
 }
@@ -110,13 +113,40 @@ export async function countRunningTasksByUser(userId: number): Promise<number> {
   return (rows as any[])[0].cnt as number;
 }
 
-export async function getTask(taskId: string): Promise<TaskRow | null> {
+/** 远端标识（SF issueId 等）：派发成功后回填，供取消/对账/排障使用 */
+export async function updateTaskExternalId(
+  taskId: string,
+  externalId: string | null,
+): Promise<boolean> {
   const pool = getPool();
-  const [rows] = await pool.execute("SELECT * FROM tasks WHERE task_id = ?", [taskId]);
-  const list = rows as TaskRow[];
-  if (!list.length) return null;
+  const [r] = await pool.execute("UPDATE tasks SET external_id = ? WHERE task_id = ?", [
+    externalId,
+    taskId,
+  ]);
+  return (r as mysql.ResultSetHeader).affectedRows > 0;
+}
 
-  const row = list[0];
+/** 会话内未结束的任务（用户说“停一下”时用来定位要转交的远端任务） */
+export async function listRunningTasksByConversation(conversationId: number): Promise<TaskRow[]> {
+  const pool = getPool();
+  const [rows] = await pool.execute(
+    "SELECT * FROM tasks WHERE conversation_id = ? AND status IN ('pending', 'running') ORDER BY created_at DESC",
+    [conversationId]
+  );
+  const list = rows as TaskRow[];
+  for (const row of list) {
+    if (typeof row.phases === "string") {
+      try {
+        row.phases = JSON.parse(row.phases as unknown as string);
+      } catch {
+        row.phases = null;
+      }
+    }
+  }
+  return list;
+}
+
+function normalizeTaskRow(row: TaskRow): TaskRow {
   if (typeof row.phases === "string") {
     try {
       row.phases = JSON.parse(row.phases as unknown as string);
@@ -125,6 +155,29 @@ export async function getTask(taskId: string): Promise<TaskRow | null> {
     }
   }
   return row;
+}
+
+export async function getTask(taskId: string): Promise<TaskRow | null> {
+  const pool = getPool();
+  const [rows] = await pool.execute("SELECT * FROM tasks WHERE task_id = ?", [taskId]);
+  const list = rows as TaskRow[];
+  if (!list.length) return null;
+  return normalizeTaskRow(list[0]);
+}
+
+/**
+ * 按远端标识（SF issueId / planId）反查本地任务。
+ * 交互记录里 `task_id` 可能存的是远端 issue id，后台按它打开任务详情时需要这条兜底。
+ */
+export async function getTaskByExternalId(externalId: string): Promise<TaskRow | null> {
+  const pool = getPool();
+  const [rows] = await pool.execute(
+    "SELECT * FROM tasks WHERE external_id = ? ORDER BY created_at DESC LIMIT 1",
+    [externalId]
+  );
+  const list = rows as TaskRow[];
+  if (!list.length) return null;
+  return normalizeTaskRow(list[0]);
 }
 
 export async function getTasksByConversation(conversationId: number): Promise<TaskRow[]> {
@@ -182,8 +235,10 @@ export async function listAllCodingTasks(
 
   const offset = (page - 1) * pageSize;
   const [rows] = await pool.execute(
-    `SELECT t.*, u.username FROM tasks t
+    `SELECT t.*, u.username, l.plan_id AS sf_plan_id
+     FROM tasks t
      LEFT JOIN users u ON t.user_id = u.id
+     LEFT JOIN sf_task_links l ON l.task_id = t.task_id
      ${where}
      ORDER BY t.created_at DESC
      LIMIT ${offset}, ${pageSize}`,

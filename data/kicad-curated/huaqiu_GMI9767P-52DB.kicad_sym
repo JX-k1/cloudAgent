@@ -38,12 +38,21 @@
 				)
 			)
 		)
-		(property "Description" ""
+		(property "Description" "2-pin electret condenser microphone (ECM) capsule, analog output: bias through 2.2k to the voice module B1/MIC_BIAS, signal to M1+/MIC+, other pin to GND. 驻极体 ECM 咪头/麦克风（2 脚，模拟输出，接语音模组 MIC±/M1±）"
 			(at 0 3.81 0)
 			(effects
 				(font
 					(size 1.27 1.27)
 				)
+			)
+		)
+		(property "ki_keywords" "microphone electret ECM condenser capsule mic 驻极体 咪头 麦克风"
+			(at 0 0 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
 			)
 		)
 		(symbol "GMI9750UP-2C66DB_1_1"

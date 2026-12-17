@@ -54,6 +54,16 @@ export interface HardwareModelOptions {
   onUsage?: (call: HardwareTokenCall) => void;
 }
 
+/**
+ * 任务/请求指定的模型仍启用时沿用，否则回退硬件场景默认模型。
+ * 生成链路统一走这里，避免排队期间模型被删除/停用后整条任务失败。
+ */
+export function resolveHardwareModelName(preferred?: string | null): string | undefined {
+  const name = String(preferred ?? "").trim();
+  if (name && getModelConfigByModelNameSync(name)) return name;
+  return getModelConfigForScopeSync("hardware")?.modelName ?? undefined;
+}
+
 export function createModel(
   config: AppConfig,
   modelName?: string,

@@ -1,3 +1,4 @@
+import type { Quality } from "../../../src/hardware/qualityTypes";
 import { http } from "./client";
 
 export interface KicadPreviewMetrics {
@@ -17,7 +18,9 @@ export interface KicadPreviewResult {
   createdAt: string;
   ok: boolean;
   metrics: KicadPreviewMetrics;
+  quality?: Quality;
   files: {
+    quality?: string;
     schematic: string;
     pcb: string;
     project: string;
@@ -31,7 +34,10 @@ export interface KicadPreviewResult {
 
 export interface KicadAttempt {
   round: number;
-  action: "initial" | "enlarge-board" | "ai-repair" | "compile-error";
+  previewId?: string;
+  score?: number;
+  inputSha256?: string;
+  action: "initial" | "enlarge-board" | "reroute" | "reposition" | "ai-repair" | "compile-error";
   board?: string;
   parts?: number;
   ercErrors?: number;

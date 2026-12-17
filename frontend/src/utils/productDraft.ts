@@ -1,12 +1,15 @@
+import type { ChatAttachment } from "@/types";
+
 export interface PendingProductDraft {
   prompt: string;
-  chipId?: number | null;
   productId?: number | null;
   conversationId?: number | null;
   name?: string;
   brief?: string;
   autoSend?: boolean;
   templateId?: string;
+  /** 首页输入框里已上传的附件：随首条消息一起带到对话页 */
+  attachments?: ChatAttachment[];
 }
 
 const DRAFT_KEY = "cloudAgent:pendingProductDraft";

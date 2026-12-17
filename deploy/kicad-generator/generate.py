@@ -25,6 +25,15 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
+def env_float(name: str, default: float) -> float:
+    """读浮点环境变量；非法值回退默认值，别让一个笔误把整次编译弄挂。"""
+    try:
+        value = float(os.environ.get(name, "") or default)
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
 def find_kicad_cli() -> Path | None:
     env = os.environ.get("KICAD_CLI")
     candidates: list[Path] = []
@@ -109,6 +118,35 @@ def run(
             "stderr": f"timeout after {timeout}s",
             "duration_s": round(time.time() - started, 2),
         }
+
+
+def supports_zone_save(cli: Path) -> bool:
+    help_text = subprocess.run([str(cli), "pcb", "drc", "--help"], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, check=True, timeout=30).stdout
+    return all(flag in help_text for flag in (b"--refill-zones", b"--save-board"))
+
+
+def refill_with_pcbnew(cli: Path, board: Path, env: dict[str, str]) -> None:
+    # KiCad 9 does not offer the DRC zone save switches. Use its own Python
+    # bindings (outside the TraceForge venv) and still audit the persisted result.
+    interpreter = env.get("KICAD_PYTHON") or (
+        str(cli.parent / "python.exe") if os.name == "nt" else "/usr/bin/python3")
+    script = """
+import sys
+import pcbnew
+board = pcbnew.LoadBoard(sys.argv[1])
+if board is None:
+    raise RuntimeError("Could not load PCB")
+if board.Zones():
+    filler = pcbnew.ZONE_FILLER(board)
+    if filler.Fill(board.Zones()) is False:
+        raise RuntimeError("Zone refill failed")
+    if pcbnew.SaveBoard(sys.argv[1], board) is False:
+        raise RuntimeError("Could not save refilled PCB")
+"""
+    result = run([interpreter, "-c", script, str(board)], cwd=board.parent, env=env, timeout=180)
+    if result["returncode"]:
+        raise RuntimeError("KiCad PCB refill failed. Check KICAD_PYTHON. " + result["stderr"])
 
 
 def first_file(root: Path, suffix: str) -> Path | None:
@@ -213,7 +251,6 @@ def write_custom_power_library(project_root: Path, official_symbols: Path | None
     这里把这些符号从 .kicad_sch 的 lib_symbols 缓存里抽出来，写成一个工程库
     `pwr_ext`（libs/pwr_ext.kicad_sym），并把原理图里的 lib_id 改成 pwr_ext:xxx。
     """
-    projects = sorted(project_root.rglob("*.kicad_pro")) or [project_root]
     schematics = sorted(project_root.rglob("*.kicad_sch"))
     if not schematics:
         return []
@@ -229,6 +266,7 @@ def write_custom_power_library(project_root: Path, official_symbols: Path | None
     if not official:
         return []
 
+    custom: dict[str, str] = {}
     for schematic in schematics:
         text = schematic.read_text(encoding="utf-8", errors="replace")
         lib_start = text.find("(lib_symbols")
@@ -236,36 +274,36 @@ def write_custom_power_library(project_root: Path, official_symbols: Path | None
             continue
         lib_end = _paren_block(text, lib_start)
         lib_section = text[lib_start:lib_end]
-        custom: dict[str, str] = {}
-        for match in _re.finditer(r'\(symbol\s+"power:([^"]+)"', lib_section):
+        for match in _re.finditer(r'\(symbol\s+"(?:power|pwr_ext):([^"]+)"', lib_section):
             name = match.group(1)
             if name in official or name in custom:
                 continue
             block_start = match.start()
             block_end = _paren_block(lib_section, block_start)
             custom[name] = lib_section[block_start:block_end]
-        if not custom:
-            continue
-        # 原理图里的 lib_id / lib_symbols 名字改到本地库
-        new_text = text
-        for name in custom:
-            new_text = new_text.replace(f'"power:{name}"', f'"pwr_ext:{name}"')
-        schematic.write_text(new_text, encoding="utf-8")
-        libs_dir = project_root / "libs"
-        libs_dir.mkdir(parents=True, exist_ok=True)
-        entries = []
-        for name, block in custom.items():
-            entries.append(block.replace(f'"power:{name}"', f'"{name}"', 1))
-        content = (
-            "(kicad_symbol_lib\n"
-            '  (version 20231120)\n'
-            '  (generator "kicad_symbol_editor")\n'
-            + "\n".join("  " + line for entry in entries for line in entry.splitlines())
-            + "\n)\n"
-        )
-        (libs_dir / "pwr_ext.kicad_sym").write_text(content, encoding="utf-8")
-        return sorted(custom)
-    return []
+    if not custom:
+        return []
+    # The root can consist entirely of sheet references. Collect every sheet
+    # before writing the library, then retarget only IDs, never net/label text.
+    libs_dir = project_root / "libs"
+    libs_dir.mkdir(parents=True, exist_ok=True)
+    entries = [_re.sub(r'^\(symbol\s+"(?:power|pwr_ext):', '(symbol "', custom[name])
+               for name in sorted(custom)]
+    content = (
+        "(kicad_symbol_lib\n"
+        '  (version 20231120)\n'
+        '  (generator "kicad_symbol_editor")\n'
+        + "\n".join("  " + line for entry in entries for line in entry.splitlines())
+        + "\n)\n"
+    )
+    (libs_dir / "pwr_ext.kicad_sym").write_text(content, encoding="utf-8")
+    for schematic in schematics:
+        text = schematic.read_text(encoding="utf-8")
+        new_text = _re.sub(r'(\((?:symbol|lib_id)\s+")power:([^"]+)"',
+                           lambda m: f'{m[1]}pwr_ext:{m[2]}"' if m[2] in custom else m[0], text)
+        if new_text != text:
+            schematic.write_text(new_text, encoding="utf-8")
+    return sorted(custom)
 
 
 def move_mounting_hole_refs_to_fab(pcb_path: Path) -> int:
@@ -317,11 +355,11 @@ def write_project_lib_tables(out: Path, official_symbols: Path | None = None) ->
     schematics = sorted(out.rglob("*.kicad_sch"))
     if not schematics:
         return []
-    schematic = schematics[0].read_text(encoding="utf-8", errors="replace")
     nicknames = sorted(
         {
             match.group(1)
-            for match in re.finditer(r'\(lib_id\s+"([^":]+):', schematic)
+            for sheet in schematics
+            for match in re.finditer(r'\(lib_id\s+"([^":]+):', sheet.read_text(encoding="utf-8"))
         }
     )
     if not nicknames:
@@ -361,11 +399,8 @@ def write_project_lib_tables(out: Path, official_symbols: Path | None = None) ->
             for mod in pretty_dir.glob("*.kicad_mod"):
                 shutil.copyfile(mod, target_pretty / mod.name)
             footprint_entries.append((nickname, f"${{KIPRJMOD}}/libs/{nickname}.pretty"))
-    if not symbol_entries and not footprint_entries:
-        return []
-
-    # 自定义电源符号（pwr_ext）也登记进符号表
-    if (project_root / "libs" / "pwr_ext.kicad_sym").is_file() and not any(
+    # A project using only standard components can still need custom rails.
+    if "pwr_ext" in nicknames and (libs_dir / "pwr_ext.kicad_sym").is_file() and not any(
         name == "pwr_ext" for name, _uri in symbol_entries
     ):
         symbol_entries.append(("pwr_ext", "${KIPRJMOD}/libs/pwr_ext.kicad_sym"))
@@ -438,9 +473,8 @@ def anchor_layout(spec) -> int:
             continue
         symbol = str(getattr(part, "symbol", "") or "")
         ref = str(part.ref or "")
-        if symbol.startswith("Connector:USB_C"):
-            put(part, margin + 5.0, height * 0.5)
-        elif symbol.startswith(("RF_Module:ESP32", "MCU_Module:", "MCU_Espressif:")):
+        # Let TraceForge seat edge connectors using the footprint edge marker.
+        if symbol.startswith(("MCU_Module:", "MCU_Espressif:")):
             put(part, width * 0.45, height * 0.5)
         elif symbol.startswith("Motor:"):
             if servo_index < len(servo_slots):
@@ -451,32 +485,332 @@ def anchor_layout(spec) -> int:
             j2_index += 1
     return anchored
 
-def build_direct(design: Path, out: Path, *, route: bool, kicad_version: int, libs=None) -> dict:
-    """Use Traceforge's Python API directly, avoiding its CLI/agent deps."""
-    from traceforge.design.generate import generate
+
+# ---------------------------------------------------------------------------
+# 板面铺开（layout fill）
+#
+# 根因：Traceforge 的 `_place()` 只优化「器件焊盘到已放器件焊盘的距离」，
+# 是一个纯「紧凑打包」的贪心——边缘连接器优先落左边（`_place_on_edge` 里
+# side 权重 左0.0/下0.1/上0.2/右0.3），其余器件再围着它们堆。它没有任何
+# 「用满板面」的目标，搜索窗也只有 ±25mm。后果是同一条因果链上的两个症状：
+#   1) 器件挤成一坨，布线通道不足 → DRC 报未连接/间距 → 触发「扩板重试」；
+#   2) 板子放大后布局仍是那一坨 → 右半边/上方整片空白。
+# 所以「先扩板」只是把症状挪到更大的板子上，根因没动。
+#
+# 修复：在布局阶段补上缺失的「铺满板面」目标——`_place()` 之后做一次带
+# 外接框/避让约束的展开：
+#   * 用焊盘算器件实际占位（封装自带的天线 keepout 会把 ESP32 撑到 48×41mm，
+#     不能直接拿来当占位）；
+#   * 只放大不缩小，位置单向外扩 → 原本不相交的器件不会叠在一起；
+#   * 边缘连接器（USB-C 等必须贴板边的）和安装孔保持不动，四角 keepout 避让；
+#   * 纵向只在空白明显（>8%）时才拉：0.5mm 级纵向位移就足够挤掉底部布线通道，
+#     实测 80×60 纵拉 2.7% 会把 +5V 的 B.Cu 通道堵死（1 个 unconnected）。
+# 器件铺开后布线通道变宽，80×60 这类「本来会失败」的板子能直接过 DRC，
+# 不会再触发扩板，也就不会出现大板 + 大空白。
+#
+# KICAD_SPREAD_LAYOUT=0 关闭；KICAD_SPREAD_MAX 调最大拉伸比；
+# KICAD_SPREAD_Y=0 强制只做横向铺开。
+# ---------------------------------------------------------------------------
+
+SPREAD_MAX_SCALE = env_float("KICAD_SPREAD_MAX", 2.4)
+SPREAD_STRETCH_Y = os.environ.get("KICAD_SPREAD_Y", "1") not in {"0", "false", "off"}
+
+
+def _snap_value(value: float, grid: float = 0.05) -> float:
+    return round(round(value / grid) * grid, 4)
+
+
+def _boxes_overlap(a, b) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def _part_extent(generator, part) -> tuple[float, float, float, float]:
+    """器件占位的近似外接框（以焊盘为准）。
+
+    不能直接用 `_footprint_size()`：ESP32 模组的封装里带了天线 keepout，
+    外接框被撑到 48×41mm，会把整块板子的统计带偏，铺开就失效了。
+    焊盘中心 ±1.2mm 足以判断「占多大地方」，旋转后也仍然有效。
+    """
+    from traceforge.design.generate import _pad_offsets, _rotated_extent
+
+    pads = _pad_offsets(part.footprint)
+    if pads:
+        xs = [x for _, x, _ in pads]
+        ys = [y for _, _, y in pads]
+        raw = (min(xs) - 1.2, min(ys) - 1.2, max(xs) + 1.2, max(ys) + 1.2)
+        return _rotated_extent(raw, part.spec.rotation)
+    return generator._footprint_size(part)
+
+
+def spread_placements(generator, parts, placements: dict) -> dict:
+    """把贪心布局的器件摊开铺满板面（返回新的 placements，不改动入参）。
+
+    只放大不缩小：位置单向外扩，原本不相交的器件不会叠在一起；某个轴本来就
+    比可用区大时保持原尺寸并居中，避免被压到一侧。边缘连接器（USB-C 等必须
+    贴板边的）和安装孔保持不动。
+    """
+    board = generator.spec.board
+    width = float(getattr(board, "width", 0) or 0)
+    height = float(getattr(board, "height", 0) or 0)
+    if width <= 0 or height <= 0:
+        return placements
+
+    from traceforge.kicad.pcb import edge_marker
+
+    movable = []  # [(part, extent, box)]
+    fixed_boxes = []  # 边缘连接器：贴边，不能动
+    for part in parts:
+        ref = str(getattr(part.spec, "ref", "") or "")
+        if ref not in placements or part.footprint is None:
+            continue
+        if getattr(part.spec, "group", None) == "__holes__":
+            continue  # 安装孔固定在四角
+        extent = _part_extent(generator, part)
+        x, y = placements[ref]
+        box = (x + extent[0], y + extent[1], x + extent[2], y + extent[3])
+        if part.spec.at is not None or edge_marker(part.footprint, part.spec.footprint) is not None:
+            fixed_boxes.append(box)
+            continue
+        movable.append((part, extent, box))
+
+    if len(movable) < 4:
+        return placements
+
+    margin = float(getattr(board, "margin", 0) or 3.0)
+    left, top = margin, margin
+    right, bottom = width - margin, height - margin
+    if right - left < 10.0 or bottom - top < 10.0:
+        return placements
+    # 小板子本来就被贪心填得比较满，铺开只会把它们挤到板边
+    if width < 70.0 or height < 50.0:
+        return placements
+
+    x0 = min(box[0] for _, _, box in movable)
+    x1 = max(box[2] for _, _, box in movable)
+    y0 = min(box[1] for _, _, box in movable)
+    y1 = max(box[3] for _, _, box in movable)
+    span_x, span_y = x1 - x0, y1 - y0
+    if span_x < 1.0 or span_y < 1.0:
+        return placements
+
+    # 只放大不缩小；放不下的轴保持原尺寸并居中，避免压到一侧。
+    # 纵向只有「空白明显」时才拉伸：0.5mm 级的纵向位移就足以挤掉底部布线通道，
+    # 实测 80×60 上纵向拉 2.7% 会把 +5V 的 B.Cu 通道堵死（1 个 unconnected）。
+    sx = min(max((right - left) / span_x, 1.0), SPREAD_MAX_SCALE)
+    raw_sy = (bottom - top) / span_y
+    if not SPREAD_STRETCH_Y or raw_sy < 1.08:
+        sy = 1.0
+    else:
+        sy = min(raw_sy, SPREAD_MAX_SCALE)
+    new_x, new_y = span_x * sx, span_y * sy
+    ox = left + (right - left - new_x) / 2.0
+    oy = top + (bottom - top - new_y) / 2.0
+
+    corner = 7.5 if getattr(board, "mounting_holes", None) else 0.0
+    corner_rects = (
+        [
+            (0.0, 0.0, corner, corner),
+            (width - corner, 0.0, width, corner),
+            (0.0, height - corner, corner, height),
+            (width - corner, height - corner, width, height),
+        ]
+        if corner
+        else []
+    )
+
+    if os.environ.get("KICAD_SPREAD_DEBUG"):
+        print(
+            f"[spread] board={width}x{height} bbox=({x0:.2f},{y0:.2f})-({x1:.2f},{y1:.2f}) "
+            f"scale=({sx:.3f},{sy:.3f}) origin=({ox:.2f},{oy:.2f}) "
+            f"movable={len(movable)} fixed={len(fixed_boxes)}",
+            file=sys.stderr,
+        )
+
+    out = dict(placements)
+    for part, extent, box in movable:
+        ref = part.spec.ref
+        minx, miny, maxx, maxy = extent
+        nx = ox + (box[0] - x0) * sx - minx
+        ny = oy + (box[1] - y0) * sy - miny
+
+        # 别把器件塞进四角安装孔的 keepout
+        for _ in range(6):
+            candidate = (nx + minx, ny + miny, nx + maxx, ny + maxy)
+            zone = next((z for z in corner_rects if _boxes_overlap(candidate, z)), None)
+            if zone is None:
+                break
+            if (zone[0] + zone[2]) / 2.0 < width / 2.0:
+                nx = zone[2] + 0.5 - minx
+            else:
+                nx = zone[0] - 0.5 - maxx
+            candidate = (nx + minx, ny + miny, nx + maxx, ny + maxy)
+            zone = next((z for z in corner_rects if _boxes_overlap(candidate, z)), None)
+            if zone is None:
+                break
+            if (zone[1] + zone[3]) / 2.0 < height / 2.0:
+                ny = zone[3] + 0.5 - miny
+            else:
+                ny = zone[1] - 0.5 - maxy
+
+        # 撞到贴边的固定连接器就沿 +x 让位
+        for _ in range(12):
+            candidate = (nx + minx, ny + miny, nx + maxx, ny + maxy)
+            hit = next((b for b in fixed_boxes if _boxes_overlap(candidate, b)), None)
+            if hit is None:
+                break
+            nx = hit[2] + 0.5 - minx
+
+        # 兜底：别越出板边（板内 1mm 安全边，不压到 margin，避免把整行挤回去）
+        nx = min(max(nx, 1.0 - minx), width - 1.0 - maxx)
+        ny = min(max(ny, 1.0 - miny), height - 1.0 - maxy)
+        out[ref] = (_snap_value(nx), _snap_value(ny))
+
+    moved = sum(
+        1
+        for ref, pos in out.items()
+        if ref in placements
+        and abs(pos[0] - placements[ref][0]) + abs(pos[1] - placements[ref][1]) > 0.01
+    )
+    if moved:
+        print(
+            f"[layout] 完成：铺开 {moved} 个器件（x×{sx:.2f}，y×{sy:.2f}）",
+            file=sys.stderr,
+        )
+    return out
+
+
+def build_direct(design: Path, out: Path, *, route: bool, kicad_version: int, layout, trial, libs=None) -> dict:
+    """Use a per-build generator. Never edit installed TraceForge source or class methods."""
+    from traceforge.design.generate import Generator
     from traceforge.design.spec import load_spec
+    from traceforge.kicad.pcb import read_board
+    from layout_search import propose
+    from layout_trials import route as route_board
 
     started = time.time()
     spec = load_spec(design)
+    fixed = {p.ref for p in spec.parts if p.at is not None}
+    from layout_rules import anchor_groups, place_bypass
+    anchor_groups(spec)
     anchored = anchor_layout(spec)
     if anchored:
-        print(f"[layout] 已为 {anchored} 个关键器件钉锚点，避免全部挤在板子左侧", file=sys.stderr)
-    libraries = build_libraries(libs)
-    result = generate(
-        spec,
-        out,
-        overwrite=True,
-        kicad_version=kicad_version,
-        libraries=libraries,
-    )
+        print(f"[layout] 已为 {anchored} 个关键器件钉锚点", file=sys.stderr)
+
+    class BoardGenerator(Generator):
+        def _anchor_primary_edge(self, parts) -> int:
+            """需求明确要求主控/模组靠板边时，把主模块钉到下板边可用位置。
+
+            只移动没有显式坐标、U 位号、>=16 焊盘的最大器件（通常就是模组）。
+            先避让当前已钉住的连接器/安装孔，再让 TraceForge 围绕它做其余布局；
+            不启动该模式、没有合适候选或找不到无碰撞位置时保持原布局。
+            """
+            if os.environ.get("KICAD_ANCHOR_PRIMARY_EDGE", "0") in {"0", "false", "off"}:
+                return 0
+            b = self.spec.board
+            width, height = float(b.width or 0), float(b.height or 0)
+            if width <= 0 or height <= 0:
+                return 0
+            from traceforge.design.generate import _pad_offsets
+            fixed_boxes, candidates = [], []
+            for p in parts:
+                if p.footprint is None:
+                    continue
+                try:
+                    extent = _part_extent(self, p)
+                except Exception:
+                    continue
+                if p.spec.at is not None:
+                    x, y = p.spec.at
+                    fixed_boxes.append((x + extent[0], y + extent[1], x + extent[2], y + extent[3]))
+                elif (getattr(p.spec, "group", None) != "__holes__"
+                      and getattr(p.spec, "side", "top") != "bottom"
+                      and re.fullmatch(r"U\d+", str(p.spec.ref))
+                      and len(_pad_offsets(p.footprint)) >= 16):
+                    candidates.append((p, extent))
+            if not candidates:
+                return 0
+            primary, extent = max(
+                candidates,
+                key=lambda item: (item[1][2]-item[1][0])*(item[1][3]-item[1][1]),
+            )
+            margin = max(1.0, float(b.margin or 0)) + 0.5
+            x_min, x_max = margin - extent[0], width - margin - extent[2]
+            y = height - margin - extent[3]
+            if x_max < x_min or y + extent[1] < margin:
+                return 0
+            best = None
+            steps = int((x_max - x_min) / 0.5) + 1
+            for i in range(steps):
+                x = x_min + i * 0.5
+                box = (x + extent[0], y + extent[1], x + extent[2], y + extent[3])
+                # 与已钉住的连接器留 0.8mm 组装间隙；不能压到四角安装孔 keepout。
+                if any(box[0] < r[2] + .8 and r[0] < box[2] + .8 and
+                       box[1] < r[3] + .8 and r[1] < box[3] + .8 for r in fixed_boxes):
+                    continue
+                if b.mounting_holes and any(
+                    box[0] < kx + 7.5 and kx < box[2] + 7.5 and box[1] < ky + 7.5 and ky < box[3] + 7.5
+                    for kx, ky in ((0, 0), (width, 0), (0, height), (width, height))
+                ):
+                    continue
+                score = abs((box[0] + box[2]) / 2 - width / 2)
+                if best is None or score < best[0]:
+                    best = (score, x, y)
+            if best is None:
+                print(f"[layout] {primary.spec.ref} 未找到靠板边的无碰撞位置，保持自动布局", file=sys.stderr)
+                return 0
+            primary.spec.at = (_snap_value(best[1]), _snap_value(best[2]))
+            print(
+                f"[layout] 需求要求靠板边：已将 {primary.spec.ref} 钉到下板边 "
+                f"({primary.spec.at[0]:.2f},{primary.spec.at[1]:.2f})",
+                file=sys.stderr,
+            )
+            return 1
+
+        def _place(self, parts):
+            try:
+                self._anchor_primary_edge(parts)
+            except Exception as exc:
+                print(f"[layout] 靠板边约束失败，沿用自动布局：{exc}", file=sys.stderr)
+            placements = super()._place(parts)
+            b = self.spec.board
+            count = sum(p.footprint is not None and p.spec.group != "__holes__" for p in parts)
+            if (b.outline or self.spec.rule_areas or b.layers != 2 or b.panel
+                    or self.spec.diff_pairs or self.spec.length_groups
+                    or os.environ.get("KICAD_ROUTE_RETRY") == "space"
+                    or os.environ.get("KICAD_SPREAD_LAYOUT", "1") in {"0", "false", "off"}
+                    or (layout.weight and (b.width or 0)*(b.height or 0) < layout.threshold*count)):
+                return placements
+            try:
+                return spread_placements(self, parts, placements)
+            except Exception as exc:
+                print(f"[layout] 铺开失败，沿用原布局：{exc}", file=sys.stderr)
+                return placements
+
+    generator = BoardGenerator(spec, build_libraries(libs), kicad_version)
+    result = generator.generate(out, overwrite=True)
+    functions = {(p.ref, pin.number): pin.name for p in spec.parts if p.ref.startswith("U")
+                 for pin in generator.libs.symbol(p.symbol).pins}
+    from placement import local_repair
+    anchors = {p.ref for p in spec.parts if p.at is not None}
+    moved = local_repair(result.pcb, spec, anchors)
+    relocated = place_bypass(result.pcb, spec, fixed, functions)
+    print(f"[layout] 局部避让 {moved}，去耦定位 {list(relocated)}", file=sys.stderr)
     route_result = None
     if route:
-        from traceforge.kicad.route import RouteOptions, route_board
-
-        route_result = route_board(
-            result.pcb,
-            RouteOptions(time_limit=60, repair_time=60),
-        )
+        plane = spec.board.ground_plane if spec.board.layers == 2 else None
+        grid = 0.15 if os.environ.get("KICAD_ROUTE_RETRY") == "fine" else 0.2
+        if layout.weight and not os.environ.get("KICAD_ROUTE_RETRY"):
+            try:
+                info, changes = propose(read_board(result.pcb), spec, fixed, layout, functions)
+                trial.update(info=info)
+                if changes:
+                    trial.update(original=Path(result.pcb).read_bytes(), changes=changes, plane=plane, grid=grid)
+                    print(f"[layout] 完成：分散代价生效（slack={info['slack']:.0f}mm²/器件），"
+                          f"候选移动 {len(changes)} 个器件", file=sys.stderr)
+            except Exception as exc:
+                print(f"[layout] 候选搜索失败，保留基准布局：{exc}", file=sys.stderr)
+                trial.update(info=dict(weight=layout.weight, reason="failed"))
+        route_result = route_board(result.pcb, plane, grid)
     # 补项目级库表：KiCad 打开工程时才能解析自建库（否则 ERC 报 lib_symbol_issues）
     try:
         moved_refs = move_mounting_hole_refs_to_fab(Path(result.pcb))
@@ -502,7 +836,7 @@ def build_direct(design: Path, out: Path, *, route: bool, kicad_version: int, li
             for issue in result.issues
         ],
         "stats": result.stats,
-        "route": route_result.to_dict() if route_result else None,
+        "route": route_result,
     }
 
 
@@ -515,6 +849,32 @@ def build_cli(design: Path, out: Path, *, route: bool, check: bool, traceforge: 
     result = run(command, cwd=HERE, env=env, timeout=600)
     result["kind"] = "cli"
     return result
+
+
+def adapt_wroom_drills(pcb: Path) -> int:
+    """Apply the existing JLCPCB adjustment only to the specified module's thermal pads."""
+    from traceforge import sexpr
+    from traceforge.sexpr import Sym, find, find_all, value
+    from layout_rules import WROOM
+
+    root = sexpr.parse(pcb.read_text(encoding="utf-8"))
+    count = 0
+    for fp in find_all(root, "footprint"):
+        if str(fp[1]) != WROOM:
+            continue
+        for pad in find_all(fp, "pad"):
+            if list(map(str, pad[1:4])) != ["41", "thru_hole", "circle"]:
+                continue
+            if str(value(pad, "property")) != "pad_prop_heatsink":
+                continue
+            size, drill = find(pad, "size"), find(pad, "drill")
+            if (size and drill and len(drill) == 2 and
+                    [float(str(n)) for n in size[1:]] == [0.6, 0.6] and float(str(drill[1])) == 0.2):
+                drill[1] = Sym("0.3")
+                count += 1
+    if count:
+        pcb.write_text(sexpr.dumps(root), encoding="utf-8")
+    return count
 
 
 def main() -> int:
@@ -531,6 +891,14 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    started = time.monotonic()
+    from layout_search import Settings, number
+    layout = Settings.read()
+    budget = number("KICAD_LAYOUT_BUDGET_SECONDS", 600, 3600)
+    # Older installations may contain the former on-disk spread patch.
+    # Disable it in this process before importing traceforge.design.generate.
+    os.environ["KICAD_SPREAD_COST"] = "0"
+    trial = {}
     design = args.design.resolve()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -571,7 +939,7 @@ def main() -> int:
     build: dict
     try:
         print("[1/5] build: direct Traceforge API")
-        build = build_direct(design, out, route=not args.no_route, kicad_version=9, libs=libs)
+        build = build_direct(design, out, route=not args.no_route, kicad_version=9, libs=libs, layout=layout, trial=trial)
     except Exception as exc:  # noqa: BLE001 - fallback is intentional
         print(f"direct build failed: {exc}", file=sys.stderr)
         traceforge = find_traceforge()
@@ -598,7 +966,7 @@ def main() -> int:
     report["steps"].append(build)
     print(json.dumps(build, ensure_ascii=False, indent=2)[:6000])
 
-    sch = first_file(out, ".kicad_sch")
+    sch = Path(build["schematic"]) if build.get("schematic") else first_file(out, ".kicad_sch")
     pcb = first_file(out, ".kicad_pcb")
     if not sch or not pcb:
         print("ERROR: build did not produce .kicad_sch/.kicad_pcb", file=sys.stderr)
@@ -610,14 +978,11 @@ def main() -> int:
     report["files"]["schematic"] = str(sch)
     report["files"]["pcb"] = str(pcb)
 
-    if args.fix_small_drills:
-        pcb_text = pcb.read_text(encoding="utf-8", errors="replace")
-        patched = pcb_text.count("(drill 0.2)")
+    from traceforge.design.spec import load_spec
+    spec = load_spec(design)
+    if args.fix_small_drills and spec.fab == "jlcpcb":
+        patched = adapt_wroom_drills(pcb)
         if patched:
-            pcb.write_text(
-                pcb_text.replace("(drill 0.2)", "(drill 0.3)"),
-                encoding="utf-8",
-            )
             report["patched_small_drills"] = patched
             print(f"patched {patched} 0.2mm drills to 0.3mm (WROOM thermal vias)")
 
@@ -627,38 +992,149 @@ def main() -> int:
     gerber = out / "gerber"
     gerber_arg = str(gerber) + os.sep
 
-    steps = [
-        ("ERC", [str(kicad_cli), "sch", "erc", str(sch), "-o", str(erc)]),
-        ("DRC", [str(kicad_cli), "pcb", "drc", str(pcb), "-o", str(drc)]),
-        ("netlist", [str(kicad_cli), "sch", "export", "netlist", str(sch), "-o", str(netlist)]),
-    ]
-    if not args.skip_gerber:
-        steps.append(
-            ("gerber", [str(kicad_cli), "pcb", "export", "gerbers", str(pcb), "-o", gerber_arg])
-        )
-
-    for index, (name, command) in enumerate(steps, start=2):
-        print(f"[{index}/5] {name}: {' '.join(command)}")
+    from quality import audit
+    from schematic_review import review_sheets
+    sheet = review_sheets(sch, spec)
+    parity_file = pcb.with_suffix(".drc.json")
+    refill_args = ["--refill-zones", "--save-board"] if supports_zone_save(kicad_cli) else []
+    def check(name, args_cli, output):
+        command = [str(kicad_cli), *args_cli, "-o", str(output)]
+        print(f"[check] {name}: {' '.join(command)}")
         result = run(command, cwd=out, env=env, timeout=300)
         result["name"] = name
-        report["steps"].append(result)
-        if result["stdout"]:
-            print(result["stdout"])
-        if result["returncode"] != 0:
-            print(result["stderr"], file=sys.stderr)
-        report["files"][name] = str(
-            {"ERC": erc, "DRC": drc, "netlist": netlist, "gerber": gerber}[name]
-        )
+        if result["returncode"] != 0 or not output.is_file():
+            raise RuntimeError(f"{name} failed: {result['stderr'] or result['stdout']}")
+        report["files"][name] = str(output)
+        return result
 
+    report["steps"].append(check("ERC", ["sch", "erc", str(sch)], erc))
+    report["steps"].append(check("netlist", ["sch", "export", "netlist", str(sch)], netlist))
+
+    def evaluate():
+        if not refill_args:
+            refill_with_pcbnew(kicad_cli, pcb, env)
+        parity_file.unlink(missing_ok=True)
+        step = check("parity", ["pcb", "drc", "--schematic-parity", *refill_args,
+                                "--format", "json", str(pcb)], parity_file)
+        data = json.loads(parity_file.read_text(encoding="utf-8"))
+        return step, data, audit(spec, pcb, netlist, data)
+
+    from layout_trials import measure, choose, route_trial
+    parity, drc_data, quality = evaluate()
+    info = trial.get("info", dict(weight=layout.weight, reason="disabled" if not layout.weight else "skipped"))
+    base = measure("reference", pcb, quality, drc_data)
+    info.update(selected="reference", candidates=[base])
+    if trial.get("changes") and build["kind"] == "direct":
+        reference = pcb.read_bytes()
+        use_trial = False
+        try:
+            # Respect the caller's compile deadline; leave time for refill, checks and export.
+            remaining = budget - (time.monotonic()-started) - 20
+            if remaining < 10:
+                info["reason"] = "budget"
+            else:
+                # Use a finer escape grid for physical clearance faults. Opens alone
+                # do not justify shrinking every routing cell.
+                physical = {"shorting_items", "solder_mask_bridge", "clearance"}
+                grid = .15 if physical.intersection(base["violations"]) else trial["grid"]
+                info["trialGridMm"] = grid
+                routed, route_data = route_trial(pcb, trial["original"], trial["changes"],
+                                                 trial["plane"], grid, remaining)
+                pcb.write_bytes(routed)
+                if args.fix_small_drills and spec.fab == "jlcpcb":
+                    if adapt_wroom_drills(pcb) != report.get("patched_small_drills", 0):
+                        raise ValueError("Inconsistent thermal drill count")
+                alt_step, alt_drc, alt_q = evaluate()
+                alternative = measure("adaptive", pcb, alt_q, alt_drc)
+                info["candidates"].append(alternative)
+                use_trial, info["reason"] = choose(base, alternative, quality, alt_q)
+                if use_trial:
+                    parity, drc_data, quality = alt_step, alt_drc, alt_q
+                    build["route"] = route_data
+                    info.update(selected="adaptive", moved=sorted(trial["changes"]))
+        except subprocess.TimeoutExpired:
+            info["reason"] = "budget"
+        except Exception as exc:
+            print(f"[layout] 候选校验失败，保留基准布局：{exc}", file=sys.stderr)
+            info["reason"] = "failed"
+        finally:
+            if not use_trial:
+                pcb.write_bytes(reference)
+                parity_file.write_text(json.dumps(drc_data, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"[layout] 完成：选用 {info['selected']}，依据 {info['reason']}", file=sys.stderr)
+    if (info.get("proposals") and build["kind"] == "direct"
+            and budget - (time.monotonic()-started) > 20):
+        from layout_labels import improves, tidy
+        original = pcb.read_bytes()
+        retain = False
+        try:
+            labels = tidy(pcb, drc_data, {p.ref for p in spec.parts if p.at is not None})
+            if labels:
+                step, checked, revised = evaluate()
+                if (improves(drc_data, checked) and revised["issues"] == quality["issues"]
+                        and revised["planes"] == quality["planes"] and revised["bypass"] == quality["bypass"]):
+                    selected = next(i for i in info["candidates"] if i["name"] == info["selected"])
+                    measured = measure(info["selected"], pcb, revised, checked)
+                    if all(measured[k] == selected[k] for k in ("lengthMm", "vias", "narrowMm")):
+                        info.update(labels=labels, warningsBeforeLabels=selected["warnings"])
+                        selected.update(measured)
+                        parity, drc_data, quality = step, checked, revised
+                        retain = True
+        except Exception as exc:
+            print(f"[layout] 位号调整失败，保留原位号：{exc}", file=sys.stderr)
+        finally:
+            if not retain:
+                pcb.write_bytes(original)
+                parity_file.write_text(json.dumps(drc_data, ensure_ascii=False, indent=2), encoding="utf-8")
+    quality["layout"] = info
+    report["steps"].append(parity)
+    violations, missing = drc_data["violations"], drc_data["unconnected_items"]
+    # Keep the human report for downloads and precise local repair. Count parity separately.
+    lines = [f"** Found {len(violations)} DRC violations **"]
+    for group, rows in (("violations", violations), ("unconnected pads", missing)):
+        if group != "violations":
+            lines.append(f"** Found {len(rows)} {group} **")
+        for row in rows:
+            lines.append(f"[{row['type']}]: {row['description']}; {row['severity']}")
+            for item in row.get("items", []):
+                lines.append(f"    @{item.get('pos')}: {item['description']}")
+    drc.write_text("\n".join(lines), encoding="utf-8")
+    report["files"]["DRC"] = str(drc)
     checks = parse_checks(erc, drc)
+    checks["drc_errors"] = sum(r["severity"] == "error" for r in violations + missing)
+    checks["drc_warnings"] = sum(r["severity"] == "warning" for r in violations + missing)
+    if None in checks.values():
+        raise RuntimeError("Incomplete KiCad ERC/DRC report")
     report["checks"] = checks
-    build_ok = build.get("returncode", 0) == 0
-    checks_ok = (
-        checks["erc_errors"] == 0
-        and checks["drc_errors"] == 0
-        and checks["unconnected_pads"] == 0
-    )
-    report["ok"] = build_ok and checks_ok
+    for finding in build.get("issues", []):
+        if finding.get("severity") == "error":
+            quality["issues"].append(dict(code="BUILD_ERROR", target="PCB", detail=finding["message"]))
+    if report.get("patched_small_drills"):
+        quality["notes"].append(dict(code="THERMAL_DRILL", target="ESP32-S3-WROOM-1",
+                                    detail=f"按 JLCPCB 规则调整 41 脚的 {patched} 处散热孔，从 0.2 到 0.3 mm，需复核工艺"))
+    if build.get("kind") != "direct":
+        quality["issues"].append(dict(code="FALLBACK", target="PCB", detail="备用编译未执行完整布局约束，需重新生成"))
+    quality["drcTypes"] = [r["type"] for r in violations + missing if r["severity"] == "error"]
+    from importlib.metadata import version
+    import hashlib
+    quality["build"] = dict(kicad=drc_data.get("kicad_version"), traceforge=version("traceforge-pcb"),
+                            inputSha256=hashlib.sha256(design.read_bytes()).hexdigest(),
+                            retry=os.environ.get("KICAD_ROUTE_RETRY") or "initial",
+                            refill="cli" if refill_args else "pcbnew")
+    report["elapsedSeconds"] = round(time.monotonic()-started, 2)
+    report["quality"] = quality
+    report["ok"] = (build.get("returncode", 0) == 0 and not quality["issues"]
+                    and not any(checks[k] for k in ("erc_errors", "drc_errors", "unconnected_pads")))
+    from quality_score import score
+    score(quality, spec, checks, drc_data, sheet, report["ok"])
+    (out / "quality.json").write_text(json.dumps(quality, ensure_ascii=False, indent=2), encoding="utf-8")
+    if not args.skip_gerber and report["ok"]:
+        result = run([str(kicad_cli), "pcb", "export", "gerbers", str(pcb), "-o", gerber_arg],
+                     cwd=out, env=env, timeout=300)
+        report["steps"].append(result)
+        if result["returncode"]:
+            raise RuntimeError(f"Gerber failed: {result['stderr']}")
+        report["files"]["gerber"] = str(gerber)
     (out / "report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
@@ -676,4 +1152,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-

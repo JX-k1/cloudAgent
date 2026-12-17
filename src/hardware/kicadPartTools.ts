@@ -85,6 +85,7 @@ function candidatePayload(candidate: PartCandidate) {
     libId: candidate.libId,
     name: candidate.name,
     description: candidate.description,
+    ...(candidate.datasheet ? { datasheet: candidate.datasheet } : {}),
     ...(reference?.description && reference.description !== candidate.description
       ? { catalogDescription: reference.description }
       : {}),
@@ -160,7 +161,7 @@ export function searchPartsTool(query: string, limit = 5, minPins = 0): string {
       results: [],
       hint:
         mountingHint ||
-        "库里没有命中。换更宽的类别词重试（例如 INMP441 → MEMS microphone，USB-C → usb receptacle），或直接用通用件。",
+        "库里没有命中。换更宽的类别词重试（例如具体型号 → MEMS microphone、USB-C → usb receptacle），或直接用通用件。",
       ...(mountingHint ? {} : { maybe: suggestParts(text, 5) }),
     });
   }
@@ -260,7 +261,7 @@ export async function searchPartsMergedTool(
   if (!candidates.length && !(payload.networkResults as unknown[] | undefined)?.length) {
     payload.hint =
       mountingHint ||
-      "库里没有命中。换更宽的类别词重试（例如 INMP441 → MEMS microphone，USB-C → usb receptacle），或直接用通用件。";
+      "库里没有命中。换更宽的类别词重试（例如具体型号 → MEMS microphone、USB-C → usb receptacle），或直接用通用件。";
     if (!mountingHint) payload.maybe = suggestParts(text, 5);
     return JSON.stringify(payload);
   }

@@ -1,9 +1,9 @@
 # tscircuit + kicad-mcp 方案评估
 
 > 评估对象：**tscircuit 定义/迭代电路 → 导出 KiCad 项目/库 → kicad-mcp 让 AI 做最终布局微调/制造文件**
-> 对比基线：[kicad-backend-driven-plan.md](kicad-backend-driven-plan.md)（IR + KiCad 官方工具链后端）
+> 对比基线：[kicad-backend-driven-plan.md](../kicad-backend-driven-plan.md)（IR + KiCad 官方工具链后端）
 > 日期：2026-11-20 ｜ 环境：KiCad 10.0.8 ｜ `circuit-json-to-kicad` 0.0.252
-> 选型更新：已确定使用 **mixelpixx/KiCAD-MCP-Server v2.9.0**；headless SWIG POC 与接入计划见 [mixelpixx-kicad-integration-p0.md](mixelpixx-kicad-integration-p0.md)。
+> 选型更新：已确定使用 **mixelpixx/KiCAD-MCP-Server v2.9.0**；headless SWIG POC 与接入计划见 [mixelpixx-kicad-integration-p0.md](../mixelpixx-kicad-integration-p0.md)。
 
 ---
 
@@ -118,7 +118,7 @@
 - 中文 Windows 需要 `PYTHONUTF8=1`，否则 Python 子进程读 kicad-cli 输出会报 GBK `UnicodeDecodeError`；
 - `refill_zones` 在 SWIG 下有 segfault 风险，灌铜改用 `kicad-cli pcb drc --refill-zones --save-board`。
 
-详细记录见 [mixelpixx-kicad-integration-p0.md](mixelpixx-kicad-integration-p0.md)。
+详细记录见 [mixelpixx-kicad-integration-p0.md](../mixelpixx-kicad-integration-p0.md)。
 
 ---
 
@@ -216,7 +216,7 @@ tscircuit core + `circuit-json-to-kicad` + kicad-mcp + KiCad + Node/Python，五
 
 ### P0：在让 AI 碰布局之前，先加“导出验收门”（1–2 周）
 
-1. **明确 kicad-mcp 选型**：已选定 `mixelpixx` v2.9.0；POC 通过，接入计划见 [mixelpixx-kicad-integration-p0.md](mixelpixx-kicad-integration-p0.md)。
+1. **明确 kicad-mcp 选型**：已选定 `mixelpixx` v2.9.0；POC 通过，接入计划见 [mixelpixx-kicad-integration-p0.md](../mixelpixx-kicad-integration-p0.md)。
 2. **导出后强制四道检查**：
    - **G1 可解析**：`kicad-cli sch export netlist` / `pcb drc` 退出码 0；
    - **G2 网表等价**：Circuit JSON 的连接关系 vs KiCad 导出网表，按 pin-set 比较（不是只看 DRC）；

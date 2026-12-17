@@ -14,6 +14,7 @@ import {
   type HardwareProjectRow,
 } from "../db/hardware";
 import { createHardwareJob, getLatestHardwareJob } from "../db/hardwareJobs";
+import { resolveModelConfigForUser } from "../db/modelConfigs";
 import { getProduct, isProductArchived } from "../db/products";
 import type { RequirementBrief } from "../server/services/requirementBrief";
 import {
@@ -21,6 +22,18 @@ import {
   isHardwareScopeClean,
   stripSoftwareDeliverables,
 } from "./requirementScope";
+
+/**
+ * 本次硬件任务要用的模型标识：显式传入优先（接口带 modelConfigId 时），
+ * 否则用用户选择的硬件设计模型，最后回退管理员默认。
+ */
+async function resolveJobModel(
+  userId: number,
+  explicit?: string | null,
+): Promise<string | null> {
+  if (explicit !== undefined) return explicit;
+  return (await resolveModelConfigForUser(userId, "hardware"))?.modelName ?? null;
+}
 
 export class HardwareChatError extends Error {
   status: number;
@@ -245,6 +258,8 @@ export async function startHardwareDesignFromBrief(input: {
    * 默认 false：项目已有版本时只复用现有结果，不再烧 token 生成一遍。
    */
   force?: boolean;
+  /** 显式指定的模型标识；不传则用用户的硬件设计模型 / 管理员默认 */
+  model?: string | null;
 }): Promise<StartHardwareResult> {
   assertConversationHardwareEnabled();
   const conversation = await getConversation(input.userId, input.conversationId);
@@ -302,6 +317,7 @@ export async function startHardwareDesignFromBrief(input: {
         conversationId: input.conversationId,
         kind: "generate",
         prompt,
+        model: await resolveJobModel(input.userId, input.model),
       });
     }
   }
@@ -338,6 +354,8 @@ export async function enqueueHardwareRevise(input: {
   project: HardwareProjectRow;
   instruction: string;
   conversationId?: number | null;
+  /** 显式指定的模型标识；不传则用用户的硬件设计模型 / 管理员默认 */
+  model?: string | null;
 }): Promise<{ jobId: number }> {
   const instruction = input.instruction.trim().slice(0, 2000);
   if (!instruction) throw new HardwareChatError(400, "缺少修改要求");
@@ -356,6 +374,7 @@ export async function enqueueHardwareRevise(input: {
     kind: "revise",
     prompt: basePrompt,
     instruction,
+    model: await resolveJobModel(input.userId, input.model),
   });
 
   return { jobId: job.id };

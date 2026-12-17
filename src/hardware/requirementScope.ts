@@ -138,7 +138,7 @@ export function isHardwareScopeClean(text: string): boolean {
 
 /** 附加在硬件生成任务里的范围说明，避免设计模型按软件需求去规划功能块 */
 export const HARDWARE_SCOPE_NOTE =
-  "【范围说明】本任务只做硬件设计：原理图、PCB、BOM 与制造文件；固件、网页、App、云端等软件不在本次范围，相关功能只体现为接口、按键与器件选型。";
+  "【范围说明】本任务只做硬件设计：原理图、PCB、BOM 与制造文件；固件、网页、App、云端等软件不在本次范围，相关功能只体现为对外接口与器件选型。";
 
 /** 文本里是否含明显软件产物（用于判断是否需要收窄） */
 export function hasSoftwareDeliverable(text: string): boolean {

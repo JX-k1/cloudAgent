@@ -1,6 +1,5 @@
 import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool } from "./connection";
-import { getModuleChipById } from "./moduleChips";
 
 export interface ProductTemplateRow {
   id: number;
@@ -40,13 +39,10 @@ export interface ProductTemplateRow {
   source_user_id: number | null;
   derived_at: string | null;
   prompt: string;
-  module_chip_id: number | null;
   sort_order: number;
   enabled: number;
   created_at: string;
   updated_at: string;
-  module_chip_name?: string | null;
-  module_chip_type?: string | null;
 }
 
 export interface ProductTemplateInput {
@@ -80,7 +76,6 @@ export interface ProductTemplateInput {
   sourceProductId?: number | null;
   sourceUserId?: number | null;
   prompt?: string;
-  moduleChipId?: number | null;
   sortOrder?: number;
   enabled?: boolean;
 }
@@ -91,7 +86,6 @@ const DEFAULT_TEMPLATES: Array<{
   tag: string;
   description: string;
   prompt: string;
-  chipName?: string;
 }> = [
   {
     name: "智能温控器",
@@ -100,7 +94,6 @@ const DEFAULT_TEMPLATES: Array<{
     description: "温度采集、OLED 显示与继电器控制，适合第一次做完整产品。",
     prompt:
       "做一个桌面智能温控器：STM32F103 采集 DS18B20 温度，OLED 显示当前温度和设定值，继电器控制加热器，支持按键设定目标温度。请给出固件和配套电路。",
-    chipName: "STM32F103C8T6",
   },
   {
     name: "环境监测节点",
@@ -109,7 +102,6 @@ const DEFAULT_TEMPLATES: Array<{
     description: "温湿度采集、Wi-Fi 上报与低功耗设计，适合物联网场景。",
     prompt:
       "设计一个 Wi-Fi 环境监测节点：ESP32 采集温湿度和光照，定期上报到 MQTT，支持 OTA 升级，使用锂电池供电。请给出固件、电路和供电方案。",
-    chipName: "ESP32",
   },
   {
     name: "电机驱动板",
@@ -118,7 +110,6 @@ const DEFAULT_TEMPLATES: Array<{
     description: "三相驱动、电流采样与保护逻辑，软硬件协同调试。",
     prompt:
       "设计一块三相电机驱动板：使用 DRV8313 驱动无刷电机，主控 ESP32-S3，支持 PWM 调速、电流采样和过流保护，并生成对应的测试固件。",
-    chipName: "ESP32-S3",
   },
   {
     name: "AI 玩具机械狗",
@@ -128,7 +119,6 @@ const DEFAULT_TEMPLATES: Array<{
       "ESP32-S3 四足机械狗：12 路舵机、IMU 姿态、超声避障和手机遥控，适合做 AI 玩具原型。",
     prompt:
       "做一个 ESP32-S3 的 AI 玩具机械狗：四条腿各 3 个舵机（共 12 路 PWM），MPU6050 做姿态平衡，超声波避障，OLED 表情眼睛，支持 Wi-Fi/蓝牙手机遥控和预设动作（坐下、握手、前进、转向）。使用 2 节 18650 或锂电池供电。请给出固件、舵机驱动与电源电路方案，以及结构件和步态设计建议。",
-    chipName: "ESP32S3",
   },
   {
     name: "USB 电源板",
@@ -282,20 +272,9 @@ function serialize(value: unknown): string {
   }
 }
 
-async function assertChip(moduleChipId: number | null): Promise<void> {
-  if (moduleChipId == null) return;
-  const chip = await getModuleChipById(moduleChipId);
-  if (!chip) throw new Error("目标芯片/模块不存在");
-}
-
-const SELECT_WITH_CHIP = `
-  SELECT t.*, mc.name AS module_chip_name, mc.type AS module_chip_type
-    FROM product_templates t
-    LEFT JOIN module_chips mc ON mc.id = t.module_chip_id`;
-
 export async function listProductTemplates(): Promise<ProductTemplateRow[]> {
   const [rows] = await getPool().execute(
-    `${SELECT_WITH_CHIP}
+    `SELECT t.* FROM product_templates t
       WHERE t.enabled = 1 AND t.status = 'published'
       ORDER BY t.sort_order ASC, t.id ASC`,
   );
@@ -304,7 +283,7 @@ export async function listProductTemplates(): Promise<ProductTemplateRow[]> {
 
 export async function listAllProductTemplates(): Promise<ProductTemplateRow[]> {
   const [rows] = await getPool().execute(
-    `${SELECT_WITH_CHIP}
+    `SELECT t.* FROM product_templates t
       ORDER BY t.sort_order ASC, t.id ASC`,
   );
   return rows as ProductTemplateRow[];
@@ -314,7 +293,7 @@ export async function getProductTemplateById(
   id: number,
 ): Promise<ProductTemplateRow | null> {
   const [rows] = await getPool().execute(
-    `${SELECT_WITH_CHIP} WHERE t.id = ?`,
+    `SELECT t.* FROM product_templates t WHERE t.id = ?`,
     [id],
   );
   return (rows as ProductTemplateRow[])[0] || null;
@@ -325,7 +304,8 @@ export async function getPublishedProductTemplate(
   id: number,
 ): Promise<ProductTemplateRow | null> {
   const [rows] = await getPool().execute(
-    `${SELECT_WITH_CHIP} WHERE t.id = ? AND t.enabled = 1 AND t.status = 'published' LIMIT 1`,
+    `SELECT t.* FROM product_templates t
+      WHERE t.id = ? AND t.enabled = 1 AND t.status = 'published' LIMIT 1`,
     [id],
   );
   return (rows as ProductTemplateRow[])[0] || null;
@@ -336,9 +316,6 @@ export async function createProductTemplate(
 ): Promise<ProductTemplateRow> {
   const name = normalizeName(input.name, true);
   const prompt = normalizePrompt(input.prompt, true);
-  const moduleChipId =
-    input.moduleChipId == null ? null : Number(input.moduleChipId);
-  await assertChip(moduleChipId);
   const status = normalizeStatus(input.status);
   const sourceProductId =
     input.sourceProductId == null ? null : Number(input.sourceProductId);
@@ -353,8 +330,8 @@ export async function createProductTemplate(
         version, status, reference_mode, description, cover_url, highlights_json,
         gallery_json, acceptance_json, faq_json, tags_json, author, published_at,
         demo_product_id, source_product_id, source_user_id, derived_at,
-        prompt, module_chip_id, sort_order, enabled)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        prompt, sort_order, enabled)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       name,
       normalizeIcon(input.icon),
@@ -388,7 +365,6 @@ export async function createProductTemplate(
       sourceUserId,
       sourceProductId ? new Date() : null,
       prompt,
-      moduleChipId,
       normalizeSortOrder(input.sortOrder),
       input.enabled === false ? 0 : 1,
     ],
@@ -519,13 +495,6 @@ export async function updateProductTemplate(
     sets.push("prompt = ?");
     params.push(normalizePrompt(input.prompt, true));
   }
-  if (input.moduleChipId !== undefined) {
-    const moduleChipId =
-      input.moduleChipId == null ? null : Number(input.moduleChipId);
-    await assertChip(moduleChipId);
-    sets.push("module_chip_id = ?");
-    params.push(moduleChipId);
-  }
   if (input.sortOrder !== undefined) {
     sets.push("sort_order = ?");
     params.push(normalizeSortOrder(input.sortOrder));
@@ -562,7 +531,6 @@ export function buildProductTemplateSnapshot(template: ProductTemplateRow) {
     category: template.category,
     categoryLabel: template.category_label,
     productFamily: template.product_family,
-    moduleChipId: template.module_chip_id,
     capabilities: normalizeJsonArray(template.capabilities_json),
     constraints: normalizeJsonObject(template.constraints_json),
     brief: normalizeJsonObject(template.brief_json),
@@ -716,35 +684,20 @@ export async function ensureProductTemplates(): Promise<void> {
   await ensureFeaturedTemplates();
 }
 
-async function findChipId(name?: string): Promise<number | null> {
-  if (!name) return null;
-  const normalized = name.toLowerCase().replace(/[\s_-]/g, "");
-  const [rows] = await getPool().execute(
-    `SELECT id FROM module_chips
-      WHERE LOWER(REPLACE(REPLACE(REPLACE(name, '-', ''), '_', ''), ' ', '')) = ?
-      LIMIT 1`,
-    [normalized],
-  );
-  const row = (rows as Array<{ id: number }>)[0];
-  return row?.id ?? null;
-}
-
 async function insertTemplate(
   template: (typeof DEFAULT_TEMPLATES)[number],
   sortOrder: number,
 ): Promise<void> {
-  const moduleChipId = await findChipId(template.chipName);
   await getPool().execute(
     `INSERT INTO product_templates
-       (name, icon, tag, description, prompt, module_chip_id, sort_order, enabled)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+       (name, icon, tag, description, prompt, sort_order, enabled)
+     VALUES (?, ?, ?, ?, ?, ?, 1)`,
     [
       template.name,
       template.icon,
       template.tag,
       template.description,
       template.prompt,
-      moduleChipId,
       sortOrder,
     ],
   );

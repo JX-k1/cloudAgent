@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HardwareQualityReport from "@/components/hardware/HardwareQualityReport.vue";
 import { computed, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import { errMsg } from "@/api/client";
@@ -71,7 +72,7 @@ const files = computed(() => {
   if (!result) return staticFiles;
   return [
     { label: "KiCad 工程", note: "动态生成", href: result.files.project },
-    { label: "Gerber + drill", note: `${result.metrics.gerberFiles} 个制造文件`, href: result.files.gerber },
+    ...(result.files.gerber ? [{ label: "Gerber", note: `${result.metrics.gerberFiles} 个制造文件`, href: result.files.gerber }] : []),
     { label: "网表", note: "KiCad netlist", href: result.files.netlist },
     { label: "PCB 图片", note: "3D render PNG", href: result.files.pcb },
     { label: "原理图 SVG", note: "矢量图，可放大", href: result.files.schematic },
@@ -90,7 +91,7 @@ const projectHref = computed(
   () => dynamic.value?.files.project || "/kicad/b2-compact/kicad-project.zip",
 );
 const gerberHref = computed(
-  () => dynamic.value?.files.gerber || "/kicad/b2-compact/gerber.zip",
+  () => dynamic.value ? dynamic.value.files.gerber : "/kicad/b2-compact/gerber.zip",
 );
 const netlistHref = computed(
   () => dynamic.value?.files.netlist || "/kicad/b2-compact/netlist.net",
@@ -171,7 +172,7 @@ onMounted(async () => {
       </div>
       <div class="kicad-actions">
         <a class="kicad-btn primary" :href="projectHref" download>下载 KiCad 工程</a>
-        <a class="kicad-btn" :href="gerberHref" download>下载 Gerber</a>
+        <a v-if="gerberHref" class="kicad-btn" :href="gerberHref" download>下载 Gerber</a>
         <RouterLink class="kicad-btn ghost" to="/">返回首页</RouterLink>
       </div>
     </header>
@@ -215,8 +216,8 @@ onMounted(async () => {
           <span class="kicad-spinner" /> 正在生成并跑 ERC/DRC...
         </span>
         <span v-else-if="error" class="kicad-dynamic-error">{{ error }}</span>
-        <span v-else-if="dynamic" class="kicad-dynamic-ok">
-          已生成 · {{ dynamic.metrics.parts }} 器件 · DRC {{ dynamic.metrics.drcErrors }} error
+        <span v-else-if="dynamic" :class="dynamic.ok ? 'kicad-dynamic-ok' : 'kicad-dynamic-error'">
+          {{ dynamic.ok ? '检查通过' : '仅供诊断' }} · {{ dynamic.metrics.parts }} 器件 · DRC {{ dynamic.metrics.drcErrors }} error
         </span>
       </div>
     </details>
@@ -228,6 +229,7 @@ onMounted(async () => {
       </div>
     </section>
 
+    <HardwareQualityReport v-if="dynamic?.quality" :quality="dynamic.quality" :href="dynamic.files.quality" />
     <div class="kicad-banner">
       <strong>{{ dynamic ? "动态产物" : "实测产物" }}</strong>
       <span>{{ bannerText }}</span>

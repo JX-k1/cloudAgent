@@ -85,12 +85,17 @@ ENV NODE_ENV=production \
     KICAD_POC_PYTHON=/opt/kicad-gen-venv/bin/python \
     KICAD_CLI=/usr/bin/kicad-cli
 
-EXPOSE 3000 3011 3012
+EXPOSE 3000 3012
 
 # 额外库（data/kicad-curated）在 compose 里被 kicad_curated 卷挂载，
 # 卷已存在时镜像里的新库不会自动出现；构建期留一份内置副本，启动时由 entrypoint 合并。
 RUN mkdir -p /opt/kicad-curated-builtin \
     && if [ -d data/kicad-curated ]; then cp -a data/kicad-curated/. /opt/kicad-curated-builtin/; fi
+
+# 构建期自检：自建模组封装 1 脚方向 / 符号-封装编号不一致时构建直接失败，坏库进不了镜像。
+# （SU-03T 曾因 1 脚上下镜像导致整批板子焊上去引脚全反）
+RUN node scripts/check-curated-lib.mjs /opt/kicad-curated-builtin
+
 COPY deploy/kicad-app/entrypoint.sh /usr/local/bin/kicad-entrypoint.sh
 RUN chmod +x /usr/local/bin/kicad-entrypoint.sh
 

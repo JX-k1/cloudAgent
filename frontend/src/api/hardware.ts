@@ -189,6 +189,35 @@ export async function downloadHardwareArtifact(
   return { blob: res.data, filename };
 }
 
+export type HardwareJobAttemptKind = "design" | "issues";
+
+/**
+ * 下载失败任务留下的设计草稿（design）或未解决清单（issues）。
+ * 这类文件没有通过器件/网络校验，只供查看与手工接续，不能当设计版本下单。
+ */
+export async function downloadJobAttemptArtifact(
+  jobId: number,
+  kind: HardwareJobAttemptKind,
+): Promise<string> {
+  const res = await http.get<Blob>(`/hardware/jobs/${jobId}/attempt/${kind}`, {
+    responseType: "blob",
+    timeout: 60000,
+  });
+  const disposition = String(res.headers["content-disposition"] || "");
+  const plainMatch = disposition.match(/filename="([^"]+)"/i);
+  const filename =
+    plainMatch?.[1] || (kind === "design" ? `design-${jobId}.yaml` : `unresolved-${jobId}.txt`);
+  const url = URL.createObjectURL(res.data);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+  return filename;
+}
+
 export interface SendToKicadResult {
   path: string | null;
   files: number;
@@ -218,6 +247,8 @@ export interface HardwareModelOptions {
   models: string[];
   defaultModel: string;
   labels?: Record<string, string>;
+  /** 当前用户选择的模型配置 ID（null = 跟随默认） */
+  selectedModelConfigId?: number | null;
 }
 
 export async function getHardwareModelOptions(): Promise<HardwareModelOptions> {
@@ -247,21 +278,13 @@ export interface HardwareJobView {
   phase: string | null;
   error: string | null;
   designId: number | null;
+  /** 本次任务使用的模型标识（用户选择 / 后台默认） */
+  model?: string | null;
   result: {
     model?: string;
     usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number } | null;
     durationMs?: number;
-    attempts?: Array<{
-      round: number;
-      action: "initial" | "enlarge-board" | "ai-repair" | "compile-error";
-      board?: string;
-      parts?: number;
-      ercErrors?: number;
-      drcErrors?: number;
-      unconnected?: number;
-      ok?: boolean;
-      error?: string;
-    }>;
+    attempts?: import("./kicadPreview").KicadAttempt[];
     metrics?: {
       parts: number;
       board: { width: number; height: number };
@@ -277,6 +300,12 @@ export interface HardwareJobView {
     /** 未通过 ERC/DRC，返回的是最佳一版 */
     degraded?: boolean;
     warning?: string | null;
+    /** 校验失败时留下的设计草稿/未解决清单（不可下单，仅可下载） */
+    failedArtifact?: {
+      design?: { filename: string; sizeBytes: number } | null;
+      issues?: { filename: string; sizeBytes: number } | null;
+      problems?: string[];
+    } | null;
   } | null;
   createdAt: string;
   updatedAt: string;
@@ -385,6 +414,8 @@ export async function createHardwareJob(
     kind?: "generate" | "revise" | "preview";
     prompt?: string;
     instruction?: string;
+    /** 指定本次使用的模型；不传则用用户选择的硬件设计模型 */
+    modelConfigId?: number | null;
   },
 ): Promise<HardwareJobView> {
   const { data } = await http.post<{ job: HardwareJobView }>(

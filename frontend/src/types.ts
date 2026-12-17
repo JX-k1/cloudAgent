@@ -5,6 +5,8 @@ export interface AuthUser {
   username: string;
   phone: string | null;
   isAdmin: boolean;
+  /** 头像地址（/api/user-media/<key>）；为空表示没上传，前端回退到首字母 */
+  avatarUrl?: string | null;
 }
 
 export interface LoginResult {
@@ -13,21 +15,19 @@ export interface LoginResult {
   username: string;
   phone: string | null;
   isAdmin: boolean;
+  avatarUrl?: string | null;
 }
 
 export interface Conversation {
   id: number;
   user_id?: number;
   title: string;
-  module_chip_id?: number | null;
   product_id?: number | null;
   category: ConversationCategory;
   created_at: string;
   updated_at: string;
   message_count?: number;
   task_count?: number;
-  module_chip_name?: string;
-  module_chip_type?: string;
   isCurrent?: boolean;
 }
 
@@ -35,23 +35,56 @@ export interface MessageRow {
   id?: number;
   role: "human" | "ai" | "system" | string;
   content: string;
+  /** 用户消息携带的附件（图片 / 普通文件） */
+  attachments?: ChatAttachment[] | null;
 }
 
-export interface ModuleChip {
-  id: number;
+/** 对话附件：图片走缩略图，其他文件走下载卡片 */
+export interface ChatAttachment {
+  id: string;
+  kind: "image" | "file";
   name: string;
-  type: "module" | "chip";
-  description?: string | null;
-  sort_order?: number;
-  environment_id?: string | null;
-  capabilities_json?: string[] | null;
-  constraints_json?: Record<string, unknown> | null;
-  keywords?: string | null;
-  priority?: number;
-  enabled?: number;
-  cost_level?: string | null;
-  lifecycle?: string | null;
-  created_at?: string;
+  mime: string;
+  size: number;
+  /** 只读访问地址（/api/chat-attachments/<id>） */
+  url: string;
+}
+
+/** 计划内审查的裁决项（后端从 pendingReviewDecision 解析后下发） */
+export interface TaskReviewItem {
+  category?: string;
+  summary: string;
+  impact?: string;
+  suggestion?: string;
+  path?: string;
+  line?: number;
+}
+
+/** plan_review 的简化选择卡：智能体先尝试代决，确实需要用户取舍时才出现 */
+export interface TaskReviewOption {
+  id: string;
+  label: string;
+  description?: string;
+  recommended?: boolean;
+}
+
+export interface TaskReviewGuide {
+  source: "agent" | "fallback";
+  title: string;
+  summary: string;
+  reason?: string;
+  options: TaskReviewOption[];
+}
+
+/** 总指挥向用户提出的待回答问题，task card 用于把问题原文展示在反馈框上方 */
+export interface TaskPendingQuestion {
+  excerpt: string;
+  fullText?: string;
+  agentName?: string;
+  questionMessageId?: string;
+  runId?: string;
+  workItemId?: string;
+  createdAt?: string;
 }
 
 export interface TaskPhase {
@@ -60,6 +93,14 @@ export interface TaskPhase {
   detail: string;
   level?: string;
   parentLevel?: string;
+  /** 服务端分配的单调序号；重连回放时按它去重，避免阶段重复 */
+  seq?: number;
+  /** 仅 plan_review 阶段：需要用户裁决的审查项 */
+  review?: TaskReviewItem[];
+  /** 仅 plan_review 阶段：面向普通用户的简化选项卡 */
+  reviewGuide?: TaskReviewGuide;
+  /** plan_blocked 等待客户回答时：平台 pendingQuestions 的摘要原文 */
+  questions?: TaskPendingQuestion[];
 }
 
 export type TaskStatus = "pending" | "running" | "completed" | "failed" | "timeout";
@@ -140,8 +181,8 @@ export interface ProductSummary extends Product {
 }
 
 export interface ProductFirmwareArtifact {
-  /** firmware=平台构建的固件；product_json=本服务生成的产品版本 JSON */
-  kind: "firmware" | "product_json" | string;
+  /** firmware=平台构建的固件；product_json=本服务生成的产品版本 JSON；doc/doc_csv=本地生成的协议文档与指令表；doc_manual=生成 JSON 时同步输出的产品说明文档 */
+  kind: "firmware" | "product_json" | "doc" | "doc_csv" | "doc_manual" | string;
   task_id: string;
   task_name: string;
   firmware_link: string | null;
@@ -153,13 +194,19 @@ export interface ProductFirmwareArtifact {
   size_bytes?: number | null;
   /** product_json 才有：下载地址（需 x-auth-token） */
   download_url?: string | null;
+  /** SF 计划交付产物：主件标记与来源 */
+  primary?: boolean;
+  source?: string;
 }
 
 export interface ProductDetail {
   product: Product;
   conversations: Conversation[];
   hardwareProjects: import("./api/hardware").HardwareProject[];
+  /** 只含本地产物（固件链接 / 产品 JSON / 协议文档）；平台 SF 产物另行按需拉取 */
   firmwareArtifacts: ProductFirmwareArtifact[];
+  /** 产品下是否存在已完成的 SF 计划任务（平台产物要到「软件固件」页再拉） */
+  sfFirmwareReady?: boolean;
   images?: ProductImage[];
   requirementBrief?: {
     id: string;
@@ -235,7 +282,6 @@ export interface ProductBriefItem {
   id: string;
   conversationId: number;
   conversationTitle: string;
-  chipName: string | null;
   status: RequirementBriefStatus;
   version: number;
   summary: string;
@@ -307,13 +353,10 @@ export interface ProductTemplate {
   demo_product_id?: number | null;
   source_product_id?: number | null;
   prompt: string;
-  module_chip_id: number | null;
   sort_order: number;
   enabled: number;
   created_at: string;
   updated_at: string;
-  module_chip_name?: string | null;
-  module_chip_type?: string | null;
 }
 
 /** /api/chat SSE 帧 */
@@ -403,13 +446,37 @@ export interface RequirementBrief {
   feasibility?: RequirementFeasibility;
 }
 
+/** 思考过程条目（工具调用等内部动作，不进正文） */
+export interface ThinkingEntry {
+  kind: string;
+  detail: string;
+  names?: string[];
+  /** 前端收到的时间戳，用于展示顺序 */
+  at?: number;
+}
+
 export interface ChatFrame {
   task?: { taskId: string; name: string; description: string };
   phase?: TaskPhase;
+  /** SF 等执行后端的“等待人工”提示（可选，老后端不会发） */
+  action_required?: {
+    taskId: string;
+    kind: string;
+    label?: string;
+    url?: string;
+    /** plan_review：需要用户裁决的审查项 */
+    review?: TaskReviewItem[];
+    /** plan_review：面向普通用户的简化选项卡 */
+    reviewGuide?: TaskReviewGuide;
+    /** plan_blocked：总指挥向用户提出的问题原文 */
+    questions?: TaskPendingQuestion[];
+  };
   task_completed?: { taskId: string; result?: string; firmwareLink?: string };
   task_failed?: { taskId: string; result?: string };
   task_timeout?: { taskId: string; result?: string };
   brief?: RequirementBrief;
+  /** 思考过程：工具调用等内部动作（放在「正在思考」面板里，不拼进正文） */
+  thinking?: ThinkingEntry;
   /** 服务端阶段提示：brief=正在生成需求简报，brief_update=正在更新需求简报 */
   status?: string;
   /** 对话内硬件设计：新建或开始一次修改任务 */
@@ -417,4 +484,45 @@ export interface ChatFrame {
   text?: string;
   usage?: { inputTokens: number; outputTokens: number; totalTokens: number };
   error?: string;
+}
+
+export interface VoiceSpeakerOption {
+  id: number;
+  name: string;
+  pinyin: string;
+  type?: string;
+  lang: string;
+  previewUrl: string;
+}
+
+export interface VoiceLanguageOptions {
+  language: string;
+  wakeWords: string[];
+  welcomes: string[];
+  speakers: VoiceSpeakerOption[];
+}
+
+export interface VoicePreference {
+  language: string;
+  wakeupWord: string;
+  speaker: string;
+  welcome: string;
+  speakerName?: string;
+}
+
+/** 生成前语音配置：required=false 表示当前需求不走产品版本 JSON 分支 */
+export interface VoiceOptions {
+  required: boolean;
+  module?: {
+    name: string;
+    moduleId: number;
+    pSystem: string;
+    chipType: string;
+    family: string;
+    languages: string[];
+    defaultLanguage: string;
+  };
+  defaultLanguage?: string;
+  groups?: Record<string, VoiceLanguageOptions>;
+  defaults?: VoicePreference;
 }

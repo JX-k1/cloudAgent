@@ -14,6 +14,8 @@ import { getProductJsonSettings, type ProductJsonSettings } from "./config";
 export interface ProductJsonModule {
   /** 平台模组名，例如 CI-03T */
   name: string;
+  /** 额外识别别名（能力字典里的 aliases，例如 CI-73T / CI1324） */
+  aliases: string[];
   moduleId: number;
   pSystem: string;
   chipType: string;
@@ -37,6 +39,10 @@ export interface ProductJsonLib {
   validate(doc: any, strict?: boolean): any;
   capability(key: string | number): any;
   moduleNames(): string[];
+  /** 按 ACmodel 查声学模型（value/level/size/lang）；旧版生成器没有这个导出时为 null */
+  acousticModel: ((value: string) => any) | null;
+  /** 注册本地扩展模组（vendor 的 data.registerModules） */
+  registerModules: ((mods: Record<string, any>) => void) | null;
   /** 平台在线接口客户端（只生成/校验时为 undefined 也不必报错） */
   LiveClient: (new (opts: any) => any) | null;
   statusDone: number;
@@ -71,6 +77,12 @@ function adapt(mod: any, entry: string): ProductJsonLib {
     validate,
     capability: data.capability,
     moduleNames: data.moduleNames,
+    acousticModel:
+      typeof data.acousticModel === "function"
+        ? (value: string) => data.acousticModel(String(value))
+        : null,
+    registerModules:
+      typeof data.registerModules === "function" ? data.registerModules.bind(data) : null,
     LiveClient: typeof mod.LiveClient === "function" ? mod.LiveClient : null,
     statusDone: Number(mod.STATUS_DONE ?? 2),
     statusFail: Number(mod.STATUS_FAIL ?? 3),
@@ -102,6 +114,7 @@ export async function loadProductJsonLib(
     try {
       const mod = await import(pathToFileURL(entry).href);
       const lib = adapt(mod, entry);
+      registerExtraModules(lib, settings);
       libCache.set(settings.dir, lib);
       return lib;
     } catch (err) {
@@ -121,6 +134,30 @@ export async function tryLoadProductJsonLib(
   } catch (err) {
     return { lib: null, error: message(err) };
   }
+}
+
+/**
+ * 把本地扩展模组（SU-03T / SU-23T / SU-63T / CI-95Cx / CI-73Tx / JL-17T）注册进生成器。
+ *
+ * 数据文件由 `scripts/productjson-modules.ts` 从厂商平台抽取；缺文件时不算错误
+ * （部署里只有 CI-03T 也能跑），JSON 坏掉才报错——否则会静默退回「只支持 CI-03T」
+ * 而用户看不到任何提示。
+ */
+function registerExtraModules(lib: ProductJsonLib, settings: ProductJsonSettings): void {
+  if (!lib.registerModules) return;
+  const file = settings.modulesFile;
+  if (!file || !fs.existsSync(file)) return;
+  let parsed: any;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (err) {
+    throw new Error(`本地模组字典不是合法 JSON：${file}（${message(err)}）`);
+  }
+  const modules = parsed?.modules;
+  if (!modules || typeof modules !== "object") {
+    throw new Error(`本地模组字典缺少 modules 对象：${file}`);
+  }
+  lib.registerModules(modules);
 }
 
 function intOf(value: unknown, fallback: number): number {
@@ -143,6 +180,7 @@ export function summarizeModule(cap: any): ProductJsonModule {
   const defaultEnv = cap?.default_env && typeof cap.default_env === "object" ? cap.default_env : {};
   return {
     name: String(cap?.name ?? cap?._module_name_ ?? "").trim(),
+    aliases: stringList(cap?.aliases),
     moduleId: intOf(cap?.module_id, 0),
     pSystem: String(cap?.p_system ?? ""),
     chipType: String(cap?.chip_type ?? ""),
@@ -185,6 +223,22 @@ export async function getModuleCapability(
   return lib.capability(key);
 }
 
+/** 按 ACmodel 查声学模型（value/level/size/lang）；生成器没有这份数据时返回 null */
+export async function getAcousticModel(
+  value: string,
+  settings: ProductJsonSettings = getProductJsonSettings(),
+): Promise<any | null> {
+  const key = String(value ?? "").trim();
+  if (!key) return null;
+  const lib = await loadProductJsonLib(settings);
+  if (typeof lib.acousticModel !== "function") return null;
+  try {
+    return lib.acousticModel(key);
+  } catch {
+    return null;
+  }
+}
+
 // ------------------------------------------------------------------ 模组匹配
 
 /** 去掉大小写与所有非字母数字字符：CI-03T / ci03t / CI_03T → ci03t */
@@ -207,16 +261,43 @@ function loosePattern(value: string): string {
     .join("[-_\\s]?");
 }
 
-/** 精确匹配用的 token（名称 / 系统名 / 芯片型号 / module_id） */
+/** 精确匹配用的 token（名称 / 别名 / 系统名 / 芯片型号 / module_id） */
 export function moduleTokens(module: ProductJsonModule): string[] {
-  return [
+  const out: string[] = [];
+  for (const value of [
     module.name,
+    ...(module.aliases ?? []),
     module.pSystem,
     module.chipType,
     module.moduleId > 0 ? String(module.moduleId) : "",
-  ]
-    .map(normalizeModuleToken)
-    .filter(Boolean);
+  ]) {
+    const token = normalizeModuleToken(value);
+    if (token && !out.includes(token)) out.push(token);
+  }
+  return out;
+}
+
+/**
+ * 多个模组同时命中时的取舍：**命中越具体越优先，其次 Flash 越大越优先**。
+ *
+ * 这条规则解决的是「一个名字对应两个模组」的平台现状：
+ *   * CI-95C 只有 CI-95C2 带这个别名（CI-95C1 要写全称），命中唯一；
+ *   * CI1324 / CI-73T 两个 Flash 版本都带别名 → 取 2MB 版本，
+ *     要 1MB 版本就写 CI-73T1 / CI-13241。
+ * 文本命中时「具体」用命中串的归一化长度衡量（CI-1302 比 CI-1302x1 短，后者优先）。
+ */
+function pickBestMatch(
+  hits: Array<{ module: ProductJsonModule; score: number }>,
+): ProductJsonModule | null {
+  if (!hits.length) return null;
+  const best = [...hits].sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.module.flashLimitKb !== a.module.flashLimitKb) {
+      return b.module.flashLimitKb - a.module.flashLimitKb;
+    }
+    return a.module.moduleId - b.module.moduleId;
+  })[0];
+  return best.module;
 }
 
 /**
@@ -229,11 +310,18 @@ export function findModuleByTokens(
 ): ProductJsonModule | null {
   const wanted = tokens.map(normalizeModuleToken).filter(Boolean);
   if (!wanted.length) return null;
+  const hits: Array<{ module: ProductJsonModule; score: number }> = [];
   for (const module of modules) {
     const own = moduleTokens(module);
-    if (wanted.some((token) => own.includes(token))) return module;
+    const matched = wanted.filter((token) => own.includes(token));
+    if (matched.length) {
+      hits.push({
+        module,
+        score: Math.max(...matched.map((token) => token.length)),
+      });
+    }
   }
-  return null;
+  return pickBestMatch(hits);
 }
 
 /** 在自由文本里找模组（需求里写了 CI-03T / ci03t / CI1302 / qytl_ci1302 都算） */
@@ -243,18 +331,21 @@ export function findModuleInText(
 ): ProductJsonModule | null {
   const hay = String(text ?? "").slice(0, 20_000);
   if (!hay.trim()) return null;
+  const hits: Array<{ module: ProductJsonModule; score: number }> = [];
   for (const module of modules) {
-    const sources = [module.name, module.pSystem, module.chipType]
+    const sources = [module.name, ...(module.aliases ?? []), module.pSystem, module.chipType]
       .map((value) => String(value ?? "").trim())
       .filter((value) => value.length >= 3)
-      .map(loosePattern)
-      .filter(Boolean);
-    for (const source of sources) {
-      const pattern = new RegExp(`(?:^|[^A-Za-z0-9])(?:${source})(?![A-Za-z0-9])`, "i");
-      if (pattern.test(hay)) return module;
+      .map((value) => ({ value, pattern: loosePattern(value) }))
+      .filter((item) => item.pattern);
+    let best = 0;
+    for (const { value, pattern } of sources) {
+      const re = new RegExp(`(?:^|[^A-Za-z0-9])(?:${pattern})(?![A-Za-z0-9])`, "i");
+      if (re.test(hay)) best = Math.max(best, normalizeModuleToken(value).length);
     }
+    if (best) hits.push({ module, score: best });
   }
-  return null;
+  return pickBestMatch(hits);
 }
 
 // ------------------------------------------------------------------ 提示词素材
@@ -275,9 +366,18 @@ export function capabilityPromptText(cap: any, module: ProductJsonModule): strin
 
   const pins = Array.isArray(cap?.pins) ? cap.pins : [];
   lines.push("引脚（只能使用这些功能名）：");
+  // JL-17T 引脚表里有大量显示/麦克风/USB/日志专用功能（LCD_*、MIC*、USB_*、LOG1_*、
+  // POWER_KEY、MCPWM_*），生成器只支持 GPIO/UART/PWM 控制，别把它们喂给模型当可选项。
+  const controlOnly = String(cap?.p_system ?? "") === "jl_ac791n";
   for (const pin of pins) {
-    const functions = Array.isArray(pin?.functions) ? pin.functions.join(" / ") : "";
-    lines.push(`- 引脚 ${pin?.pin}：默认 ${pin?.default_function}；可用 ${functions}`);
+    const all: string[] = Array.isArray(pin?.functions) ? pin.functions.map((x: unknown) => String(x)) : [];
+    const visible = controlOnly ? all.filter((fn) => /^(GPIO|UART|PWM)/.test(fn)) : all;
+    const functions = visible.join(" / ");
+    lines.push(
+      `- 引脚 ${pin?.pin}：默认 ${pin?.default_function}；可用 ${
+        functions || "仅内部使用（麦克风/显示/USB 等，不参与控制）"
+      }`,
+    );
   }
 
   const speakers = cap?.speakers && typeof cap.speakers === "object" ? cap.speakers : {};

@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, json } from "express";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import {
   findUserById,
@@ -33,6 +33,12 @@ import {
   verifySmsCode,
 } from "../services/sms";
 import type { SmsPurpose } from "../../db/smsCodes";
+import { avatarUrlFor, clearUserAvatar, saveUserAvatar } from "../../db/userAvatars";
+import {
+  MAX_AVATAR_BYTES,
+  parseImageDataUrl,
+  ProductImageError,
+} from "../services/productImageData";
 
 const authLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -84,6 +90,8 @@ function sessionPayload(user: {
   username: string;
   phone: string | null;
   is_admin: number;
+  avatar_key?: string | null;
+  avatar_mime?: string | null;
 }) {
   return {
     token: "",
@@ -91,6 +99,7 @@ function sessionPayload(user: {
     username: user.username,
     phone: user.phone,
     isAdmin: !!user.is_admin,
+    avatarUrl: avatarUrlFor(user),
   };
 }
 
@@ -344,6 +353,34 @@ export function createAuthRouter(): Router {
     res.json({ ok: true });
   });
 
+  /**
+   * 上传头像：body = { dataUrl }（前端已裁成 256×256 的 WebP/JPEG）。
+   * 该路径在 app 级被排除出默认 100KB 解析器，这里单独放宽到 2MB。
+   */
+  router.post("/avatar", json({ limit: "2mb" }), requireAuth, async (req, res) => {
+    const session = (req as any)._session;
+    try {
+      const parsed = parseImageDataUrl(req.body?.dataUrl, { maxBytes: MAX_AVATAR_BYTES });
+      const avatarUrl = await saveUserAvatar(session.userId, parsed);
+      res.status(201).json({ avatarUrl });
+    } catch (err: any) {
+      if (err instanceof ProductImageError) {
+        return res.status(400).json({ error: err.message });
+      }
+      res.status(500).json({ error: err?.message || "保存头像失败" });
+    }
+  });
+
+  router.delete("/avatar", requireAuth, async (req, res) => {
+    const session = (req as any)._session;
+    try {
+      await clearUserAvatar(session.userId);
+      res.json({ avatarUrl: null });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "移除头像失败" });
+    }
+  });
+
   router.get("/me", requireAuth, async (req, res) => {
     const session = (req as any)._session;
     try {
@@ -353,6 +390,7 @@ export function createAuthRouter(): Router {
         username: user?.username || session.username,
         phone: user?.phone || null,
         isAdmin: session.isAdmin,
+        avatarUrl: avatarUrlFor(user || {}),
       });
     } catch {
       res.json({
@@ -360,6 +398,7 @@ export function createAuthRouter(): Router {
         username: session.username,
         phone: null,
         isAdmin: session.isAdmin,
+        avatarUrl: null,
       });
     }
   });

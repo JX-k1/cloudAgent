@@ -40,7 +40,7 @@ import {
 import {
   ensureModelConfigs,
   getEnabledModelConfigsSync,
-  getModelConfigForScopeSync,
+  resolveModelConfigForUser,
 } from "../../db/modelConfigs";
 import { getHardwareSettingsSync } from "../../db/hardwareSettings";
 
@@ -430,7 +430,8 @@ export function createHardwareRouter(_getConfig: () => AppConfig) {
     }
   });
 
-  router.get("/models", requireAuth, async (_req, res) => {
+  router.get("/models", requireAuth, async (req, res) => {
+    const session = (req as any)._session as Session;
     try {
       await ensureModelConfigs();
       const models = getEnabledModelConfigsSync();
@@ -439,16 +440,18 @@ export function createHardwareRouter(_getConfig: () => AppConfig) {
           error: "管理员尚未启用可用的模型，请联系管理员",
         });
       }
-      const hardwareDefault = getModelConfigForScopeSync("hardware");
+      // 用户选择优先，未选择时用硬件场景默认模型
+      const selected = await resolveModelConfigForUser(session.userId, "hardware");
       res.json({
         models: models.map((model) => model.modelName),
         labels: Object.fromEntries(
           models.map((model) => [model.modelName, model.displayName]),
         ),
         defaultModel:
-          hardwareDefault?.modelName ||
+          selected?.modelName ||
           models.find((model) => model.isDefault)?.modelName ||
           models[0].modelName,
+        selectedModelConfigId: selected?.id ?? null,
       });
     } catch (err) {
       res.status(500).json({
@@ -457,12 +460,13 @@ export function createHardwareRouter(_getConfig: () => AppConfig) {
     }
   });
 
-  router.get("/model", requireAuth, async (_req, res) => {
+  router.get("/model", requireAuth, async (req, res) => {
+    const session = (req as any)._session as Session;
     try {
       await ensureModelConfigs();
       const models = getEnabledModelConfigsSync();
-      const scoped = getModelConfigForScopeSync("hardware");
-      res.json({ model: scoped?.modelName || models[0]?.modelName || null });
+      const selected = await resolveModelConfigForUser(session.userId, "hardware");
+      res.json({ model: selected?.modelName || models[0]?.modelName || null });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : "加载模型配置失败",

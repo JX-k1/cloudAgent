@@ -26,6 +26,11 @@
 
 > 管理后台 → 硬件 → 器件目录顶部的「库数据」面板可以看到这里有哪些库/符号
 > （`GET /api/admin/hardware-library`），不用登录服务器翻目录。
+
+> 网络库导入前会核对下载到的符号名/Value 与请求的 MPN 是否是同一颗料（忽略大小写、分隔符
+> 和常见订购后缀）。例如请求 `74AHCT1G125DBVTG4` 却返回 `NLVVHC1G125DFT2G` 会直接拒绝，
+> 不写入本目录，也不会进入设计。遇到这类错配请改用 KiCad 官方库里的真实符号（例如
+> `74xGxx:74AHCT1G125`）。
 >
 > 已收录的自建件：
 > - `ci03t`（`CI-03T` 离线语音模组，22 脚半孔焊盘）→ 见 `docs/ci03t-module.md`
@@ -42,6 +47,10 @@
 >   `su23t-preview.png` 是它的焊盘示意图；3.3V 供电，1 脚 3V3 是**输入**。
 > - `su63t`（`SU-63T` 蓝牙双模语音模组，18 脚半孔焊盘，15 × 26 mm，底部 7.5 mm 蓝牙天线区）→ 见 `docs/su63t-module.md`
 >   `su63t-preview.png` 是它的焊盘/天线区示意；天线区 3 mm 内禁布金属。
+> - `Connector_Pluggable.kicad_sym`（`Pluggable_Terminal_01x02`…`01x09`，2–9 脚可插拔板端针座）
+>   → 符号结构取自 KiCad 官方 `Connector_Generic:Conn_01xNN`，Footprint 回填 KiCad 官方
+>   `Connector_Phoenix_MC` 里的 Phoenix MCV 1.5 / 3.5 mm 板端针座封装。用于「可插拔接线端子」
+>   需求，**不要用螺钉端子 `Screw_Terminal_*` 或 2.54 mm 排针替代**；配套插头不在 PCB BOM 内。
 
 ## 目录是怎么被读到的
 

@@ -1,0 +1,84 @@
+name: blinker555
+board:
+  width: 40
+  height: 30
+  layers: 2
+  corner_radius: 1.5
+
+power_nets: [VCC, GND]
+
+net_classes:
+  Power:
+    nets: [VCC, GND]
+    track_width: 0.5
+
+parts:
+  - ref: U1
+    symbol: Timer:NE555P
+    footprint: Package_DIP:DIP-8_W7.62mm
+    value: NE555P
+    pins:
+      1: GND
+      2: TRIG
+      3: OUT
+      4: VCC
+      5: CTRL
+      6: TRIG
+      7: DIS
+      8: VCC
+
+  - ref: R1
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0805_2012Metric
+    value: 10k
+    pins:
+      1: VCC
+      2: DIS
+
+  - ref: R2
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0805_2012Metric
+    value: 100k
+    pins:
+      1: DIS
+      2: TRIG
+
+  - ref: R3
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0805_2012Metric
+    value: 330
+    pins:
+      1: OUT
+      2: LED_A
+
+  - ref: C1
+    symbol: Device:C
+    footprint: Capacitor_SMD:C_0805_2012Metric
+    value: 10uF
+    pins:
+      1: TRIG
+      2: GND
+
+  - ref: C2
+    symbol: Device:C
+    footprint: Capacitor_SMD:C_0805_2012Metric
+    value: 10nF
+    pins:
+      1: CTRL
+      2: GND
+
+  - ref: D1
+    symbol: Device:LED
+    footprint: LED_SMD:LED_0805_2012Metric
+    value: RED
+    pins:
+      1: GND
+      2: LED_A
+
+  - ref: J1
+    symbol: Connector_Generic:Conn_01x02
+    footprint: Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical
+    value: PWR
+    pins:
+      1: VCC
+      2: GND

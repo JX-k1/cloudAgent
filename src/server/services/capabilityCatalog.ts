@@ -1,17 +1,16 @@
-import { listEnabledModuleChips, type ModuleChipRow } from "../../db/moduleChips";
-import { listEnabledCloudServices, type CloudServiceRow } from "../../db/cloudServices";
 import { listProductTemplates, type ProductTemplateRow } from "../../db/productTemplates";
 import {
   listSpecPartsPage,
   type SpecPartSummaryRow,
 } from "../../db/hardwareSpecParts";
+import { listProductJsonModules } from "../../software/productjson/lib";
 import type {
   BriefRecommendation,
   BriefRecommendationKind,
   RequirementBrief,
 } from "./requirementBrief";
 
-export type CapabilityKind = "chip" | "module" | "cloud" | "template" | "component";
+export type CapabilityKind = "template" | "component";
 
 export interface CapabilityItem {
   id: string;
@@ -28,19 +27,19 @@ export interface CapabilityCatalogContext {
   text: string;
   items: CapabilityItem[];
   byId: Map<string, CapabilityItem>;
+  /** 软件固件（产品版本 JSON）已支持的模组名；用于「离线语音默认首推 CI-03T」与缺口过滤 */
+  softwareModules?: string[];
 }
 
 export interface BuildCapabilityCatalogInput {
   message?: string;
   productContext?: string;
-  chipName?: string;
-  selectedModuleChipId?: number | null;
 }
 
 const PLATFORM_SCOPE_NOTE = [
-  "当前平台默认支持：软件/固件、Web/后端、平台已配置的云服务。",
+  "当前平台默认支持：软件/固件、Web/后端；具体能力与第三方服务以文档站知识为准。",
   "硬件默认支持 2 层板，板框不超过 100x100mm；外壳/结构仅做设计建议，不承诺量产。",
-  "未配置的第三方云服务、4G/5G、市电/高压、医疗/汽车/认证类需求视为能力缺口。",
+  "文档站未覆盖的第三方云服务、4G/5G、市电/高压、医疗/汽车/认证类需求视为能力缺口。",
 ].join("\n");
 
 function parseStringArray(value: unknown): string[] {
@@ -63,51 +62,8 @@ function parseStringArray(value: unknown): string[] {
   return [];
 }
 
-function parseObject(value: unknown): Record<string, unknown> {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  if (typeof value === "string") {
-    try {
-      const parsed = JSON.parse(value);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      // ignore
-    }
-  }
-  return {};
-}
-
 function compact(value: unknown, max = 120): string {
   return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
-}
-
-function fromModuleChip(row: ModuleChipRow): CapabilityItem {
-  return {
-    id: `${row.type}:${row.id}`,
-    kind: row.type,
-    name: row.name,
-    description: row.description,
-    capabilities: parseStringArray(row.capabilities_json),
-    constraints: parseObject(row.constraints_json),
-    keywords: parseStringArray(row.keywords),
-    priority: Number.isFinite(Number(row.priority)) ? Number(row.priority) : 100,
-  };
-}
-
-function fromCloudService(row: CloudServiceRow): CapabilityItem {
-  return {
-    id: `cloud:${row.id}`,
-    kind: "cloud",
-    name: row.name,
-    description: row.description,
-    capabilities: parseStringArray(row.capabilities_json),
-    constraints: parseObject(row.constraints_json),
-    keywords: parseStringArray(row.keywords),
-    priority: Number.isFinite(Number(row.priority)) ? Number(row.priority) : 100,
-  };
 }
 
 function fromTemplate(row: ProductTemplateRow): CapabilityItem {
@@ -117,10 +73,7 @@ function fromTemplate(row: ProductTemplateRow): CapabilityItem {
     name: row.name,
     description: row.description,
     capabilities: [],
-    constraints: {
-      moduleChipId: row.module_chip_id,
-      moduleChipName: row.module_chip_name || null,
-    },
+    constraints: {},
     keywords: [row.tag || "", row.name, row.description || ""].filter(Boolean),
     priority: Number.isFinite(Number(row.sort_order)) ? Number(row.sort_order) : 100,
   };
@@ -163,14 +116,8 @@ export function fromSpecPart(row: SpecPartSummaryRow): CapabilityItem {
   };
 }
 
-function scoreItem(
-  item: CapabilityItem,
-  haystack: string,
-  selectedModuleChipId: number | null,
-): number {
+function scoreItem(item: CapabilityItem, haystack: string): number {
   let score = Math.max(0, 1000 - item.priority) / 100;
-  if (selectedModuleChipId && item.id === `chip:${selectedModuleChipId}`) score += 1000;
-  if (selectedModuleChipId && item.id === `module:${selectedModuleChipId}`) score += 1000;
   for (const capability of item.capabilities) {
     if (capability && haystack.includes(capability.toLowerCase())) score += 50;
   }
@@ -207,11 +154,10 @@ function formatItem(item: CapabilityItem): string {
 export async function buildCapabilityCatalog(
   input: BuildCapabilityCatalogInput = {},
 ): Promise<CapabilityCatalogContext> {
-  const [moduleChips, cloudServices, templates, specParts] = await Promise.all([
-    listEnabledModuleChips(),
-    listEnabledCloudServices(),
+  const [templates, specParts, softwareModules] = await Promise.all([
     listProductTemplates(),
     listSpecPartsPage({ enabledOnly: true, page: 1, pageSize: 60 }).catch(() => null),
+    listProductJsonModules().catch(() => []),
   ]);
 
   // 只把“已试跑通过”的器件当成平台已收录物料
@@ -220,38 +166,20 @@ export async function buildCapabilityCatalog(
   );
 
   const allItems: CapabilityItem[] = [
-    ...moduleChips.map(fromModuleChip),
-    ...cloudServices.map(fromCloudService),
     ...templates.map(fromTemplate),
     ...verifiedParts.map(fromSpecPart),
   ];
 
-  const haystack = [
-    input.message || "",
-    input.productContext || "",
-    input.chipName || "",
-  ]
+  const haystack = [input.message || "", input.productContext || ""]
     .join("\n")
     .toLowerCase();
 
   const ranked = allItems
     .map((item) => ({
       item,
-      score: scoreItem(item, haystack, input.selectedModuleChipId ?? null),
+      score: scoreItem(item, haystack),
     }))
     .sort((a, b) => b.score - a.score || a.item.priority - b.item.priority);
-
-  const selectedChip = input.selectedModuleChipId
-    ? allItems.find(
-        (item) =>
-          item.kind === "chip" && item.id === `chip:${input.selectedModuleChipId}`,
-      ) ||
-      allItems.find(
-        (item) =>
-          item.kind === "module" &&
-          item.id === `module:${input.selectedModuleChipId}`,
-      )
-    : null;
 
   const pick = (kind: CapabilityKind, limit: number) =>
     ranked
@@ -259,46 +187,41 @@ export async function buildCapabilityCatalog(
       .slice(0, limit)
       .map(({ item }) => item);
 
-  const chips = pick("chip", 6);
-  const modules = pick("module", 4);
   const parts = pick("component", 8);
-  const clouds = pick("cloud", 5);
   const templateItems = pick("template", 3);
 
-  const ensureSelected = (list: CapabilityItem[]) => {
-    if (selectedChip && !list.some((item) => item.id === selectedChip.id)) {
-      return [selectedChip, ...list].slice(0, 8);
-    }
-    return list;
-  };
-
-  const selectedItems = [
-    ...ensureSelected([...chips, ...modules]),
-    ...parts,
-    ...clouds,
-    ...templateItems,
-  ];
+  const selectedItems = [...parts, ...templateItems];
   const uniqueItems = selectedItems.filter(
     (item, index, list) => list.findIndex((entry) => entry.id === item.id) === index,
   );
   const byId = new Map(uniqueItems.map((item) => [item.id, item]));
 
-  const chipLines = ensureSelected([...chips, ...modules])
-    .map(formatItem)
-    .join("\n");
   const partLines = parts.map(formatItem).join("\n");
-  const cloudLines = clouds.map(formatItem).join("\n");
   const templateLines = templateItems.map(formatItem).join("\n");
 
   const text = [
-    "【平台已配置芯片/模组（可作为主控候选）】",
-    chipLines || "（暂无已配置项）",
+    "【软件固件已支持模组（产品版本 JSON → 固件，可直接生成）】",
+    softwareModules.length
+      ? softwareModules
+          .map(
+            (item) =>
+              `- ${item.name}（module_id=${item.moduleId}，${item.pSystem}，${item.chipType || "—"}，` +
+              `Flash ${item.flashLimitKb}KB，${item.languages.join("/") || "cn"}` +
+              `${item.supports?.iot ? "，支持小程序" : ""}）`,
+          )
+          .join("\n")
+      : "（暂无）",
+    "离线语音产品默认首推 CI-03T；用户明确点名其它型号时才换。",
+    "SU-63T 是蓝牙双模，生成时默认开启小程序、控件取平台产品模板；用户明确说不要小程序时才关。",
+    ...(softwareModules.some((item) => item.name === "JL-17T")
+      ? [
+          "JL-17T 是杰理 AC791N：中文单语言、8MB Flash、WiFi+BLE 小程序（版本 JSON 默认不启用，" +
+            "用户明确要小程序/联网控制时才开）；MCP/大模型/智能体/翻译/屏幕暂不自动生成。",
+        ]
+      : []),
     "",
     "【平台已收录的 KiCad 器件（可直接选用；推荐时 kind 用 component、catalogId 用 part:<libId>）】",
     partLines || "（暂无已收录器件）",
-    "",
-    "【平台已配置云服务】",
-    cloudLines || "（暂无已配置项）",
     "",
     "【平台产品模板】",
     templateLines || "（暂无已配置项）",
@@ -307,7 +230,7 @@ export async function buildCapabilityCatalog(
     PLATFORM_SCOPE_NOTE,
   ].join("\n");
 
-  return { text, items: uniqueItems, byId };
+  return { text, items: uniqueItems, byId, softwareModules: softwareModules.map((item) => item.name) };
 }
 
 function normalizeCapabilityKey(value: string): string {
@@ -323,7 +246,8 @@ function normalizeCapabilityKey(value: string): string {
 /**
  * 校验模型输出的推荐：catalogId 必须存在于本次注入目录中；
  * 非法 catalog 推荐降级为 AI 补充，避免前端展示不存在的平台配置。
- * AI 补充项同时生成能力缺口，交给后台补齐目录。
+ * 能力/知识统一以文档站为准，后台不再维护云服务与芯片目录；
+ * 只有「文档站已收录的 KiCad 器件」之外的自带器件才记一条缺口提示。
  */
 export function validateBriefRecommendations(
   brief: RequirementBrief,
@@ -349,16 +273,28 @@ export function validateBriefRecommendations(
 
   const gaps = [...(brief.gaps || [])];
   const seen = new Set(gaps.map((gap) => gap.capabilityKey));
+  const softwareNames = (catalog.softwareModules ?? []).map(normalizeCapabilityKey);
+  const isSoftwareModule = (name: string): boolean => {
+    const normalized = normalizeCapabilityKey(name);
+    return softwareNames.some(
+      (known) => known && (normalized === known || normalized.startsWith(known)),
+    );
+  };
   for (const item of recommendations) {
     if (item.source !== "ai") continue;
+    // 主控芯片/模组与云服务都不再由平台后台配置（能力/知识来自文档站），
+    // 因此它们不记为能力缺口；缺口只提示「器件不在 KiCad 器件目录里」。
+    if (item.kind !== "component") continue;
+    // 软件固件已支持的模组（CI-03T 等）不算缺口：固件链可直接生成。
+    if (isSoftwareModule(item.name)) continue;
     const key = normalizeCapabilityKey(`ai_${item.kind}_${item.name}`);
     if (!key || seen.has(key)) continue;
     seen.add(key);
     gaps.push({
       capability: item.name,
       capabilityKey: key,
-      why: "平台能力目录未配置该推荐项",
-      impact: "该方案可用，但未经过平台目录验证",
+      why: "平台器件目录未收录该推荐项",
+      impact: "该方案可用，但器件未经过平台库验证",
       fallback: "可继续使用 AI 推荐的通用方案",
       severity: "degraded",
     });

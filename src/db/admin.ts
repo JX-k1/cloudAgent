@@ -2,6 +2,7 @@ import mysql from "mysql2/promise";
 import { getPool } from "./connection";
 import type { UserSummary, ConversationSummary } from "../types";
 import { hashPassword } from "./users";
+import { clearUserAvatar } from "./userAvatars";
 
 export async function listAllUsers(
   page = 1,
@@ -50,6 +51,8 @@ export async function listAllUsers(
 
 export async function adminDeleteUser(userId: number): Promise<boolean> {
   const pool = getPool();
+  // 先清头像：删号后就没有行能指向文件了，避免留下孤儿图片
+  await clearUserAvatar(userId).catch(() => {});
   const [result] = await pool.execute(
     "DELETE FROM users WHERE id = ?",
     [userId]
@@ -83,18 +86,15 @@ export async function listAllConversations(
                 c.created_at, c.updated_at,
                 u.username,
                 COUNT(DISTINCT m.id) as message_count,
-                COUNT(DISTINCT t.id) as task_count,
-                mc.name as module_chip_name,
-                mc.type as module_chip_type
+                COUNT(DISTINCT t.id) as task_count
          FROM conversations c
          JOIN users u ON u.id = c.user_id
          LEFT JOIN products pr ON pr.id = c.product_id
          LEFT JOIN messages m ON m.conversation_id = c.id
          LEFT JOIN tasks t ON t.conversation_id = c.id
-         LEFT JOIN module_chips mc ON mc.id = c.module_chip_id
          WHERE c.title LIKE ? OR u.username LIKE ? OR pr.name LIKE ?
-         GROUP BY c.id, c.user_id, c.title, c.category, c.product_id, pr.name, c.created_at, c.updated_at, u.username, mc.name, mc.type
-         ORDER BY c.updated_at DESC
+         GROUP BY c.id, c.user_id, c.title, c.category, c.product_id, pr.name, c.created_at, c.updated_at, u.username
+         ORDER BY c.updated_at DESC, c.id DESC
          LIMIT ? OFFSET ?`,
         [like, like, like, pageSize, offset]
       )
@@ -103,17 +103,14 @@ export async function listAllConversations(
                 c.created_at, c.updated_at,
                 u.username,
                 COUNT(DISTINCT m.id) as message_count,
-                COUNT(DISTINCT t.id) as task_count,
-                mc.name as module_chip_name,
-                mc.type as module_chip_type
+                COUNT(DISTINCT t.id) as task_count
          FROM conversations c
          JOIN users u ON u.id = c.user_id
          LEFT JOIN products pr ON pr.id = c.product_id
          LEFT JOIN messages m ON m.conversation_id = c.id
          LEFT JOIN tasks t ON t.conversation_id = c.id
-         LEFT JOIN module_chips mc ON mc.id = c.module_chip_id
-         GROUP BY c.id, c.user_id, c.title, c.category, c.product_id, pr.name, c.created_at, c.updated_at, u.username, mc.name, mc.type
-         ORDER BY c.updated_at DESC
+         GROUP BY c.id, c.user_id, c.title, c.category, c.product_id, pr.name, c.created_at, c.updated_at, u.username
+         ORDER BY c.updated_at DESC, c.id DESC
          LIMIT ? OFFSET ?`,
         [pageSize, offset]
       );

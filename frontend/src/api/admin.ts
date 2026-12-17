@@ -36,14 +36,22 @@ export interface AdminConversation {
   id: number;
   title: string;
   username: string;
+  user_id: number;
   category: string;
   product_id?: number | null;
   product_name?: string | null;
-  module_chip_name?: string;
-  module_chip_type?: string;
   message_count: number;
   task_count: number;
+  created_at: string;
   updated_at: string;
+}
+
+export interface AdminConversationMessage {
+  id: number;
+  conversation_id: number;
+  role: string;
+  content: string;
+  created_at: string | null;
 }
 
 export interface AdminProduct {
@@ -238,17 +246,6 @@ export interface AdminFeedback {
   created_at: string;
 }
 
-export interface Site {
-  id: number;
-  name: string;
-  omnihil_url: string;
-  omnihil_apikey: string;
-  status: string;
-  last_check_at: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
 export interface CodingTask {
   id: number;
   task_id: string;
@@ -257,21 +254,34 @@ export interface CodingTask {
   task_name: string;
   task_description: string | null;
   status: string;
+  /** 执行后端：sf / productjson */
+  executor?: string;
+  /** 远端任务标识（SF issueId） */
+  external_id?: string | null;
+  /** SF 交付计划 planId（plan 模式才有；终止整条计划用） */
+  sf_plan_id?: string | null;
+  /** 待人工动作：hil / spec_approval / acceptance / forwarded_lead */
+  pending_action?: string | null;
   result: string | null;
   firmware_link: string | null;
   created_at: string;
   updated_at: string;
 }
 
-export interface NodeStat {
-  totalNodes: number;
-  healthy: number;
-  degraded: number;
-  error: number;
-  offline: number;
-  totalDevices: number;
-  totalTasks: number;
-  runningTasks: number;
+export interface AdminInteractionLog {
+  id: number;
+  conversation_id: number | null;
+  user_id: number | null;
+  task_id: string | null;
+  channel: string;
+  direction: "out" | "in" | string;
+  event_type: string;
+  method: string | null;
+  path: string | null;
+  status_code: number | null;
+  ok: number | null;
+  payload: string | null;
+  created_at: string;
 }
 
 export interface AdminSmsSettings {
@@ -298,49 +308,8 @@ export interface AdminSmsSettingsInput {
 export interface AdminPlatformSettings {
   name: string;
   versionLabel: string;
-  defaultEnvironmentId?: string | null;
-  capabilityCatalogEnabled?: boolean;
   logoUrl: string | null;
   updatedAt?: string;
-}
-
-export type CapabilityGapStatus = "open" | "triaged" | "resolved" | "ignored";
-export type CapabilityGapSeverity = "blocking" | "degraded" | "nice_to_have";
-
-export interface AdminCapabilityGap {
-  id: number;
-  source: string;
-  user_id: number | null;
-  product_id: number | null;
-  conversation_id: number | null;
-  brief_id: string | null;
-  hardware_project_id: number | null;
-  capability: string;
-  capability_key: string;
-  requested_text: string | null;
-  reason: string | null;
-  impact: string | null;
-  fallback: string | null;
-  severity: CapabilityGapSeverity;
-  status: CapabilityGapStatus;
-  admin_note: string | null;
-  occurrences: number;
-  first_seen_at: string;
-  last_seen_at: string;
-  resolved_at: string | null;
-}
-
-export interface AdminCapabilityGapList {
-  list: AdminCapabilityGap[];
-  total: number;
-  counts: Record<string, number>;
-}
-
-export interface AdminExecutionEnvironment {
-  value: string;
-  label: string;
-  description?: string;
-  source?: string;
 }
 
 export interface AdminHardwareSettings {
@@ -358,6 +327,10 @@ export interface AdminHardwareSettings {
   partGateMode: "strict" | "warn" | "off";
   /** 是否允许在对话里自动生成硬件设计（关闭后对话只跑软件生成） */
   conversationHardwareEnabled: boolean;
+  /** PCB 布局分散代价权重（0 = 关闭，走事后铺开；20 为推荐值） */
+  spreadCost: number;
+  /** 分散代价启用阈值：板面积/器件数（mm²/器件） */
+  spreadMinSlack: number;
   updatedAt?: string;
 }
 
@@ -802,7 +775,8 @@ export const adminApi = {
   conversations: (page: number, pageSize: number, keyword = "") =>
     http.get<PageResult<AdminConversation>>("/admin/conversations", { params: { page, pageSize, keyword } }).then((r) => r.data),
   deleteConversation: (id: number) => http.delete(`/admin/conversations/${id}`).then((r) => r.data),
-  conversationMessages: (id: number) => http.get(`/admin/conversations/${id}/messages`).then((r) => r.data),
+  conversationMessages: (id: number) =>
+    http.get<AdminConversationMessage[]>(`/admin/conversations/${id}/messages`).then((r) => r.data),
 
   products: (params: {
     page: number;
@@ -859,28 +833,6 @@ export const adminApi = {
     http
       .get<AdminRequirementBriefDetail>(`/admin/requirement-briefs/${encodeURIComponent(briefId)}`)
       .then((r) => r.data),
-  capabilityGaps: (params: {
-    page: number;
-    pageSize: number;
-    status?: string;
-    keyword?: string;
-    source?: string;
-  }) =>
-    http
-      .get<AdminCapabilityGapList>("/admin/capability-gaps", { params })
-      .then((r) => r.data),
-  capabilityGap: (id: number) =>
-    http
-      .get<AdminCapabilityGap>(`/admin/capability-gaps/${id}`)
-      .then((r) => r.data),
-  updateCapabilityGap: (
-    id: number,
-    payload: { status?: CapabilityGapStatus; adminNote?: string },
-  ) =>
-    http
-      .patch<AdminCapabilityGap>(`/admin/capability-gaps/${id}`, payload)
-      .then((r) => r.data),
-
   knowledgeSource: () =>
     http.get<KnowledgeSource>("/admin/knowledge-source").then((r) => r.data),
 
@@ -916,18 +868,6 @@ export const adminApi = {
       .get<PageResult<AdminFeedback>>("/admin/feedback", { params: { page, pageSize, keyword, rating } })
       .then((r) => r.data),
 
-  sites: (page: number, pageSize: number, keyword = "") =>
-    http.get<PageResult<Site>>("/admin/sites", { params: { page, pageSize, keyword } }).then((r) => r.data),
-  createSite: (payload: { name: string; omnihil_url: string; omnihil_apikey: string }) =>
-    http.post<Site>("/admin/sites", payload).then((r) => r.data),
-  updateSite: (id: number, payload: Partial<Site>) =>
-    http.put<Site>(`/admin/sites/${id}`, payload).then((r) => r.data),
-  deleteSite: (id: number) => http.delete(`/admin/sites/${id}`).then((r) => r.data),
-  healthCheck: (id: number) => http.post(`/admin/sites/${id}/health-check`).then((r) => r.data),
-  sitesStats: () => http.get("/admin/sites-stats").then((r) => r.data),
-
-  nodeStats: (siteId?: number) =>
-    http.get<NodeStat>("/admin/nodes-stats", { params: { siteId } }).then((r) => r.data),
 
   codingTasks: (page: number, pageSize: number, keyword = "", status = "", conversationId?: number) =>
     http
@@ -936,7 +876,8 @@ export const adminApi = {
       })
       .then((r) => r.data),
   codingTask: (taskId: string) => http.get<CodingTask>(`/admin/coding-tasks/${taskId}`).then((r) => r.data),
-  killTask: (taskId: string) => http.post(`/admin/coding-tasks/${taskId}/kill`).then((r) => r.data),
+  killTask: (taskId: string, options?: { force?: boolean; level?: "run" | "plan" }) =>
+    http.post(`/admin/coding-tasks/${taskId}/kill`, options ?? {}).then((r) => r.data),
 
   hardwareProjects: (page: number, pageSize: number, keyword = "", status = "") =>
     http
@@ -1029,24 +970,6 @@ export const adminApi = {
     http
       .put<AdminPlatformSettings>("/admin/platform", { name, versionLabel })
       .then((r) => r.data),
-  updatePlatformExecution: (defaultEnvironmentId: string | null) =>
-    http
-      .put<AdminPlatformSettings>("/admin/platform/execution", {
-        defaultEnvironmentId,
-      })
-      .then((r) => r.data),
-  updatePlatformCapabilityCatalog: (enabled: boolean) =>
-    http
-      .put<AdminPlatformSettings>("/admin/platform/capability-catalog", {
-        enabled,
-      })
-      .then((r) => r.data),
-  platformEnvironments: () =>
-    http
-      .get<{ environments: AdminExecutionEnvironment[] }>(
-        "/admin/platform/environments",
-      )
-      .then((r) => r.data.environments),
   uploadPlatformLogo: (dataUrl: string) =>
     http
       .post<AdminPlatformSettings>("/admin/platform/logo", { dataUrl })
@@ -1074,6 +997,8 @@ export const adminApi = {
     partDownloadQuota?: number;
     partGateMode?: "strict" | "warn" | "off";
     conversationHardwareEnabled?: boolean;
+    spreadCost?: number;
+    spreadMinSlack?: number;
   }) =>
     http
       .put<AdminHardwareSettings>("/admin/hardware-settings", input)
@@ -1121,26 +1046,29 @@ export const adminApi = {
       })
       .then((r) => r.data),
 
-  interactions: (params: Record<string, unknown>) =>
-    http.get("/admin/interactions", { params }).then((r) => r.data),
+  interactions: (
+    params: {
+      page: number;
+      pageSize: number;
+      keyword?: string;
+      conversation_id?: number;
+      channel?: string;
+      user_id?: number;
+      /** 精确任务筛选（本地 task_id 或远端 issue id 都可以） */
+      task_id?: string;
+      /** 1 = 关键词同时匹配 payload（整表扫描，较慢） */
+      include_payload?: number;
+    },
+    timeoutMs?: number,
+  ) =>
+    http
+      .get<PageResult<AdminInteractionLog>>("/admin/interactions", {
+        params,
+        ...(timeoutMs ? { timeout: timeoutMs } : {}),
+      })
+      .then((r) => r.data),
 
-  nodes: (siteId?: number, keyword = "") =>
-    http.get<{ list: OmniNode[]; total: number }>("/v1/nodes", { params: { siteId, keyword } }).then((r) => r.data),
-  nodeDetail: (nodeId: string, path: string, siteId?: number) =>
-    http.get(`/v1/nodes/${encodeURIComponent(nodeId)}/${path}`, { params: { siteId } }).then((r) => r.data),
 };
-
-export interface OmniNode {
-  nodeId: string;
-  name: string;
-  health?: { status?: string; lastHeartbeatAt?: number };
-  deviceCount?: number;
-  taskCount?: number;
-  workerCount?: number;
-  os?: string;
-  arch?: string;
-  version?: string;
-}
 
 export interface AdminHardwareProject {
   id: number;
@@ -1240,3 +1168,128 @@ export interface AdminHardwareDesign {
   kicad_files_json?: unknown;
   created_at: string;
 }
+
+/* ── Software Factory 执行后端（/api/admin/sf/*）─────────────────────────── */
+
+export interface SfBackendSummary {
+  id: number;
+  kind: string;
+  name: string;
+  baseUrl: string;
+  integrationId: string | null;
+  options: Record<string, unknown> | null;
+  status: string;
+  isDefault: boolean;
+  lastCheckAt: string | null;
+  hasProvisionKey: boolean;
+  hasIngressToken: boolean;
+}
+
+export interface SfBinding {
+  userId: number;
+  backendId: number;
+  sfUserId: string;
+  factoryId: string;
+  defaultProjectId: string;
+  projectMap: Record<string, { project_id: string; lead_agent_id?: string }> | null;
+  keyPrefix: string | null;
+  hasKey: boolean;
+  scopes: string[] | null;
+  state: "active" | "disabled" | "error" | string;
+  provisionedAt: string | null;
+  rotatedAt: string | null;
+  lastCheckedAt: string | null;
+}
+
+export interface SfHealth {
+  ok: boolean;
+  baseUrl: string;
+  releaseVersion: string | null;
+  admin: { ok: boolean; detail?: string };
+  backend: SfBackendSummary;
+}
+
+/** 收件箱通知流的运行时快照（后端进程内计数，不含密钥） */
+export interface SfInboxStatus {
+  enabled: boolean;
+  running: boolean;
+  connected: boolean;
+  url: string;
+  integrationId: string | null;
+  resumeFromSeq: number | null;
+  lastSeq: number | null;
+  lastConnectedAt: string | null;
+  lastFrameAt: string | null;
+  lastNotificationAt: string | null;
+  lastKind: string | null;
+  lastImportance: "high" | "normal" | "low" | null;
+  received: number;
+  duplicates: number;
+  high: number;
+  normal: number;
+  low: number;
+  skippedLow: number;
+  userWakeups: number;
+  issueWakeups: number;
+  /** v0.7.26：按通知里的 planId 定向唤醒的次数 */
+  planWakeups: number;
+  fallbackWakeups: number;
+  unmapped: number;
+  reconnects: number;
+  lastError: string | null;
+  lastErrorAt: string | null;
+}
+
+export interface SfInboxRecent {
+  id: number;
+  createdAt: string;
+  eventType: string;
+  kind: string;
+  issueId: string | null;
+  /** v0.7.26：计划级通知带的 planId */
+  planId: string | null;
+  seq: number | null;
+  actorName: string | null;
+  body: string | null;
+}
+
+export const sfAdminApi = {
+  overview: () =>
+    http
+      .get<{ configured: boolean; backend: SfBackendSummary | null }>("/admin/sf/overview")
+      .then((r) => r.data),
+  backends: () =>
+    http.get<{ list: SfBackendSummary[] }>("/admin/sf/backends").then((r) => r.data),
+  reloadBackend: () =>
+    http
+      .post<{ ok: boolean; backend: SfBackendSummary }>("/admin/sf/backends/reload")
+      .then((r) => r.data),
+  health: (externalCustomerId?: string) =>
+    http
+      .get<SfHealth>("/admin/sf/health", {
+        params: externalCustomerId ? { externalCustomerId } : {},
+      })
+      .then((r) => r.data),
+  bindings: (page: number, pageSize: number, keyword = "") =>
+    http
+      .get<PageResult<SfBinding>>("/admin/sf/bindings", { params: { page, pageSize, keyword } })
+      .then((r) => r.data),
+  provision: (userId: number) =>
+    http.post<SfBinding>(`/admin/sf/bindings/${userId}/provision`).then((r) => r.data),
+  repair: (userId: number) =>
+    http.post<SfBinding>(`/admin/sf/bindings/${userId}/repair`).then((r) => r.data),
+  rotate: (userId: number) =>
+    http.post<SfBinding>(`/admin/sf/bindings/${userId}/rotate`).then((r) => r.data),
+  disable: (userId: number) =>
+    http.post<SfBinding>(`/admin/sf/bindings/${userId}/disable`).then((r) => r.data),
+  enable: (userId: number) =>
+    http.post<SfBinding>(`/admin/sf/bindings/${userId}/enable`).then((r) => r.data),
+  readiness: (userId: number) =>
+    http.get<unknown>(`/admin/sf/bindings/${userId}/readiness`).then((r) => r.data),
+  quota: (userId: number) =>
+    http.get<unknown>(`/admin/sf/bindings/${userId}/quota`).then((r) => r.data),
+  inbox: () =>
+    http
+      .get<{ status: SfInboxStatus; recent: SfInboxRecent[] }>("/admin/sf/inbox")
+      .then((r) => r.data),
+};

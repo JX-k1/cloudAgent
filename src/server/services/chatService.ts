@@ -12,6 +12,8 @@ export interface ChatStreamConfig {
   maxHistoryTokens: number;
   history: BaseMessage[];
   input: string;
+  /** 视觉模型的多模态内容块（图片）；为空时按纯文本发送 */
+  imageParts?: Array<{ type: "image_url"; image_url: { url: string } }>;
   contextPrefix?: string;
   maxIterations?: number;
   userId?: number | null;
@@ -34,14 +36,24 @@ export async function streamChat(
   const trimmed = trimHistory(config.history, config.maxHistoryTokens);
   const tools = config.tools ?? (await getLangChainTools());
 
+  const inputText = config.contextPrefix
+    ? `${config.input}\n\n---\n${config.contextPrefix}`
+    : config.input;
+  // 有图片时用多模态内容块：文本 + image_url（data URL 内联）。
+  // 没有图片时保持原来的纯字符串形式，避免影响纯文本模型的请求格式。
+  const userMessage = config.imageParts?.length
+    ? new HumanMessage({
+        content: [
+          { type: "text", text: inputText },
+          ...config.imageParts,
+        ] as any,
+      })
+    : new HumanMessage(inputText);
+
   const messages: BaseMessage[] = [
     new SystemMessage(config.systemPrompt),
     ...trimmed,
-    new HumanMessage(
-      config.contextPrefix
-        ? `${config.input}\n\n---\n${config.contextPrefix}`
-        : config.input
-    ),
+    userMessage,
   ];
 
   let fullContent = "";

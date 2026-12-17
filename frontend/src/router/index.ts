@@ -97,11 +97,6 @@ const routes: RouteRecordRaw[] = [
         component: () => import("@/views/admin/PlatformSettingsView.vue"),
       },
       {
-        path: "cloud-services",
-        name: "admin-cloud-services",
-        component: () => import("@/views/admin/CloudServicesView.vue"),
-      },
-      {
         path: "version-updates",
         name: "admin-version-updates",
         component: () => import("@/views/admin/VersionUpdatesView.vue"),
@@ -122,9 +117,9 @@ const routes: RouteRecordRaw[] = [
         component: () => import("@/views/admin/ModelUsageView.vue"),
       },
       {
+        // 短信配置已并入「平台设置」；保留旧地址跳转，避免收藏夹/外链 404
         path: "sms-settings",
-        name: "admin-sms-settings",
-        component: () => import("@/views/admin/SmsSettingsView.vue"),
+        redirect: { name: "admin-platform-settings" },
       },
       {
         path: "software-settings",
@@ -153,16 +148,6 @@ const routes: RouteRecordRaw[] = [
         component: () => import("@/views/admin/RequirementBriefsView.vue"),
       },
       {
-        path: "capability-gaps",
-        name: "admin-capability-gaps",
-        component: () => import("@/views/admin/CapabilityGapsView.vue"),
-      },
-      {
-        path: "capability-settings",
-        name: "admin-capability-settings",
-        component: () => import("@/views/admin/CapabilitySettingsView.vue"),
-      },
-      {
         path: "knowledge-tools",
         name: "admin-knowledge-tools",
         component: () => import("@/views/admin/KnowledgeToolsView.vue"),
@@ -173,21 +158,19 @@ const routes: RouteRecordRaw[] = [
         component: () => import("@/views/admin/RecommendedQuestionsView.vue"),
       },
       { path: "feedback", name: "admin-feedback", component: () => import("@/views/admin/FeedbackView.vue") },
-      { path: "nodes", name: "admin-nodes", component: () => import("@/views/admin/NodesView.vue") },
       {
+        path: "tasks",
+        name: "admin-tasks",
+        component: () => import("@/views/admin/TasksInteractionsView.vue"),
+      },
+      {
+        // 任务与交互已合并为一个页面，保留旧地址跳转，避免收藏夹/外链 404
         path: "coding-tasks",
-        name: "admin-coding-tasks",
-        component: () => import("@/views/admin/CodingTasksView.vue"),
+        redirect: { name: "admin-tasks" },
       },
       {
         path: "interactions",
-        name: "admin-interactions",
-        component: () => import("@/views/admin/InteractionsView.vue"),
-      },
-      {
-        path: "module-chips",
-        name: "admin-module-chips",
-        component: () => import("@/views/admin/ModuleChipsView.vue"),
+        redirect: { name: "admin-tasks", query: { tab: "interactions" } },
       },
       {
         path: "hardware",
@@ -211,7 +194,11 @@ const routes: RouteRecordRaw[] = [
         path: "hardware-token-usage",
         redirect: { name: "admin-hardware", query: { tab: "tokens" } },
       },
-      { path: "sites", name: "admin-sites", component: () => import("@/views/admin/SitesView.vue") },
+      {
+        path: "sf-bindings",
+        name: "admin-sf-bindings",
+        component: () => import("@/views/admin/SfBindingsView.vue"),
+      },
     ],
   },
   { path: "/:pathMatch(.*)*", redirect: "/" },

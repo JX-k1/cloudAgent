@@ -7,6 +7,7 @@ import {
   kicadPreviewAsset,
 } from "../../hardware/kicadPreview";
 import { generateKicadSpec } from "../../hardware/kicadSpec";
+import { isSpecValidationError } from "../../hardware/failedArtifact";
 import { autoGenerateKicad } from "../../hardware/kicadAuto";
 import { createTokenUsageMeter, usageModelName } from "../../hardware/modelUsage";
 import {
@@ -64,16 +65,15 @@ export function createKicadPreviewRouter(getConfig: () => AppConfig): Router {
         { onTokenUsage: (call) => meter.add(call) },
       );
       const usage = meter.snapshot() ?? kicadTokenUsage(result.usage, result.model);
-      const degraded = Boolean(result.degraded && result.preview);
-      const usable = Boolean(result.preview) && (result.ok || degraded);
+      const passed = Boolean(result.ok && result.preview?.ok);
       await logKicadGeneration({
         userId: session.userId,
         model: result.model,
         usage,
-        kind: result.ok ? "generate" : "repair",
+        kind: result.attempts.length > 1 ? "repair" : "generate",
         durationMs: Date.now() - startedAt,
-        status: usable ? "success" : "failed",
-        error: usable ? null : (result.error ?? "KiCad 生成未通过 ERC/DRC 检查"),
+        status: passed ? "success" : "failed",
+        error: passed ? null : (result.error ?? "KiCad 生成未通过工程检查"),
       });
       res.json(result);
     } catch (err) {
@@ -109,6 +109,14 @@ export function createKicadPreviewRouter(getConfig: () => AppConfig): Router {
     } catch (err) {
       const message = err instanceof Error ? err.message : "AI 生成 Spec 失败";
       logger.warn({ err }, "kicad spec generation failed");
+      // 同步接口没有任务号，落不了附件：把失败前的草稿和未解决清单直接回给调用方
+      if (isSpecValidationError(err)) {
+        return res.status(502).json({
+          error: message,
+          designYaml: err.designYaml || null,
+          problems: err.problems,
+        });
+      }
       res.status(502).json({ error: message });
     }
   });
@@ -167,6 +175,12 @@ export function createKicadPreviewRouter(getConfig: () => AppConfig): Router {
   // without an Authorization header; the ID is unguessable and short-lived.
   router.get("/previews/:id/:asset", async (req, res) => {
     try {
+      if (req.params.asset === "gerber.zip") {
+        const preview = await getKicadPreview(String(req.params.id));
+        if (!preview.ok || !preview.quality || preview.quality.issues.length) {
+          return res.status(409).json({ error: "未通过当前工程检查，禁止下载制造文件" });
+        }
+      }
       const file = kicadPreviewAsset(String(req.params.id), String(req.params.asset));
       if (!fsSync.existsSync(file)) return res.status(404).json({ error: "文件不存在" });
       res.sendFile(file);

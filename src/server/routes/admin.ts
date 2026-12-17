@@ -21,14 +21,8 @@ import {
   adminSetProductStatus,
   listAdminProductPage,
 } from "../../db/products";
-import {
-  listSites,
-  getSite,
-  createSite,
-  updateSite,
-  deleteSite,
-} from "../../db/sites";
-import { listAllCodingTasks, getTask, updateTaskStatus } from "../../db/tasks";
+import { listAllCodingTasks, getTask, getTaskByExternalId, updateTaskStatus } from "../../db/tasks";
+import { getSfTaskLink } from "../../db/sfTaskLinks";
 import {
   listAllHardwareProjects,
   getAdminHardwareProject,
@@ -51,12 +45,6 @@ import {
   getAdminRequirementBrief,
   listAdminRequirementBriefs,
 } from "../../db/requirementBriefs";
-import {
-  getCapabilityGapById,
-  listCapabilityGaps,
-  updateCapabilityGap,
-  type CapabilityGapStatus,
-} from "../../db/capabilityGaps";
 import {
   listSoftwareKnowledge,
   listSoftwareSkills,
@@ -81,9 +69,13 @@ import {
   updateHardwareSettings,
   MAX_PART_DOWNLOAD_QUOTA,
   MAX_REQUIREMENT_MAX_CHARS,
+  MAX_SPREAD_COST,
+  MAX_SPREAD_MIN_SLACK,
   MAX_SPEC_AGENT_DEADLINE_SECONDS,
   MIN_PART_DOWNLOAD_QUOTA,
   MIN_REQUIREMENT_MAX_CHARS,
+  MIN_SPREAD_COST,
+  MIN_SPREAD_MIN_SLACK,
   MIN_SPEC_AGENT_DEADLINE_SECONDS,
   normalizeConversationHardwareEnabled,
   normalizeHuaqiuSearchEnabled,
@@ -119,8 +111,8 @@ import {
   updateEdaChatSettings,
 } from "../../db/edaSettings";
 import { EDA_PLUGIN_CATALOG, EDA_TOOL_CATALOG } from "../../eda/catalog";
-import { omnihilProxy, fetchNodeIds } from "../services/omnihil";
 import { failTaskStream } from "../../ws";
+import { getProvider } from "../../executors/registry";
 
 const router = Router();
 
@@ -403,64 +395,6 @@ router.get("/requirement-briefs/:id", async (req, res) => {
   }
 });
 
-router.get("/capability-gaps", async (req, res) => {
-  try {
-    const data = await listCapabilityGaps({
-      page: parseInt(String(req.query.page || "1"), 10) || 1,
-      pageSize: parseInt(String(req.query.pageSize || "20"), 10) || 20,
-      status: String(req.query.status || "").trim() || undefined,
-      keyword: String(req.query.keyword || "").trim() || undefined,
-      source: String(req.query.source || "").trim() || undefined,
-    });
-    res.json(data);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-router.get("/capability-gaps/:id", async (req, res) => {
-  const id = parseInt(String(req.params.id || ""), 10);
-  if (!Number.isFinite(id) || id <= 0) {
-    return res.status(400).json({ error: "无效的缺口记录ID" });
-  }
-  try {
-    const item = await getCapabilityGapById(id);
-    if (!item) return res.status(404).json({ error: "缺口记录不存在" });
-    res.json(item);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-router.patch("/capability-gaps/:id", async (req, res) => {
-  const id = parseInt(String(req.params.id || ""), 10);
-  if (!Number.isFinite(id) || id <= 0) {
-    return res.status(400).json({ error: "无效的缺口记录ID" });
-  }
-  const statusRaw = String(req.body?.status || "").trim();
-  const status = ["open", "triaged", "resolved", "ignored"].includes(statusRaw)
-    ? (statusRaw as CapabilityGapStatus)
-    : undefined;
-  if (req.body?.status !== undefined && !status) {
-    return res.status(400).json({ error: "无效的状态" });
-  }
-  if (req.body?.adminNote !== undefined && String(req.body.adminNote).length > 2000) {
-    return res.status(400).json({ error: "备注不能超过 2000 个字符" });
-  }
-  try {
-    const item = await updateCapabilityGap(id, {
-      ...(status ? { status } : {}),
-      ...(req.body?.adminNote !== undefined
-        ? { adminNote: String(req.body.adminNote || "") }
-        : {}),
-    });
-    if (!item) return res.status(404).json({ error: "缺口记录不存在" });
-    res.json(item);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
 // ── Software knowledge / skills / tool audits ──
 
 const SOFTWARE_READONLY_MESSAGE =
@@ -684,7 +618,7 @@ router.get("/conversations/:id/messages", async (req, res) => {
   }
 });
 
-// ── 交互记录（OmniHIL / Studio） ──
+// ── 交互记录（SF / 系统） ──
 
 router.get("/interactions", async (req, res) => {
   try {
@@ -695,7 +629,33 @@ router.get("/interactions", async (req, res) => {
       : undefined;
     const userId = req.query.user_id ? parseInt(req.query.user_id as string, 10) : undefined;
     const channel = (req.query.channel as string) || undefined;
-    const keyword = (req.query.keyword as string) || undefined;
+    let keyword = (req.query.keyword as string) || undefined;
+    // payload 全文匹配要扫整张表（MEDIUMTEXT），只有后台显式勾选时才启用
+    const includePayload = String(req.query.include_payload || "") === "1";
+
+    // 精确任务筛选：本地 task_id 与远端 issue id（tasks.external_id）都要命中，
+    // 这样任务详情跳转过来的请求能走 task_id 索引，而不是让 LIKE 扫全表。
+    const rawTaskId = String(req.query.task_id || "").trim().slice(0, 64);
+    let taskIds: string[] | undefined;
+    const resolveTaskIds = async (id: string): Promise<string[] | null> => {
+      const local =
+        (await getTask(id).catch(() => null)) ??
+        (await getTaskByExternalId(id).catch(() => null));
+      if (!local) return null;
+      return Array.from(new Set([local.task_id, local.external_id].filter(Boolean) as string[]));
+    };
+    if (rawTaskId) {
+      taskIds = (await resolveTaskIds(rawTaskId)) ?? [rawTaskId];
+    } else if (keyword && /^[A-Za-z0-9_-]{12,64}$/.test(keyword.trim())) {
+      // 直接在关键词里黏任务 ID 的老用法：命中真实任务就转成精确筛选（走索引），
+      // 否则仍按关键词处理，避免把普通短词误判成任务 ID。
+      const resolved = await resolveTaskIds(keyword.trim());
+      if (resolved) {
+        taskIds = resolved;
+        keyword = undefined;
+      }
+    }
+
     const data = await listInteractionLogs({
       page,
       pageSize,
@@ -703,6 +663,8 @@ router.get("/interactions", async (req, res) => {
       userId: Number.isFinite(userId) ? userId : undefined,
       channel,
       keyword,
+      taskIds,
+      includePayload,
     });
     res.json(data);
   } catch (err: any) {
@@ -726,160 +688,17 @@ router.get("/feedback", async (req, res) => {
   }
 });
 
-// ── Sites ──
-
-router.get("/sites", async (req, res) => {
-  try {
-    const page = parseInt((req.query.page as string) || "1", 10);
-    const pageSize = parseInt((req.query.pageSize as string) || "20", 10);
-    const keyword = (req.query.keyword as string) || "";
-    const data = await listSites(page, pageSize, keyword);
-    res.json(data);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-router.get("/sites/:id", async (req, res) => {
-  try {
-    const site = await getSite(parseInt(req.params.id as string));
-    if (!site) return res.status(404).json({ message: "站点不存在", code: "NOT_FOUND" });
-    res.json(site);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-router.post("/sites", async (req, res) => {
-  try {
-    const { name, omnihil_url, omnihil_apikey } = req.body;
-    if (!name || !omnihil_url || !omnihil_apikey) {
-      return res.status(400).json({ message: "名称、URL、API Key 不能为空", code: "BAD_REQUEST" });
-    }
-    const site = await createSite(name, omnihil_url, omnihil_apikey);
-    res.json(site);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-router.put("/sites/:id", async (req, res) => {
-  try {
-    const id = parseInt(req.params.id as string);
-    const { name, omnihil_url, omnihil_apikey } = req.body;
-    const fields: any = {};
-    if (name !== undefined) fields.name = name;
-    if (omnihil_url !== undefined) fields.omnihil_url = omnihil_url;
-    if (omnihil_apikey !== undefined) fields.omnihil_apikey = omnihil_apikey;
-    await updateSite(id, fields);
-    const site = await getSite(id);
-    res.json(site);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-router.delete("/sites/:id", async (req, res) => {
-  try {
-    await deleteSite(parseInt(req.params.id as string));
-    res.json({ ok: true });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-router.post("/sites/:id/health-check", async (req, res) => {
-  try {
-    const site = await getSite(parseInt(req.params.id as string));
-    if (!site) return res.status(404).json({ message: "站点不存在", code: "NOT_FOUND" });
-    const proxy = await omnihilProxy("GET", "admin/nodes", undefined, undefined, site.id);
-    const status = proxy.status === 200 ? "connected" : proxy.status === 401 || proxy.status === 403 ? "error" : "disconnected";
-    await updateSite(site.id, { status, last_check_at: new Date().toISOString().replace("T", " ").slice(0, 19) });
-    res.json({ status, responseTime: Date.now() });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-router.get("/sites-stats", async (_req, res) => {
-  try {
-    const { list } = await listSites(1, 100);
-    const stats = await Promise.all(list.map(async (s) => {
-      try {
-        const proxy = await omnihilProxy("GET", "admin/nodes", undefined, undefined, s.id);
-        if (proxy.status !== 200) return { id: s.id, name: s.name, status: s.status, nodeCount: 0, taskCount: 0 };
-        const nodeIds = (proxy.data.nodes || []).map((n: any) => n.id);
-        const nodePromises = nodeIds.map(async (nid: string) => {
-          try {
-            const r = await omnihilProxy("GET", `nodes/${nid}/state`, undefined, undefined, s.id);
-            if (r.status !== 200) return { tasks: 0 };
-            return { tasks: (r.data.tasks || []).length };
-          } catch { return { tasks: 0 }; }
-        });
-        const nodes = await Promise.all(nodePromises);
-        const totalTasks = nodes.reduce((sum, n) => sum + n.tasks, 0);
-        return { id: s.id, name: s.name, status: s.status, nodeCount: nodeIds.length, taskCount: totalTasks };
-      } catch { return { id: s.id, name: s.name, status: s.status, nodeCount: 0, taskCount: 0 }; }
-    }));
-    res.json(stats);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-router.get("/nodes-config", async (_req, res) => {
-  try {
-    const { list } = await listSites(1, 1);
-    res.json({ configured: list.length > 0, defaultSiteId: list[0]?.id || null });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// ── OmniHIL: 节点统计 ──
-
-router.get("/nodes-stats", async (req, res) => {
-  const siteId = req.query.siteId ? parseInt(req.query.siteId as string) : undefined;
-  const nodeList = await fetchNodeIds(siteId);
-  if (!nodeList.length) return res.json({ totalNodes: 0, healthy: 0, degraded: 0, error: 0, offline: 0, totalDevices: 0, totalTasks: 0, runningTasks: 0 });
-
-  const infos = await Promise.all(
-    nodeList.map(async (n) => {
-      try {
-        const [healthRes, stateRes] = await Promise.all([
-          omnihilProxy("GET", `nodes/${n.id}/health`, undefined, undefined, siteId),
-          omnihilProxy("GET", `nodes/${n.id}/state`, undefined, undefined, siteId),
-        ]);
-        const health = healthRes.status === 200 ? healthRes.data.status : "unknown";
-        const ds = stateRes.status === 200 ? stateRes.data.deviceSummary || {} : {};
-        const tasks: any[] = stateRes.status === 200 ? stateRes.data.tasks || [] : [];
-        const running = tasks.filter((t: any) => t.status === "running").length;
-        return { health, totalDevices: ds.total || 0, totalTasks: tasks.length, runningTasks: running };
-      } catch { return { health: "offline", totalDevices: 0, totalTasks: 0, runningTasks: 0 }; }
-    })
-  );
-
-  const totalNodes = nodeList.length;
-  let healthy = 0, degraded = 0, error = 0, offline = 0, totalDevices = 0, totalTasks = 0, runningTasks = 0;
-  for (const i of infos) {
-    if (i.health === "healthy") healthy++;
-    else if (i.health === "degraded") degraded++;
-    else if (i.health === "error") error++;
-    else offline++;
-    totalDevices += i.totalDevices;
-    totalTasks += i.totalTasks;
-    runningTasks += i.runningTasks;
-  }
-  res.json({ totalNodes, healthy, degraded, error, offline, totalDevices, totalTasks, runningTasks });
-});
-
 // ── AI 编程任务 ──
 
 router.get("/coding-tasks/:taskId", async (req, res) => {
   try {
-    const task = await getTask(req.params.taskId);
+    const taskId = req.params.taskId as string;
+    // 交互记录里的 task_id 可能是远端 issue id，按 external_id 兜底再查一次
+    const task = (await getTask(taskId)) ?? (await getTaskByExternalId(taskId));
     if (!task) return res.status(404).json({ error: "任务不存在" });
-    res.json(task);
+    // SF 任务带上交付计划 ID：管理台据此提供「终止整条交付计划」（计划级取消）
+    const link = task.executor === "sf" ? await getSfTaskLink(task.task_id).catch(() => null) : null;
+    res.json({ ...task, sf_plan_id: link?.plan_id ?? null });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -899,7 +718,9 @@ router.get("/coding-tasks", async (req, res) => {
   }
 });
 
-// 杀死任务：调用 OmniHIL/Studio 的会话删除接口终止活跃回合，并将本地任务置为 failed。
+// 杀死任务：
+//   - 其它本地任务：只终止本地状态；
+//   - SF 任务：默认只“转交项目 lead agent”，管理员显式 force 时才按层级调用远端取消。
 router.post("/coding-tasks/:taskId/kill", async (req, res) => {
   const taskId = req.params.taskId as string;
   try {
@@ -909,44 +730,48 @@ router.post("/coding-tasks/:taskId/kill", async (req, res) => {
       return res.status(400).json({ error: "任务已结束，无需终止" });
     }
 
-    const { list: sites } = await listSites(1, 1);
-    const site = sites[0] || null;
-    if (!site) return res.status(400).json({ error: "未配置站点，无法终止远端任务" });
+    // ── SF 任务：默认转交 lead agent，不主动取消 ──
+    if (task.executor === "sf") {
+      const force = Boolean(req.body?.force);
+      const levelRaw = String(req.body?.level || "run");
+      const level = (levelRaw === "plan" ? "plan" : "run") as "run" | "plan";
 
-    const studioConvId = `conv-${task.conversation_id}`;
-    let upstreamStatus = 0;
-    let upstreamData: any = null;
-    try {
-      const proxy = await omnihilProxy(
-        "DELETE",
-        `chat/conversations/${encodeURIComponent(studioConvId)}`,
-        undefined,
-        undefined,
-        site.id,
-        undefined,
-        { conversationId: task.conversation_id, userId: task.user_id, taskId }
-      );
-      upstreamStatus = proxy.status;
-      upstreamData = proxy.data;
-    } catch (err: any) {
-      upstreamStatus = 0;
-      upstreamData = { message: err?.message ?? String(err) };
+      let upstream: { ok: boolean; detail?: string } = {
+        ok: false,
+        detail: "未请求强制终止（已转交项目 lead agent）",
+      };
+      const provider = getProvider("sf");
+      try {
+        upstream = force
+          ? await provider.cancel(taskId, level, "已被管理员终止")
+          : await provider.forwardToLeadAgent(taskId, "管理员要求停止");
+      } catch (err: any) {
+        upstream = { ok: false, detail: err?.message ?? String(err) };
+      }
+
+      const reason = force
+        ? `已被管理员终止${upstream.ok ? `（${upstream.detail ?? ""}）` : `；远端终止失败：${upstream.detail ?? "未知原因"}`}`
+        : `已转交项目 lead agent 处理${upstream.ok ? "" : `（${upstream.detail ?? "转交未确认"}）`}`;
+      const streamed = failTaskStream(taskId, reason);
+      if (!streamed) await updateTaskStatus(taskId, "failed", reason).catch(() => {});
+
+      return res.json({
+        ok: true,
+        taskId,
+        executor: "sf",
+        force,
+        level,
+        forwarded: !force,
+        upstream,
+        message: reason,
+      });
     }
 
+    // 其它执行器（productjson 本地链路）没有远端对象：只终止本地任务
     const reason = "已被管理员终止";
     const streamed = failTaskStream(taskId, reason);
-    if (!streamed) {
-      await updateTaskStatus(taskId, "failed", reason).catch(() => {});
-    }
-
-    res.json({
-      ok: upstreamStatus >= 200 && upstreamStatus < 300,
-      taskId,
-      conversationId: task.conversation_id,
-      studioConversationId: studioConvId,
-      upstreamStatus,
-      upstreamData,
-    });
+    if (!streamed) await updateTaskStatus(taskId, "failed", reason).catch(() => {});
+    return res.json({ ok: true, taskId, executor: task.executor, message: reason });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -1169,6 +994,28 @@ router.put("/hardware-settings", async (req, res) => {
       ? current.conversationHardwareEnabled
       : normalizeConversationHardwareEnabled(conversationHardwareRaw);
 
+  // PCB 布局分散代价：0 = 关闭（沿用事后铺开）；余量阈值只在权重 > 0 时有意义
+  const spreadCost = readInt(
+    req.body?.spreadCost,
+    current.spreadCost,
+    MIN_SPREAD_COST,
+    MAX_SPREAD_COST,
+    "布局分散代价权重",
+  );
+  if (typeof spreadCost !== "number") {
+    return res.status(400).json({ error: spreadCost.error });
+  }
+  const spreadMinSlack = readInt(
+    req.body?.spreadMinSlack,
+    current.spreadMinSlack,
+    MIN_SPREAD_MIN_SLACK,
+    MAX_SPREAD_MIN_SLACK,
+    "分散代价余量阈值",
+  );
+  if (typeof spreadMinSlack !== "number") {
+    return res.status(400).json({ error: spreadMinSlack.error });
+  }
+
   try {
     res.json(
       await updateHardwareSettings({
@@ -1180,6 +1027,8 @@ router.put("/hardware-settings", async (req, res) => {
         partDownloadQuota,
         partGateMode,
         conversationHardwareEnabled,
+        spreadCost,
+        spreadMinSlack,
       }),
     );
   } catch (err: any) {

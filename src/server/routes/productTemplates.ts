@@ -149,12 +149,6 @@ function pickInput(body: unknown): ProductTemplateInput {
         : Number(raw.demoProductId);
   }
   if ("prompt" in raw) input.prompt = String(raw.prompt ?? "");
-  if ("moduleChipId" in raw) {
-    input.moduleChipId =
-      raw.moduleChipId == null || raw.moduleChipId === ""
-        ? null
-        : Number(raw.moduleChipId);
-  }
   if ("sortOrder" in raw) input.sortOrder = Number(raw.sortOrder);
   if ("enabled" in raw) input.enabled = raw.enabled === true;
   return input;
@@ -274,7 +268,6 @@ router.get("/:id/export", requireAdmin, async (req, res) => {
         author: item.author,
         demoProductId: item.demo_product_id,
         prompt: item.prompt,
-        moduleChipId: item.module_chip_id,
         status: "draft",
         enabled: false,
       },
@@ -304,17 +297,7 @@ router.post("/import", requireAdmin, async (req, res) => {
     let name = String(input.name ?? "").trim().slice(0, 60);
     if (!name) return res.status(400).json({ error: "模板 JSON 缺少 name" });
     if (await findDuplicateName(name)) name = `${name} 导入`.slice(0, 60);
-    let item;
-    try {
-      item = await createProductTemplate({ ...input, name });
-    } catch (err: any) {
-      // 跨环境导入时芯片 ID 可能不存在：去掉芯片后重试一次
-      if (String(err?.message ?? "").includes("芯片")) {
-        item = await createProductTemplate({ ...input, name, moduleChipId: null });
-      } else {
-        throw err;
-      }
-    }
+    const item = await createProductTemplate({ ...input, name });
     await recordProductTemplateVersion(item);
     res.status(201).json({ template: item });
   } catch (err: any) {
@@ -544,10 +527,8 @@ router.put("/:id", requireAdmin, async (req, res) => {
           (Array.isArray(existing.capabilities_json)
             ? (existing.capabilities_json as string[])
             : []),
-        moduleChipId: patch.moduleChipId ?? existing.module_chip_id,
         coverUrl: patch.coverUrl ?? existing.cover_url,
-      };
-      await assertTemplatePublishable(merged, id);
+      };      await assertTemplatePublishable(merged, id);
     }
     await updateProductTemplate(id, patch);
     const updated = await getProductTemplateById(id);

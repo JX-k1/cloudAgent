@@ -8,6 +8,7 @@
 
 import type { ProductJsonSettings } from "./config";
 import { loadProductJsonLib, type ProductJsonLib } from "./lib";
+import { analyzeVoiceBudget, explainAudioSizeFailure, type VoiceBudget } from "./voiceBudget";
 
 export interface LivePhase {
   name: string;
@@ -89,6 +90,19 @@ function findFirmwareRow(rows: any, productId: string | number): any | null {
   );
 }
 
+/** 只查某个产品的固件记录。
+ *
+ * 不能直接用 `LiveClient.firmwareList()` 不带过滤：平台 `SdkFirmware::getFirmwareList()`
+ * 的分页参数只认 `size`（前端传的 `limit` 被忽略），不传就固定取最新 1 条——账号下
+ * 同时有别的产品在建固件时，拿到的是别人的记录，本产品会一直等不到。`p_id` 才是产品过滤键。
+ */
+async function fetchFirmwareRow(client: any, productId: string | number): Promise<any | null> {
+  const payload = await client.request(
+    `/firmware/index?page=1&limit=20&size=20&p_id=${encodeURIComponent(String(productId))}`,
+  );
+  return findFirmwareRow(payload, productId);
+}
+
 export async function runProductJsonLive(input: RunLiveInput): Promise<LiveFirmwareResult> {
   const startedAt = Date.now();
   const settings = input.settings;
@@ -110,6 +124,13 @@ export async function runProductJsonLive(input: RunLiveInput): Promise<LiveFirmw
   const lib: ProductJsonLib = await loadProductJsonLib(settings);
   if (!lib.LiveClient) {
     throw new ProductJsonLiveError("生成器没有导出 LiveClient，无法连平台构建固件");
+  }
+  // 平台只说「固件超大」时，用本地估算把原因和改法讲清楚。
+  let budget: VoiceBudget | null = null;
+  try {
+    budget = analyzeVoiceBudget(input.doc, lib);
+  } catch {
+    budget = null;
   }
   const client = new lib.LiveClient({
     base: settings.base,
@@ -174,7 +195,11 @@ export async function runProductJsonLive(input: RunLiveInput): Promise<LiveFirmw
       if (Number(status) === lib.statusDone) break;
       if (Number(status) === lib.statusFail) {
         throw new ProductJsonLiveError(
-          `云端训练失败：${stringOf(version.fail_reason || version.failReason) || "平台未返回原因"}`,
+          explainAudioSizeFailure(
+            "云端训练失败",
+            stringOf(version.fail_reason || version.failReason) || "平台未返回原因",
+            budget,
+          ),
         );
       }
     } else {
@@ -198,7 +223,7 @@ export async function runProductJsonLive(input: RunLiveInput): Promise<LiveFirmw
     assertAlive(input.signal);
     let row: any = null;
     try {
-      row = findFirmwareRow(await client.firmwareList(), productId);
+      row = await fetchFirmwareRow(client, productId);
     } catch (err) {
       log(`查询固件状态失败（继续重试）：${message(err)}`);
     }
@@ -230,7 +255,11 @@ export async function runProductJsonLive(input: RunLiveInput): Promise<LiveFirmw
       }
       if (Number(status) === lib.statusFail) {
         throw new ProductJsonLiveError(
-          `固件构建失败：${stringOf(row.fail_reason ?? row.failReason) || "平台未返回原因"}`,
+          explainAudioSizeFailure(
+            "固件构建失败",
+            stringOf(row.fail_reason ?? row.failReason) || "平台未返回原因",
+            budget,
+          ),
         );
       }
     } else {

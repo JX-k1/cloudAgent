@@ -1,96 +1,106 @@
 <script setup lang="ts">
+// 平台设置：平台信息（名称/版本/Logo）与短信验证。
+// 短信配置原先是一个独立菜单页，现合并到本页，按「会影响哪些功能」分组，一次保存只改一块。
 import { computed, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
   adminApi,
-  type AdminExecutionEnvironment,
   type AdminPlatformSettings,
+  type AdminSmsSettings,
+  type AdminSmsSettingsInput,
 } from "@/api/admin";
-import { listModuleChips } from "@/api/moduleChips";
 import { errMsg } from "@/api/client";
 import { useBrandingStore } from "@/stores/branding";
 
 const branding = useBrandingStore();
+
 const settings = ref<AdminPlatformSettings | null>(null);
+const smsSettings = ref<AdminSmsSettings | null>(null);
 const name = ref("");
 const versionLabel = ref("内测版");
 const logoPreview = ref<string | null>(null);
-const defaultEnvironmentId = ref<string | null>(null);
-const environmentOptions = ref<AdminExecutionEnvironment[]>([]);
 const loading = ref(false);
 const saving = ref(false);
-const savingExecution = ref(false);
+const savingSms = ref(false);
 const uploading = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
+const advancedOpen = ref<string[]>([]);
+
+const smsForm = ref<AdminSmsSettingsInput>({
+  enabled: true,
+  apiId: "",
+  apiKey: "",
+  apiUrl: "https://api.ihuyi.com/sms/Submit.json",
+  codeSecret: "",
+  codeTtlSeconds: 600,
+  codeCooldownSeconds: 60,
+});
 
 const initials = computed(() => {
   const chars = Array.from(name.value.trim());
   return chars.slice(0, 2).join("").toUpperCase() || "CA";
 });
 
-function ensureCurrentEnvironmentOption() {
-  const value = defaultEnvironmentId.value;
-  if (!value) return;
-  if (environmentOptions.value.some((item) => item.value === value)) return;
-  environmentOptions.value = [
-    {
-      value,
-      label: value,
-      description: "当前已保存的环境标识",
-      source: "current",
-    },
-    ...environmentOptions.value,
-  ];
-}
+/** 三块配置各自独立保存：只有改动过才允许点保存，避免误触发 */
+const infoDirty = computed(() => {
+  const current = settings.value;
+  if (!current) return false;
+  return (
+    name.value.trim() !== current.name ||
+    versionLabel.value.trim() !== current.versionLabel
+  );
+});
+
+const smsDirty = computed(() => {
+  const current = smsSettings.value;
+  if (!current) return false;
+  return (
+    smsForm.value.enabled !== current.enabled ||
+    smsForm.value.apiId.trim() !== current.apiId ||
+    smsForm.value.apiUrl.trim() !== current.apiUrl ||
+    smsForm.value.codeTtlSeconds !== current.codeTtlSeconds ||
+    smsForm.value.codeCooldownSeconds !== current.codeCooldownSeconds ||
+    Boolean(smsForm.value.apiKey) ||
+    Boolean(smsForm.value.codeSecret)
+  );
+});
 
 function applySettings(next: AdminPlatformSettings) {
   settings.value = next;
   name.value = next.name;
   versionLabel.value = next.versionLabel;
   logoPreview.value = next.logoUrl;
-  defaultEnvironmentId.value = next.defaultEnvironmentId || null;
-  ensureCurrentEnvironmentOption();
 }
 
-async function loadEnvironments() {
-  try {
-    environmentOptions.value = await adminApi.platformEnvironments();
-  } catch {
-    environmentOptions.value = [];
-  }
-  if (!environmentOptions.value.length) {
-    try {
-      const chips = await listModuleChips();
-      environmentOptions.value = chips
-        .filter((chip) => !!chip.environment_id)
-        .map((chip) => ({
-          value: chip.environment_id as string,
-          label: `${chip.environment_id}（${chip.name}）`,
-          description: "来自模块/芯片配置",
-          source: "module_chip",
-        }));
-    } catch {
-      // ignore
-    }
-  }
-  const seen = new Set<string>();
-  environmentOptions.value = environmentOptions.value.filter((item) => {
-    if (seen.has(item.value)) return false;
-    seen.add(item.value);
-    return true;
-  });
-  ensureCurrentEnvironmentOption();
+function applySmsSettings(next: AdminSmsSettings) {
+  smsSettings.value = next;
+  smsForm.value = {
+    enabled: next.enabled,
+    apiId: next.apiId,
+    apiKey: "",
+    apiUrl: next.apiUrl,
+    codeSecret: "",
+    codeTtlSeconds: next.codeTtlSeconds,
+    codeCooldownSeconds: next.codeCooldownSeconds,
+  };
 }
 
 async function load() {
   loading.value = true;
   try {
     applySettings(await adminApi.platform());
-    await loadEnvironments();
   } catch (e) {
     ElMessage.error(errMsg(e));
   } finally {
     loading.value = false;
+  }
+}
+
+async function loadSms() {
+  try {
+    applySmsSettings(await adminApi.smsSettings());
+  } catch (e) {
+    ElMessage.error(errMsg(e));
   }
 }
 
@@ -102,9 +112,7 @@ async function saveInfo() {
   }
   saving.value = true;
   try {
-    applySettings(
-      await adminApi.updatePlatform(nextName, versionLabel.value.trim()),
-    );
+    applySettings(await adminApi.updatePlatform(nextName, versionLabel.value.trim()));
     await branding.load(true);
     ElMessage.success("平台信息已更新");
   } catch (e) {
@@ -114,19 +122,24 @@ async function saveInfo() {
   }
 }
 
-async function saveExecution() {
-  savingExecution.value = true;
+async function saveSms() {
+  savingSms.value = true;
   try {
-    applySettings(
-      await adminApi.updatePlatformExecution(
-        defaultEnvironmentId.value || null,
-      ),
-    );
-    ElMessage.success("默认执行环境已更新");
+    const next = await adminApi.updateSmsSettings({
+      enabled: smsForm.value.enabled,
+      apiId: smsForm.value.apiId.trim(),
+      apiKey: smsForm.value.apiKey?.trim() || undefined,
+      apiUrl: smsForm.value.apiUrl.trim(),
+      codeSecret: smsForm.value.codeSecret?.trim() || undefined,
+      codeTtlSeconds: smsForm.value.codeTtlSeconds,
+      codeCooldownSeconds: smsForm.value.codeCooldownSeconds,
+    });
+    applySmsSettings(next);
+    ElMessage.success("短信配置已保存");
   } catch (e) {
     ElMessage.error(errMsg(e));
   } finally {
-    savingExecution.value = false;
+    savingSms.value = false;
   }
 }
 
@@ -199,121 +212,74 @@ async function removeLogo() {
   }
 }
 
-onMounted(load);
+onMounted(async () => {
+  await load();
+  await loadSms();
+});
+
+defineExpose({ refresh: load });
 </script>
 
 <template>
-  <div v-loading="loading">
+  <div v-loading="loading" class="platform-page">
     <div class="toolbar">
-      <h2 class="page-h2">平台设置</h2>
+      <div>
+        <h2 class="page-h2">平台设置</h2>
+        <div class="page-sub">平台身份与短信验证，都在这一页维护。</div>
+      </div>
     </div>
 
-    <el-card shadow="never" style="margin-bottom: 16px">
-      <template #header><strong>平台名称与版本标识</strong></template>
-      <el-form label-width="110px" style="max-width: 680px">
-        <el-form-item label="平台名称" required>
-          <el-input v-model="name" maxlength="100" placeholder="例如 Cloud Agent" />
-          <div class="muted" style="font-size: 12px; line-height: 1.5">
-            显示在首页、登录页、聊天侧栏、硬件页和管理后台。
-          </div>
-        </el-form-item>
-        <el-form-item label="版本标识">
-          <el-input
-            v-model="versionLabel"
-            maxlength="30"
-            placeholder="例如 内测版"
-          />
-          <div class="muted" style="font-size: 12px; line-height: 1.5">
-            显示在平台名称右侧，默认“内测版”；留空会恢复默认值。
-          </div>
-        </el-form-item>
-      </el-form>
-      <div class="toolbar">
-        <el-button type="primary" :loading="saving" @click="saveInfo">
-          保存
-        </el-button>
-      </div>
-    </el-card>
-
-    <el-card shadow="never" style="margin-bottom: 16px">
-      <template #header><strong>默认执行环境</strong></template>
-      <el-alert
-        v-if="!environmentOptions.length"
-        type="warning"
-        :closable="false"
-        show-icon
-        style="margin-bottom: 14px"
-        title="还没有可用的执行环境"
-        description="请先在「模块/芯片」中为芯片填写 environment_id，或直接在输入框中输入执行器提供的环境标识后回车。"
-      />
-      <el-form label-width="110px" style="max-width: 680px">
-        <el-form-item label="默认环境">
-          <el-select
-            v-model="defaultEnvironmentId"
-            clearable
-            filterable
-            allow-create
-            default-first-option
-            placeholder="未指定芯片时使用；留空则交给执行器默认值"
-            style="width: 100%"
-          >
-            <el-option
-              v-for="env in environmentOptions"
-              :key="env.value"
-              :label="env.label"
-              :value="env.value"
-            >
-              <div class="env-option">
-                <span>{{ env.label }}</span>
-                <small v-if="env.description">{{ env.description }}</small>
-              </div>
-            </el-option>
-          </el-select>
-          <div class="muted" style="font-size: 12px; line-height: 1.5">
-            内置建议：esp32 / esp32-claw；也会合并模块/芯片配置中的 environment_id。
-            用户没有选择芯片时，后端会使用该默认环境，也可以直接输入新的环境标识。
-            <router-link :to="{ name: 'admin-module-chips' }">去模块/芯片配置</router-link>
-          </div>
-        </el-form-item>
-      </el-form>
-      <div class="toolbar">
-        <el-button size="small" @click="loadEnvironments">刷新环境列表</el-button>
-        <el-button type="primary" :loading="savingExecution" @click="saveExecution">
-          保存执行环境
-        </el-button>
-      </div>
-    </el-card>
-
-    <el-card shadow="never">
+    <!-- 平台信息：Logo 与名称放在同一块，保存一次生效 -->
+    <el-card shadow="never" class="platform-card">
       <template #header>
-        <div class="toolbar" style="margin-bottom: 0">
-          <strong>平台 Logo</strong>
-          <el-button size="small" :loading="uploading" @click="chooseLogo">
-            上传 Logo
-          </el-button>
+        <div class="card-head">
+          <strong>平台信息</strong>
+          <span class="card-head-hint">显示在首页、登录页、聊天侧栏、硬件页和管理后台</span>
         </div>
       </template>
-      <div class="platform-logo-editor">
-        <div class="platform-logo-preview">
-          <img v-if="logoPreview" :src="logoPreview" alt="平台 Logo" />
-          <span v-else>{{ initials }}</span>
-        </div>
-        <div class="platform-logo-meta">
-          <div>建议使用正方形 PNG / WebP，文件不超过 1.5MB。</div>
-          <div class="muted">
-            未上传 Logo 时，显示平台名称前两个字符作为占位。
+
+      <div class="info-grid">
+        <div class="logo-block">
+          <div class="platform-logo-preview">
+            <img v-if="logoPreview" :src="logoPreview" alt="平台 Logo" />
+            <span v-else>{{ initials }}</span>
           </div>
-          <el-button
-            v-if="logoPreview"
-            type="danger"
-            plain
-            size="small"
-            :loading="uploading"
-            @click="removeLogo"
-          >
-            移除 Logo
-          </el-button>
+          <div class="logo-actions">
+            <el-button size="small" :loading="uploading" @click="chooseLogo">上传 Logo</el-button>
+            <el-button
+              v-if="logoPreview"
+              size="small"
+              type="danger"
+              plain
+              :loading="uploading"
+              @click="removeLogo"
+            >
+              移除
+            </el-button>
+          </div>
+          <div class="field-hint">正方形 PNG / WebP，≤ 1.5MB；未上传时用名称首字母占位。</div>
         </div>
+
+        <div class="info-fields">
+          <el-form label-width="96px">
+            <el-form-item label="平台名称" required>
+              <el-input v-model="name" maxlength="100" placeholder="例如 Cloud Agent" />
+            </el-form-item>
+            <el-form-item label="版本标识">
+              <el-input v-model="versionLabel" maxlength="30" placeholder="例如 内测版" />
+              <div class="field-hint">显示在平台名称右侧，默认「内测版」；留空恢复默认值。</div>
+            </el-form-item>
+          </el-form>
+        </div>
+      </div>
+
+      <div class="card-foot">
+        <span class="muted small">
+          最后更新：{{ settings?.updatedAt || "—" }}
+        </span>
+        <el-button type="primary" :loading="saving" :disabled="!infoDirty" @click="saveInfo">
+          保存平台信息
+        </el-button>
       </div>
       <input
         ref="fileInput"
@@ -322,25 +288,209 @@ onMounted(load);
         style="display: none"
         @change="onLogoChange"
       />
-      <div v-if="settings?.updatedAt" class="muted" style="margin-top: 12px; font-size: 12px">
-        最后更新：{{ settings.updatedAt }}
+    </el-card>
+
+    <!-- 短信验证：原「短信配置」独立页，合并到这里 -->
+    <el-card shadow="never" class="platform-card">
+      <template #header>
+        <div class="card-head">
+          <strong>短信验证</strong>
+          <el-tag :type="smsForm.enabled ? 'success' : 'info'" effect="light" size="small">
+            {{ smsForm.enabled ? "已启用" : "已关闭" }}
+          </el-tag>
+          <span class="card-head-hint">注册与找回密码的验证码短信（互亿无线）</span>
+        </div>
+      </template>
+
+      <el-alert
+        v-if="!smsSettings"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="card-alert"
+        title="短信配置暂时读取失败"
+        description="刷新页面重试；读取成功前不允许保存，避免用默认值覆盖已有配置。"
+      />
+
+      <el-form label-width="96px">
+        <el-form-item label="启用短信">
+          <el-switch v-model="smsForm.enabled" />
+          <span class="field-hint inline">
+            {{ smsForm.enabled ? "关闭后注册和找回密码无法发送验证码。" : "已关闭：配置仍会保存，但不会发送验证码。" }}
+          </span>
+        </el-form-item>
+
+        <div class="grid-2">
+          <el-form-item label="API ID">
+            <el-input v-model="smsForm.apiId" maxlength="100" placeholder="互亿无线 APIID" />
+          </el-form-item>
+          <el-form-item label="API KEY">
+            <el-input
+              v-model="smsForm.apiKey"
+              type="password"
+              show-password
+              maxlength="255"
+              :placeholder="
+                smsSettings?.apiKeyConfigured ? '已配置，留空表示不修改' : '请输入互亿无线 APIKEY'
+              "
+            />
+          </el-form-item>
+        </div>
+
+        <el-collapse v-model="advancedOpen" class="advanced">
+          <el-collapse-item
+            name="advanced"
+            :title="`高级参数 · 验证码 ${smsForm.codeTtlSeconds} 秒 · 冷却 ${smsForm.codeCooldownSeconds} 秒（接口地址 / 密钥 / 有效期）`"
+          >
+            <el-form-item label="接口地址">
+              <el-input v-model="smsForm.apiUrl" maxlength="500" />
+            </el-form-item>
+            <el-form-item label="验证码密钥">
+              <el-input
+                v-model="smsForm.codeSecret"
+                type="password"
+                show-password
+                maxlength="255"
+                :placeholder="
+                  smsSettings?.codeSecretConfigured
+                    ? '已配置，留空表示不修改'
+                    : '至少 16 个字符，留空自动生成'
+                "
+              />
+              <div class="field-hint">用于验证码哈希存储；修改后已发送未使用的验证码会失效。</div>
+            </el-form-item>
+            <div class="grid-2">
+              <el-form-item label="验证码有效期">
+                <el-input-number
+                  v-model="smsForm.codeTtlSeconds"
+                  :min="60"
+                  :max="1800"
+                  :step="60"
+                />
+                <span class="unit">秒</span>
+              </el-form-item>
+              <el-form-item label="发送冷却">
+                <el-input-number
+                  v-model="smsForm.codeCooldownSeconds"
+                  :min="10"
+                  :max="600"
+                  :step="10"
+                />
+                <span class="unit">秒（同一手机号再次获取的间隔）</span>
+              </el-form-item>
+            </div>
+          </el-collapse-item>
+        </el-collapse>
+
+        <div class="field-hint template-hint">
+          短信模板：您的验证码是【变量】，【10】分钟有效。实际有效期以「验证码有效期」为准。
+        </div>
+      </el-form>
+
+      <div class="card-foot">
+        <span class="muted small">最后更新：{{ smsSettings?.updatedAt || "—" }}</span>
+        <el-button type="primary" :loading="savingSms" :disabled="!smsDirty" @click="saveSms">
+          保存短信配置
+        </el-button>
       </div>
     </el-card>
+
+    <div class="page-foot muted">
+      三块配置各自独立保存，保存后立即生效（新请求即用），无需重启服务。
+    </div>
   </div>
 </template>
 
 <style scoped>
-.platform-logo-editor {
+.platform-page {
+  padding-bottom: 24px;
+}
+
+.page-sub {
+  margin-top: 4px;
+  color: var(--c-text3);
+  font-size: 13px;
+}
+
+.platform-card {
+  margin-bottom: 16px;
+}
+
+.card-head {
   display: flex;
-  align-items: center;
-  gap: 20px;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.card-head-hint {
+  color: var(--c-text3);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.card-alert {
+  margin-bottom: 14px;
+}
+
+.card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--c-border);
+}
+
+.card-foot .muted {
+  margin-right: auto;
+}
+
+.small {
+  font-size: 12px;
+}
+
+.muted {
+  color: var(--c-text3);
+}
+
+.info-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 28px;
+  align-items: flex-start;
+}
+
+.logo-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 168px;
+  flex-shrink: 0;
+}
+
+.logo-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.logo-block .field-hint {
+  text-align: center;
+}
+
+.info-fields {
+  flex: 1;
+  min-width: 320px;
+  max-width: 560px;
 }
 
 .platform-logo-preview {
   display: flex;
-  width: 96px;
-  height: 96px;
+  width: 88px;
+  height: 88px;
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
@@ -349,7 +499,7 @@ onMounted(load);
   border-radius: 18px;
   background: var(--c-primary);
   color: #fff;
-  font-size: 30px;
+  font-size: 28px;
   font-weight: 800;
 }
 
@@ -360,25 +510,42 @@ onMounted(load);
   background: #fff;
 }
 
-.platform-logo-meta {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  color: var(--c-text2);
-  font-size: 13px;
+.field-hint {
+  color: var(--c-text3);
+  font-size: 12px;
   line-height: 1.5;
 }
 
-.env-option {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  line-height: 1.3;
+.field-hint.inline {
+  margin-left: 10px;
 }
 
-.env-option small {
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 0 20px;
+}
+
+.full-width {
+  width: 100%;
+}
+
+.unit {
+  margin-left: 8px;
   color: var(--c-text3);
-  font-size: 11px;
+  font-size: 12px;
+}
+
+.advanced {
+  margin: 2px 0 4px;
+  border-top: none;
+}
+
+.template-hint {
+  margin-top: 4px;
+}
+
+.page-foot {
+  font-size: 12px;
 }
 </style>

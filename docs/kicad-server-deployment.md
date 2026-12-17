@@ -54,19 +54,24 @@ compose 会把它们作为 build args 传给 `deploy/kicad-app/Dockerfile`（pip
 
 | 数据 | 存在哪 | 重新 `up -d --build` 后 | 换机器 / 删卷 |
 |---|---|---|---|
-| 库文件（`.kicad_sym` / `.pretty`） | 仓库 `data/kicad-curated/` → 构建进镜像；运行时挂载 `kicad_curated` 卷 | 镜像内容由 entrypoint 合并进卷，**保留** | 卷在则在；`docker compose down -v` 会丢 |
+| 库文件（`.kicad_sym` / `.pretty`） | 仓库 `data/kicad-curated/` → 构建进镜像；运行时挂载 `kicad_curated` 卷 | entrypoint 按内容同步（**镜像为准**），镜像里的修正会覆盖卷里的旧文件 | 卷在则在；`docker compose down -v` 会丢 |
 | 后台器件目录（引脚/试跑状态/启用） | MySQL 卷 `mysql_data` | **保留** | 新库/新机器需要种子导入 |
 
 **库文件**：`deploy/kicad-app/Dockerfile` 在构建期把 `data/kicad-curated` 复制到 `/opt/kicad-curated-builtin`，
-容器启动时 `entrypoint.sh` 用 `cp -an` 合并进 `/app/data/kicad-curated`（卷）：
+容器启动时 `entrypoint.sh` 按内容同步进 `/app/data/kicad-curated`（卷）：
 
-- 默认**只补缺失文件**，卷里已有的（用户导入/改过的）优先；
-- 镜像里的库有修正、需要覆盖同名文件时：`KICAD_CURATED_SYNC_FORCE=1 docker compose ... up -d`；
-- 想完全手动管理：`KICAD_CURATED_SYNC=0`。
-- 逻辑自测：`sh deploy/kicad-app/entrypoint.test.sh`（默认不覆盖 / FORCE 覆盖 / SYNC=0 跳过）。
+- **镜像 = 唯一事实来源**：卷里没有的补上，内容不同的用镜像版本覆盖（启动日志打印
+  `[kicad-curated] updated <文件>`），只在卷里存在的用户导入文件保留；
+- 同步完自动跑 `scripts/check-curated-lib.mjs` 自检（1 脚必须左上、符号/封装编号必须一致），
+  不通过**拒绝启动**——避免带着错封装继续生成板子；
+- 想完全手动管理：`KICAD_CURATED_SYNC=0`；临时跳过自检：`KICAD_CURATED_CHECK=0`；
+- **构建期**同样会跑一遍自检：`RUN node scripts/check-curated-lib.mjs /opt/kicad-curated-builtin`，
+  坏库会让 `docker build` 直接失败，进不了镜像；
+- 逻辑自测：`sh deploy/kicad-app/entrypoint.test.sh`（内容同步 / 用户文件保留 / SYNC=0 / 坏库拦截）。
 
-> 历史部署的 `kicad_curated` 卷如果之前是空的或只有旧库，新版本首次启动会自动补齐；
-> 若曾用 `docker volume create` 手工建过同名卷，Docker 不会用镜像初始化它——同样靠 entrypoint 补齐。
+> 历史部署的 `kicad_curated` 卷里如果有旧库（例如 SU-03T 封装 1 脚镜像翻转的版本），
+> 新镜像首次启动会自动按镜像内容覆盖；若曾用 `docker volume create` 手工建过同名卷，
+> Docker 不会用镜像初始化它——同样靠 entrypoint 同步。
 
 **后台器件目录**：本地开发时录入的记录（`hardware_spec_parts`，含引脚、试跑结果、启用状态）
 不会随镜像走，线上需要导入一次：
@@ -207,7 +212,7 @@ npm run kicad:setup
 - **无头依赖**：镜像里建议有 `fonts-noto-cjk`（中文预览）、`libgl1` 等；缺字体常导致预览异常。
 - **资源**：KiCad 生成比普通 API 吃内存，app 至少 2G；不要并发跑多个生成（当前串行）。
 - **持久化**：`kicad_previews`、`kicad_curated` 卷不要删；否则历史预览和导入库会丢。
-- **安全**：`3000/3011/3012` 只绑 `127.0.0.1`，由宿主机 Nginx 反代；不要暴露生成接口。
+- **安全**：`3000/3012` 只绑 `127.0.0.1`，由宿主机 Nginx 反代；不要暴露生成接口。
 - **改环境变量/代码后要重建**：`docker compose ... up -d --build`，只 `restart` 不会更新镜像内生成器或 venv。
 - **不要把 Windows 路径/venv 带进容器**：`KICAD_POC_DIR`、`KICAD_POC_PYTHON`、`KICAD_CLI` 都必须是容器内路径。
 

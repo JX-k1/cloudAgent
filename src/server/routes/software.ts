@@ -3,6 +3,8 @@
 // 这些接口不参与生成流程（生成在对话确认里），只用于后台排查与产物取用；
 // 全部要求登录，产物按任务归属校验，不能跨用户下载。
 
+import { readFile } from "node:fs/promises";
+
 import { Router } from "express";
 
 import { getTask } from "../../db";
@@ -13,6 +15,7 @@ import {
   isProductJsonLiveConfigured,
 } from "../../software/productjson/config";
 import { listProductJsonModules, tryLoadProductJsonLib } from "../../software/productjson/lib";
+import { buildModuleSupportMatrix } from "../../software/productjson/supportMatrix";
 import {
   ProductJsonCompileError,
   assertTaskId,
@@ -20,10 +23,78 @@ import {
   readProductJsonArtifact,
   validateProductJsonDoc,
 } from "../../software/productjson/compile";
+import { resolveDocFile } from "../../software/docs/store";
+import { verifyDocDownload, type DocDownloadKind } from "../../software/docs/downloadToken";
+import { loadConfig } from "../../config";
 import { logger } from "../../logger";
+
+/**
+ * 本地产物的下载类型：doc=协议文档、doc_csv=指令表、doc_manual=产品说明文档。
+ * 路径参数直接当类型用，下载时按这里决定 Content-Type 与兜底文件名。
+ */
+const DOC_DOWNLOADS: Record<string, { contentType: string; fallbackName: string }> = {
+  doc: { contentType: "text/markdown; charset=utf-8", fallbackName: "protocol.md" },
+  doc_csv: { contentType: "text/csv; charset=utf-8", fallbackName: "commands.csv" },
+  doc_manual: { contentType: "text/markdown; charset=utf-8", fallbackName: "manual.md" },
+};
 
 export function createSoftwareRouter(): Router {
   const router = Router();
+
+  /**
+   * 下载本地生成的协议文档 / 指令表 / 产品说明文档。
+   * 聊天消息里的 Markdown 链接是浏览器直接 GET（带不上 x-auth-token），
+   * 所以支持签名 token（24h）；没有 token 时按登录态 + 任务归属校验。
+   */
+  router.get(
+    "/docs/:taskId/:kind",
+    (req, res, next) => {
+      if (String(req.query.token || "")) return next();
+      return requireAuth(req, res, next);
+    },
+    async (req, res) => {
+      let taskId: string;
+      try {
+        taskId = assertTaskId(String(req.params.taskId));
+      } catch {
+        return res.status(400).json({ error: "无效的任务 ID" });
+      }
+      const kindParam = String(req.params.kind || "");
+      // 用 hasOwnProperty 判定：避免 "__proto__" 这类原型键被当成合法类型
+      if (!Object.prototype.hasOwnProperty.call(DOC_DOWNLOADS, kindParam)) {
+        return res.status(400).json({ error: "不支持的文档类型" });
+      }
+      const kindInfo = DOC_DOWNLOADS[kindParam];
+      const kind = kindParam as DocDownloadKind;
+      try {
+        const token = String(req.query.token || "");
+        const viaToken =
+          Boolean(token) && verifyDocDownload(loadConfig().sf.keyEncSecret, token, taskId, kind);
+        if (!viaToken) {
+          const session = (req as any)._session as Session | undefined;
+          if (!session) return res.status(401).json({ error: "未登录" });
+          const task = await getTask(taskId);
+          if (!task || task.user_id !== session.userId) {
+            return res.status(404).json({ error: "任务不存在" });
+          }
+        }
+        const artifact = await getSoftwareArtifactByTask(taskId, kind);
+        if (!artifact) return res.status(404).json({ error: "文档不存在或已被清理" });
+        const content = await readFile(resolveDocFile(artifact.storage_key));
+        const filename = artifact.filename || `${taskId}-${kindInfo.fallbackName}`;
+        res.setHeader("Content-Type", kindInfo.contentType);
+        res.setHeader(
+          "Content-Disposition",
+          `attachment; filename="${taskId}-${kindInfo.fallbackName}"; ` +
+            `filename*=UTF-8''${encodeURIComponent(filename)}`,
+        );
+        res.send(content);
+      } catch {
+        res.status(404).json({ error: "文档不存在或已被清理" });
+      }
+    },
+  );
+
   router.use(requireAuth);
 
   /** 分支状态：开关、生成器目录/能否加载、支持的模组、平台账号是否齐全 */
@@ -38,6 +109,8 @@ export function createSoftwareRouter(): Router {
       mode: settings.mode,
       live: settings.live,
       dir: settings.dir,
+      // 本地扩展模组字典（缺失时只支持 CI-03T）
+      modulesFile: settings.modulesFile,
       lib: {
         ok: Boolean(loaded.lib),
         entry: loaded.lib?.entry ?? null,
@@ -51,6 +124,9 @@ export function createSoftwareRouter(): Router {
         languages: item.languages,
         pinCount: item.pinCount,
       })),
+      // 支持矩阵：能力字典里的模组 + 硬件侧已知但还没接入的模组，
+      // 后台据此展示「哪些模组能自动生成固件 JSON」，也解释了为什么有些模组会降级。
+      moduleMatrix: buildModuleSupportMatrix(modules),
       liveAccount: {
         configured: isProductJsonLiveConfigured(settings),
         base: settings.base,
@@ -67,7 +143,11 @@ export function createSoftwareRouter(): Router {
     }
     try {
       const compiled = await compileProductJson(spec);
-      const report = await validateProductJsonDoc(compiled.doc, strict);
+      // 非 strict 直接用 compile 的结果：它额外带了「播报音频体积」估算（M20），
+      // 重新跑一遍 validateProductJsonDoc 会把这条报告丢掉。
+      const report = strict
+        ? await validateProductJsonDoc(compiled.doc, true)
+        : { ok: compiled.ok, errors: compiled.errors, warnings: compiled.warnings, items: compiled.items };
       res.json({
         ok: report.ok,
         summary: compiled.summary,

@@ -4,7 +4,7 @@
 //   tasks 行 + task_progress 占位消息 + 内存任务流（SSE 帧：task / phase / task_completed / task_failed）
 // 因此前端不需要任何改动，产品工作台的「软件固件」也会因为 tasks.firmware_link 自动出现固件。
 //
-// 与远端链的唯一区别：任务 ID 是本地生成的（pj + 32 位 hex），不经过 OmniHIL。
+// 与远端链的唯一区别：任务 ID 是本地生成的（pj + 32 位 hex），不经过远端执行器。
 
 import { randomUUID } from "node:crypto";
 
@@ -14,7 +14,6 @@ import {
   getTask,
   updateMessage,
   updateTaskPhases,
-  updateTaskStatus,
 } from "../../db";
 import { setRequirementBriefExecution } from "../../db/requirementBriefs";
 import { invalidateConversationList, invalidateMessages } from "../../redis";
@@ -24,13 +23,14 @@ import {
   failTaskStream,
   getTaskStreams,
   pushPhaseToStream,
-  settleTaskStream,
+  expireTaskStream,
 } from "../../ws";
 import { createChildLogger } from "../../logger";
 import type { AppConfig, TaskPhaseEmit } from "../../types";
 import type { ProductJsonModule } from "../../software/productjson/lib";
 import { getProductJsonSettings } from "../../software/productjson/config";
 import { runProductJsonPipeline } from "../../software/productjson/service";
+import type { VoicePreference } from "../../software/productjson/voiceOptions";
 
 import type { RequirementBrief } from "./requirementBrief";
 import { addTaskPlaceholder, taskProgressContent } from "./taskPlaceholder";
@@ -54,6 +54,8 @@ export interface ProductJsonFlowParams {
   /** 只含软件范围的需求文本 */
   taskContent: string;
   module: ProductJsonModule;
+  /** 用户在生成前选定的唤醒词/音色/开机播报 */
+  voice?: VoicePreference;
   config: AppConfig;
   /** 任务总超时（与远端任务一致，默认 1 小时） */
   timeoutMs: number;
@@ -99,6 +101,8 @@ export async function runProductJsonFirmwareFlow(
     taskName,
     taskDescription: description,
     userMessage: params.taskContent,
+    // 标记执行后端：后台任务列表据此区分「本地固件 JSON」与远端 SF 任务
+    executor: "productjson",
   }).catch((err) => {
     log.warn({ taskId, err: textOf(err) }, "任务写入失败，继续执行");
   });
@@ -125,10 +129,7 @@ export async function runProductJsonFirmwareFlow(
       timedOut = true;
       controller.abort();
       log.warn({ taskId }, "产品版本固件任务超时");
-      write(`data: ${JSON.stringify({ task_timeout: { taskId } })}\n\n`);
-      settleTaskStream(taskId);
-      void updateTaskStatus(taskId, "timeout").catch(() => {});
-      void updateTaskPhases(taskId, phasesEmitted).catch(() => {});
+      void expireTaskStream(taskId);
     }, params.timeoutMs),
   });
 
@@ -140,6 +141,15 @@ export async function runProductJsonFirmwareFlow(
     step: "software_branch",
     detail: `模组 ${params.module.name}：走产品版本 JSON / 固件生成分支`,
   });
+  if (params.voice) {
+    pushPhaseToStream(taskId, {
+      phase_name: "语音",
+      step: "voice_config",
+      detail:
+        `唤醒词「${params.voice.wakeupWord}」 · 音色 ${params.voice.speakerName || params.voice.speaker}` +
+        ` · 开机播报「${params.voice.welcome}」`,
+    });
+  }
 
   void runProductJsonPipeline({
     config: params.config,
@@ -147,6 +157,7 @@ export async function runProductJsonFirmwareFlow(
     module: params.module,
     brief: params.brief,
     requirement: params.taskContent,
+    voice: params.voice,
     taskId,
     userId: params.userId,
     conversationId: params.conversationId,

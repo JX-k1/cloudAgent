@@ -29,10 +29,9 @@ services:
       dockerfile: Dockerfile
     container_name: cloud-agent
     ports:
-      # 只绑定宿主机回环地址，由宿主机 Nginx 反代 3000/3011/3012，避免绕过 Nginx 直连。
-      # 若要让执行器/连接器直连，再把对应端口改成 "0.0.0.0:..." 并放行安全组。
+      # 只绑定宿主机回环地址，由宿主机 Nginx 反代 3000/3012，避免绕过 Nginx 直连。
+      # 若要让连接器直连，再把对应端口改成 "0.0.0.0:..." 并放行安全组。
       - "127.0.0.1:${WEB_PORT:-3000}:${WEB_PORT:-3000}"
-      - "127.0.0.1:${WS_PORT:-3011}:${WS_PORT:-3011}"
       # KiCad 桌面连接器网关（默认 3012），推荐经 Nginx 以 wss://<域名>/ws/connector 转发
       - "127.0.0.1:${CONNECTOR_WS_PORT:-3012}:${CONNECTOR_WS_PORT:-3012}"
     environment:
@@ -43,17 +42,37 @@ services:
       RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-60000}
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-100}
       WEB_PORT: ${WEB_PORT:-3000}
-      WS_PORT: ${WS_PORT:-3011}
       CONNECTOR_WS_PORT: ${CONNECTOR_WS_PORT:-3012}
-      WS_AUTH_TOKEN: ${WS_AUTH_TOKEN:-cloud-agent-executor-token}
       TASK_TIMEOUT_SECONDS: ${TASK_TIMEOUT_SECONDS:-3600}
-      OMNIHIL_TIMEOUT_SECONDS: ${OMNIHIL_TIMEOUT_SECONDS:-60}
       INTERACTION_LOG_RETENTION_DAYS: ${INTERACTION_LOG_RETENTION_DAYS:-7}
       INTERACTION_LOG_MAX_ROWS: ${INTERACTION_LOG_MAX_ROWS:-20000}
       # 软件固件生成（产品版本 JSON）：分支开关、平台账号、目录、超时都在
       # 管理后台 → 平台运维 → 软件固件配置 配置，默认值内置在代码里，无需环境变量
       # 文档站 MCP（SmartPi 文档站）：地址/开关/超时在管理后台 → 知识与工具 配置，
       # 默认值内置在代码里，无需环境变量
+      # ── Software Factory 执行后端（远端执行器只有 SF；缺省关闭）──────────────
+      # 打开前先确认三个密钥文件已放到 ${SF_SECRETS_DIR}（见下方 volumes），
+      # 并在管理台「平台运维 → SF 执行后端」完成开通（sfp_ / ingress 密钥只走文件，不入库）。
+      SF_ENABLED: ${SF_ENABLED:-0}
+      SF_BASE: ${SF_BASE:-}
+      SF_PUBLIC_BASE: ${SF_PUBLIC_BASE:-}
+      # 密钥：优先只读文件（/run/secrets），也支持直接给环境变量（不推荐）
+      SF_PROVISION_KEY_FILE: /run/secrets/sf_provision_key
+      SF_INGRESS_TOKEN_FILE: /run/secrets/sf_ingress_token
+      SF_KEY_ENC_SECRET_FILE: /run/secrets/sf_key_enc_secret
+      SF_KEY_ENC_SECRET: ${SF_KEY_ENC_SECRET:-}
+      SF_REQUEST_TIMEOUT_MS: ${SF_REQUEST_TIMEOUT_MS:-30000}
+      SF_MAX_RETRIES: ${SF_MAX_RETRIES:-3}
+      SF_POLL_INTERVAL_MS: ${SF_POLL_INTERVAL_MS:-5000}
+      SF_POLL_JITTER_MS: ${SF_POLL_JITTER_MS:-1500}
+      SF_MAX_POLL_PER_TICK: ${SF_MAX_POLL_PER_TICK:-50}
+      SF_PAUSE_TIMEOUT_ON_ACTION: ${SF_PAUSE_TIMEOUT_ON_ACTION:-1}
+      SF_REVIEW_AGENT_ENABLED: ${SF_REVIEW_AGENT_ENABLED:-1}
+      SF_REVIEW_AGENT_TIMEOUT_MS: ${SF_REVIEW_AGENT_TIMEOUT_MS:-30000}
+      SF_COLLAB_FLOW: ${SF_COLLAB_FLOW:-plan}
+      SF_BUNDLE_TEMPLATE: ${SF_BUNDLE_TEMPLATE:-fullstack-software-delivery}
+      SF_INBOX_ENABLED: ${SF_INBOX_ENABLED:-0}
+      SF_INBOX_WS: ${SF_INBOX_WS:-}
       MYSQL_HOST: mysql
       MYSQL_PORT: "3306"
       MYSQL_USER: ${MYSQL_USER:-root}
@@ -71,12 +90,20 @@ services:
       - product_images:/app/data/product-images
       # 产品模板封面图/样例图
       - product_template_images:/app/data/product-template-images
+      # 对话附件（图片/文件）：文件落盘，库里只存元数据；卷挂载后跨容器重建保留
+      - chat_attachments:/app/data/chat-attachments
+      # 用户头像文件
+      - user_avatars:/app/data/user-avatars
       # 连接器安装包与 release.json：首次从镜像初始化，后续用
       # docker compose cp data/connector/. app:/app/data/connector/ 更新
       - connector_data:/app/data/connector
       # 软件固件分支产出的产品版本 JSON（产品 → 软件固件 下载）：
       # 默认目录 data/software/productjson，卷挂载后跨重建保留
       - software_data:/app/data/software
+      # SF 交接包密钥（三个 0600 文件），只读挂载；目录不存在时 Docker 会自动建一个空目录。
+      # 文件名为 sf_provision_key / sf_ingress_token / sf_key_enc_secret，
+      # 对应上面的 SF_*_FILE；SF_ENABLED=0 时不会读取，也不影响启动。
+      - ${SF_SECRETS_DIR:-./.secrets}:/run/secrets:ro
     depends_on:
       mysql:
         condition: service_healthy
@@ -164,6 +191,8 @@ volumes:
   product_images:
   product_template_images:
   software_data:
+  chat_attachments:
+  user_avatars:
 
 networks:
   app-network:

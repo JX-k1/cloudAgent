@@ -1,0 +1,88 @@
+name: "ci03t-red-led-switch"
+fab: "jlcpcb"
+board:
+  width: 60
+  height: 40
+  layers: 2
+  thickness: 1.6
+  corner_radius: 2
+  ground_plane: "GND"
+  margin: 3
+  mounting_holes: 2.2
+power_nets: ["+5V", "VCC", "GND"]
+net_classes:
+  Power:
+    nets: ["+5V", "VCC"]
+    track_width: 0.8
+parts:
+  - ref: "U1"
+    symbol: "ci03t:CI-03T"
+    footprint: "ci03t:CI-03T"
+    value: "CI-03T"
+    pins: {1: "VCC", 2: "GND", 5: "LED_CTRL", 8: "MIC_N", 9: "MIC_P", 10: "MIC_BIAS", 17: "PG_EN", 18: "UART_TX", 19: "UART_RX", 20: "GND", 21: "SPK_N", 22: "SPK_P"}
+    nc: ["3", "4", "6", "7", "11", "12", "13", "14", "15", "16"]
+  - ref: "J1"
+    symbol: "Connector_Generic:Conn_01x02"
+    footprint: "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical"
+    value: "5V"
+    pins: {1: "+5V", 2: "GND"}
+  - ref: "J2"
+    symbol: "Connector_Generic:Conn_01x03"
+    footprint: "Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical"
+    value: "UART0"
+    pins: {1: "UART_TX", 2: "UART_RX", 3: "GND"}
+  - ref: "J3"
+    symbol: "Connector_Generic:Conn_01x02"
+    footprint: "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical"
+    value: "MIC"
+    pins: {1: "MIC_P", 2: "MIC_N"}
+  - ref: "J4"
+    symbol: "Connector_Generic:Conn_01x02"
+    footprint: "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical"
+    value: "SPK"
+    pins: {1: "SPK_P", 2: "SPK_N"}
+  - ref: "F1"
+    symbol: "Device:Polyfuse"
+    footprint: "Fuse:Fuse_1206_3216Metric"
+    value: "1A"
+    pins: {1: "+5V", 2: "VCC"}
+  - ref: "C1"
+    symbol: "Device:C"
+    footprint: "Capacitor_SMD:C_0402_1005Metric"
+    value: "100nF"
+    pins: {1: "VCC", 2: "GND"}
+  - ref: "C2"
+    symbol: "Device:C_Polarized"
+    footprint: "Capacitor_SMD:C_0402_1005Metric"
+    value: "10uF"
+    pins: {1: "VCC", 2: "GND"}
+  - ref: "C3"
+    symbol: "Device:C_Polarized"
+    footprint: "Capacitor_SMD:C_0402_1005Metric"
+    value: "10uF"
+    pins: {1: "+5V", 2: "GND"}
+  - ref: "C4"
+    symbol: "Device:C"
+    footprint: "Capacitor_SMD:C_0402_1005Metric"
+    value: "100nF"
+    pins: {1: "+5V", 2: "GND"}
+  - ref: "R1"
+    symbol: "Device:R"
+    footprint: "Resistor_SMD:R_0402_1005Metric"
+    value: "470"
+    pins: {1: "LED_CTRL", 2: "LED_A"}
+  - ref: "R2"
+    symbol: "Device:R"
+    footprint: "Resistor_SMD:R_0402_1005Metric"
+    value: "10k"
+    pins: {1: "PG_EN", 2: "GND"}
+  - ref: "R3"
+    symbol: "Device:R"
+    footprint: "Resistor_SMD:R_0402_1005Metric"
+    value: "2k2"
+    pins: {1: "MIC_BIAS", 2: "MIC_P"}
+  - ref: "D1"
+    symbol: "Device:LED"
+    footprint: "LED_SMD:LED_0603_1608Metric"
+    value: "Red"
+    pins: {1: "GND", 2: "LED_A"}

@@ -59,8 +59,21 @@ md.renderer.rules.fence = (tokens, idx) => {
   );
 };
 
+/** 纯文件名（xxx.md / xxx.csv …）会被 linkify 当成域名（.md 是合法 TLD），点开就是 404 */
+const BARE_FILE_RE = /^[^/\\<>]+\.(?:md|csv|json|txt|pdf|xlsx|docx)$/i;
+
 export function renderMarkdown(text: string): string {
-  return md.render(text || "");
+  const html = md.render(text || "");
+  // 把「锚文本就是文件名」的自动外链还原成纯文本；真正的下载链接（/api/software/docs/…）保留。
+  return html.replace(
+    /<a href="([^"]*)"([^>]*)>([^<]+)<\/a>/gi,
+    (whole, href, _attrs, label) => {
+      if (BARE_FILE_RE.test(String(label).trim()) && !/\/api\/software\/docs\//.test(href)) {
+        return label;
+      }
+      return whole;
+    },
+  );
 }
 
 /** 兼容纯文本场景（任务结果等），把换行转义为 HTML */

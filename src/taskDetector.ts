@@ -71,6 +71,8 @@ function hardwareTaskName(input: string): string {
 
 export interface TaskDetectionContext {
   previousReply?: string;
+  /** 分类调用使用的模型；对话接口传用户当前选择的模型，不传则用后台默认模型 */
+  model?: ChatOpenAI;
   /** 分类调用的 token 用量，供用量统计使用 */
   onUsage?: (usage: TokenUsage) => void;
 }
@@ -143,7 +145,7 @@ export async function detectTaskCategory(
   );
 
   try {
-    const model = getDetectorModel();
+    const model = context?.model ?? getDetectorModel();
     const userContent = context?.previousReply
       ? `【上一轮助手回复】\n${context.previousReply.slice(0, 1500)}\n\n【用户最新消息】\n${input}`
       : input;

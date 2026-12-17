@@ -5,6 +5,7 @@ import {
   createProduct,
   deleteProductPermanently,
   getProduct,
+  hasCompletedSfTasks,
   listProductFirmware,
   listProductPage,
   listProducts,
@@ -32,9 +33,28 @@ import { listProductDesigns } from "../../db/productOverview";
 import {
   getLatestRequirementBriefByProduct,
   listProductBriefGroups,
+  setRequirementBriefExecution,
 } from "../../db/requirementBriefs";
+import { getTask } from "../../db/tasks";
+import { listProductSfArtifacts } from "../../executors/sf/artifacts";
+import type { RequirementBriefRecord } from "../../db/requirementBriefs";
 
 const router = Router();
+
+/**
+ * 异步终态（轮询器完成）不会经过 chat 的 SSE 分支，简报可能停在 running；
+ * 产品页读取时按任务真实状态补一次，避免「任务已完成但页面显示执行中」。
+ */
+async function reconcileBriefExecution(
+  brief: RequirementBriefRecord | null,
+): Promise<RequirementBriefRecord | null> {
+  if (!brief || brief.executionStatus !== "running" || !brief.taskId) return brief;
+  const task = await getTask(brief.taskId).catch(() => null);
+  if (!task || !["completed", "failed", "timeout"].includes(task.status)) return brief;
+  const status = task.status as "completed" | "failed" | "timeout";
+  await setRequirementBriefExecution(brief.id, brief.taskId, status).catch(() => {});
+  return { ...brief, executionStatus: status };
+}
 
 // 产品图片以 data URL 提交（单图 ≤2MB，base64 约 2.7MB），
 // 因此产品接口单独放宽 JSON 请求体上限；app 级默认解析器已跳过 /api/products。
@@ -233,6 +253,10 @@ router.delete("/:id/images/:imageId", async (req, res) => {
   }
 });
 
+/**
+ * 产品详情：只返回本地数据（对话 / 硬件项目 / 本地固件与 JSON / 简报 / 图片）。
+ * 平台 SF 产物要打外部接口，已拆到 GET /:id/sf-artifacts 按需拉取。
+ */
 router.get("/:id", async (req, res) => {
   const session = (req as any)._session as Session;
   const id = parseInt(req.params.id as string, 10);
@@ -248,6 +272,7 @@ router.get("/:id", async (req, res) => {
       requirementBrief,
       briefs,
       images,
+      sfFirmwareReady,
     ] = await Promise.all([
       listConversationsByProduct(session.userId, id),
       listHardwareProjects(session.userId, "active", id),
@@ -256,24 +281,28 @@ router.get("/:id", async (req, res) => {
       getLatestRequirementBriefByProduct(id, session.userId),
       listProductBriefGroups(id, session.userId, product.primary_brief_id),
       listProductImages(id),
+      hasCompletedSfTasks(session.userId, id),
     ]);
     const hardwareProjects = [...activeDesigns, ...archivedDesigns].sort(
       (a, b) => b.updated_at.localeCompare(a.updated_at),
     );
+    const currentBrief = await reconcileBriefExecution(requirementBrief);
     res.setHeader("Cache-Control", "no-store");
     res.json({
       product,
       conversations,
       hardwareProjects,
       firmwareArtifacts,
-      requirementBrief: requirementBrief
+      // 平台固件产物按需拉取，这里只给一个廉价的「是否存在」标记给阶段徽标用
+      sfFirmwareReady,
+      requirementBrief: currentBrief
         ? {
-            id: requirementBrief.id,
-            taskName: requirementBrief.brief.taskName,
-            status: requirementBrief.status,
-            executionStatus: requirementBrief.executionStatus,
-            summary: requirementBrief.brief.summary,
-            updatedAt: requirementBrief.updatedAt,
+            id: currentBrief.id,
+            taskName: currentBrief.brief.taskName,
+            status: currentBrief.status,
+            executionStatus: currentBrief.executionStatus,
+            summary: currentBrief.brief.summary,
+            updatedAt: currentBrief.updatedAt,
           }
         : null,
       briefs,
@@ -305,6 +334,7 @@ router.get("/:id/overview", async (req, res) => {
       designs,
       edaRows,
       images,
+      sfFirmwareReady,
     ] = await Promise.all([
       listConversationsByProduct(session.userId, id),
       listHardwareProjects(session.userId, "active", id),
@@ -314,6 +344,7 @@ router.get("/:id/overview", async (req, res) => {
       listProductDesigns(session.userId, id),
       listEdaProjectsByProduct(session.userId, id),
       listProductImages(id),
+      hasCompletedSfTasks(session.userId, id),
     ]);
     const hardwareProjects = [...activeDesigns, ...archivedDesigns].sort(
       (a, b) => b.updated_at.localeCompare(a.updated_at),
@@ -338,6 +369,7 @@ router.get("/:id/overview", async (req, res) => {
       conversations,
       hardwareProjects,
       firmwareArtifacts,
+      sfFirmwareReady,
       briefs,
       designs,
       edaProjects,
@@ -345,6 +377,28 @@ router.get("/:id/overview", async (req, res) => {
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "加载产品概览失败" });
+  }
+});
+
+/**
+ * 「软件固件」页按需拉取平台的 SF 计划交付产物。
+ * 与详情/概览接口分开：平台慢只影响这一块列表，不拖住产品页、对话、硬件页首屏。
+ * 内部有 60s 缓存 + 3.5s 短超时 + 并发，?refresh=1 可强制刷新。
+ */
+router.get("/:id/sf-artifacts", async (req, res) => {
+  const session = (req as any)._session as Session;
+  const id = parseInt(req.params.id as string, 10);
+  if (isNaN(id)) return res.status(400).json({ error: "无效的产品ID" });
+  try {
+    const product = await getProduct(session.userId, id);
+    if (!product) return res.status(404).json({ error: "产品不存在" });
+    const artifacts = await listProductSfArtifacts(session.userId, id, {
+      force: String(req.query.refresh ?? "") === "1",
+    });
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ artifacts });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "加载平台交付产物失败" });
   }
 });
 

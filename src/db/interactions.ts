@@ -1,6 +1,6 @@
 import { getPool } from "./connection";
 
-export type InteractionChannel = "omnihil" | "ws";
+export type InteractionChannel = "sf";
 export type InteractionDirection = "out" | "in";
 
 export interface InteractionLogEntry {
@@ -75,20 +75,41 @@ export async function insertInteractionLog(entry: InteractionLogEntry): Promise<
   }
 }
 
-export async function listInteractionLogs(opts: {
-  page?: number;
-  pageSize?: number;
+export interface InteractionLogQuery {
   conversationId?: number;
   userId?: number;
   channel?: string;
   keyword?: string;
-}): Promise<{ list: InteractionLogRow[]; total: number }> {
-  const pool = getPool();
-  const page = opts.page && opts.page > 0 ? opts.page : 1;
-  const pageSize = opts.pageSize && opts.pageSize > 0 ? Math.min(opts.pageSize, 200) : 20;
+  /**
+   * 精确任务过滤（走 `idx_il_task`，毫秒级）。
+   * 同时传本地 `task_id` 与远端 `external_id`/issue id：SF 出站请求日志用本地 task_id，
+   * 收件箱通知日志用远端 issue id，两者都要命中才不会漏记录。
+   */
+  taskIds?: Array<string | null | undefined>;
+  /**
+   * 关键词是否也匹配 payload。payload 是 MEDIUMTEXT（单条最大 20KB），
+   * `LIKE '%…%'` 会退化成整表扫描（2 万行约 10s+），默认关闭。
+   */
+  includePayload?: boolean;
+}
 
+/**
+ * 构建交互日志的 WHERE 子句（纯函数，便于单测）。
+ *
+ * 性能约束（实测 2 万行 / 280MB 的表）：
+ *   1. `payload` 是 MEDIUMTEXT，`payload LIKE '%…%'` 会让 MySQL 扫完整张表
+ *      （10s+），所以只有显式 includePayload 才匹配 payload；
+ *   2. 关键词只匹配 `event_type` / `path` 两列，且**不要**在同一条件里 OR 上
+ *      `task_id = ?`：有了 idx_il_kw(event_type, path) 时这两列的 LIKE 能走
+ *      覆盖索引扫描（10~30ms），一旦 OR 进主键等值条件，优化器会退回全表扫描（3~10s）。
+ *      任务 ID 检索请用 taskIds（精确、走 idx_il_task）。
+ */
+export function buildInteractionLogFilter(
+  opts: InteractionLogQuery = {}
+): { where: string; params: any[] } {
   const conditions: string[] = [];
   const params: any[] = [];
+
   if (opts.conversationId !== undefined) {
     conditions.push("conversation_id = ?");
     params.push(opts.conversationId);
@@ -101,12 +122,57 @@ export async function listInteractionLogs(opts: {
     conditions.push("channel = ?");
     params.push(opts.channel);
   }
-  if (opts.keyword) {
-    conditions.push("(event_type LIKE ? OR path LIKE ? OR payload LIKE ? OR task_id = ?)");
-    const kw = `%${opts.keyword}%`;
-    params.push(kw, kw, kw, opts.keyword);
+
+  const taskIds = Array.from(
+    new Set(
+      (opts.taskIds || [])
+        .map((id) => (typeof id === "string" ? id.trim() : ""))
+        .filter((id) => id.length > 0)
+    )
+  );
+  if (taskIds.length) {
+    conditions.push(`task_id IN (${taskIds.map(() => "?").join(", ")})`);
+    params.push(...taskIds);
   }
-  const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+
+  const keyword = (opts.keyword || "").trim();
+  if (keyword) {
+    const clauses = ["event_type LIKE ?", "path LIKE ?"];
+    const kw = `%${keyword}%`;
+    params.push(kw, kw);
+    if (opts.includePayload) {
+      clauses.push("payload LIKE ?");
+      params.push(kw);
+    }
+    conditions.push(`(${clauses.join(" OR ")})`);
+  }
+
+  return { where: conditions.length ? `WHERE ${conditions.join(" AND ")}` : "", params };
+}
+
+/**
+ * 纯关键词检索时，分页查询要先用覆盖索引取本页 id 再回表。
+ *
+ * 直接 `... WHERE (event_type LIKE ? OR path LIKE ?) ORDER BY id DESC LIMIT 20`
+ * 会让优化器为了免掉排序而倒序扫主键（= 扫整张聚簇索引，含 20KB payload）：
+ * 命中多时很快，一个都命中不了时要扫到表尾，实测 18s+，前端 30s 就超时了。
+ * 改成先从 idx_il_kw 覆盖索引里拿 20 个 id（10~60ms）再回表取整行。
+ */
+export function usesKeywordPageLookup(opts: InteractionLogQuery = {}): boolean {
+  if (!(opts.keyword || "").trim()) return false;
+  if (opts.includePayload) return false; // payload 不在索引里，回表过滤即可，保持单查询
+  if ((opts.taskIds || []).some((id) => typeof id === "string" && id.trim())) return false;
+  return opts.conversationId === undefined && opts.userId === undefined && !opts.channel;
+}
+
+export async function listInteractionLogs(
+  opts: InteractionLogQuery & { page?: number; pageSize?: number }
+): Promise<{ list: InteractionLogRow[]; total: number }> {
+  const pool = getPool();
+  const page = opts.page && opts.page > 0 ? opts.page : 1;
+  const pageSize = opts.pageSize && opts.pageSize > 0 ? Math.min(opts.pageSize, 200) : 20;
+
+  const { where, params } = buildInteractionLogFilter(opts);
 
   const [[{ total }]] = (await pool.query(
     `SELECT COUNT(*) as total FROM interaction_logs ${where}`,
@@ -114,16 +180,75 @@ export async function listInteractionLogs(opts: {
   )) as any;
 
   const offset = (page - 1) * pageSize;
+  const columns = [
+    "id",
+    "conversation_id",
+    "user_id",
+    "task_id",
+    "channel",
+    "direction",
+    "event_type",
+    "method",
+    "path",
+    "status_code",
+    "ok",
+    "payload",
+    "created_at",
+  ];
+
+  let rows: unknown[];
+  if (usesKeywordPageLookup(opts)) {
+    const buildKeywordPageSql = (hint: string) =>
+      `SELECT ${columns.map((c) => `l.${c}`).join(", ")}
+         FROM interaction_logs l
+         JOIN (
+           SELECT id FROM interaction_logs${hint}
+           ${where}
+           ORDER BY id DESC
+           LIMIT ? OFFSET ?
+         ) page ON page.id = l.id
+        ORDER BY l.id DESC`;
+    try {
+      const [found] = await pool.query(
+        buildKeywordPageSql(" FORCE INDEX (idx_il_kw)"),
+        [...params, pageSize, offset]
+      );
+      rows = found as unknown[];
+    } catch (err: any) {
+      // 老库还没迁出 idx_il_kw（迁移失败/未执行）时退回无 hint 的查询，别让接口 500
+      if (err?.code !== "ER_KEY_DOES_NOT_EXIST") throw err;
+      const [found] = await pool.query(buildKeywordPageSql(""), [...params, pageSize, offset]);
+      rows = found as unknown[];
+    }
+  } else {
+    const [found] = await pool.query(
+      `SELECT ${columns.join(", ")}
+         FROM interaction_logs
+         ${where}
+         ORDER BY id DESC
+         LIMIT ? OFFSET ?`,
+      [...params, pageSize, offset]
+    );
+    rows = found as unknown[];
+  }
+
+  return { list: rows as InteractionLogRow[], total: total as number };
+}
+
+/**
+ * 最近的收件箱通知（`event_type = notification.*`），给管理后台「收件箱通知流」面板用。
+ */
+export async function listRecentInboxNotifications(limit = 8): Promise<InteractionLogRow[]> {
+  const pool = getPool();
+  const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
   const [rows] = await pool.query(
     `SELECT id, conversation_id, user_id, task_id, channel, direction, event_type, method, path, status_code, ok, payload, created_at
      FROM interaction_logs
-     ${where}
+     WHERE channel = 'sf' AND event_type LIKE 'notification.%'
      ORDER BY id DESC
-     LIMIT ? OFFSET ?`,
-    [...params, pageSize, offset]
+     LIMIT ${safeLimit}`
   );
-
-  return { list: rows as InteractionLogRow[], total: total as number };
+  return rows as InteractionLogRow[];
 }
 
 /**

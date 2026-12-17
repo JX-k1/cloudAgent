@@ -193,7 +193,7 @@
 
 **结论**：这些是“绿色项目/模块复用”的加速器，不是“改任意已有 KiCad 工程”的通用后端。可以作为 C2 的前端或备选编译器，但不要把它们当作唯一真相源。
 
-> 对“tscircuit → KiCad → kicad-mcp”的详细评估与实测数据见 [kicad-tscircuit-mcp-evaluation.md](kicad-tscircuit-mcp-evaluation.md)。
+> 对“tscircuit → KiCad → kicad-mcp”的详细评估与实测数据见 [kicad-tscircuit-mcp-evaluation.md](archive/kicad-tscircuit-mcp-evaluation.md)。
 
 ### 2.5 路径 E：IPC API
 
@@ -1067,7 +1067,7 @@ GET    /api/kicad/modules/:id          # 模块详情/参数/样例
 
 中期可以把 tscircuit 的 Circuit JSON 作为 IR 的一个“前端”，但不要在第一期做双向转换；先让两条流水线各自稳定。
 
-> 对“tscircuit → KiCad → kicad-mcp”组合的详细评估（含 3 个导出实测）见 [kicad-tscircuit-mcp-evaluation.md](kicad-tscircuit-mcp-evaluation.md)。结论：可作 C2 的快速前端，但必须加“导出验收门 + 布局 overlay”，不能替代本方案的存量工程/批量链路。
+> 对“tscircuit → KiCad → kicad-mcp”组合的详细评估（含 3 个导出实测）见 [kicad-tscircuit-mcp-evaluation.md](archive/kicad-tscircuit-mcp-evaluation.md)。结论：可作 C2 的快速前端，但必须加“导出验收门 + 布局 overlay”，不能替代本方案的存量工程/批量链路。
 > 选型已确定 **mixelpixx/KiCAD-MCP-Server v2.9.0**；headless SWIG POC 与 2 周接入计划见 [mixelpixx-kicad-integration-p0.md](mixelpixx-kicad-integration-p0.md)。
 
 ---

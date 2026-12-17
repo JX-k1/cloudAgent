@@ -8,8 +8,7 @@
 
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import type { AppConfig } from "../types";
-import { getModelConfigForScopeSync } from "../db/modelConfigs";
-import { invokeHardwareModel } from "./model";
+import { invokeHardwareModel, resolveHardwareModelName } from "./model";
 import type { HardwareTokenCall } from "./modelUsage";
 import { boardRulesLines, type DesignDomain } from "./designDomain";
 import {
@@ -41,12 +40,12 @@ export const KICAD_PLAN_SYSTEM_PROMPT = [
   "- 最多 8 个功能块，按重要性排序。",
 ].join("\n");
 
-function designModel(): { modelName: string } {
-  const model = getModelConfigForScopeSync("hardware");
-  if (!model?.modelName) {
+function designModel(preferred?: string): { modelName: string } {
+  const modelName = resolveHardwareModelName(preferred);
+  if (!modelName) {
     throw new Error("没有可用的硬件模型，请先在管理后台启用模型");
   }
-  return { modelName: model.modelName };
+  return { modelName };
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -59,8 +58,9 @@ export async function planFunctionalBlocks(
   signal?: AbortSignal,
   onUsage?: (call: HardwareTokenCall) => void,
   moduleProfile?: ModulePeripheralProfile | null,
+  preferredModel?: string,
 ): Promise<{ blocks: FunctionalBlock[]; model: string; usage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } }> {
-  const { modelName } = designModel();
+  const { modelName } = designModel(preferredModel);
   // 模组内部已集成的功能不要再拆成功能块（否则工具循环会被迫去检索一颗重复的麦克风/功放）
   const planSystem = [KICAD_PLAN_SYSTEM_PROMPT, ...renderModuleGuidance(moduleProfile)]
     .filter(Boolean)
@@ -121,11 +121,34 @@ export function isEcmRequirement(text: string): boolean {
   return /ECM|驻极体|电容咪|condenser|electret/i.test(String(text ?? ""));
 }
 
+/**
+ * 麦克风相关网络名：MIC+ / MIC_P / MIC_BIAS / M1± / M2± / 咪头…
+ * 用于判断「2P 咪头座」是不是真的接在模组的麦克风脚上（而不是随便一颗 2P 排针）。
+ */
+export function isMicNetName(net: string): boolean {
+  const value = String(net ?? "").trim();
+  if (!value) return false;
+  return /mic|咪/i.test(value) || /^m\d*[+-]$/i.test(value);
+}
+
+/** 2P 咪头座：连接器且至少有一脚落在 MIC±/M±/MIC_BIAS 这类网络上 */
+function isMicLandingConnector(part: {
+  libId: string;
+  pins?: Array<{ net: string }>;
+}): boolean {
+  if (!/^(Connector:|Connector_Generic:|TerminalBlock)/.test(part.libId)) return false;
+  const pins = Array.isArray(part.pins) ? part.pins : [];
+  if (pins.length < 2) return false;
+  return pins.some((pin) => isMicNetName(pin.net));
+}
+
 /** 规划结果可能漏掉需求里明确提到的功能块，用关键词补齐（只补类别，不指定器件） */
 export function augmentBlocks(
   blocks: FunctionalBlock[],
   requirement: string,
   moduleProfile?: ModulePeripheralProfile | null,
+  /** 功能块被收敛（例如咪头/喇叭改走端子）时给用户看的日志 */
+  onChange?: (line: string) => void,
 ): FunctionalBlock[] {
   const text = String(requirement ?? "");
   const existing = new Set(blocks.map((block) => block.block.toLowerCase()));
@@ -146,6 +169,13 @@ export function augmentBlocks(
   // 模组已集成的麦克风/功放不要去检索：直接去掉对应功能块；外接 ECM 时改写成 ECM 直连，
   // 咪头走端子外接时改写成 2P 端子（都不应该再逼模型找一颗麦克风器件）
   const adapted = adaptBlocksForModule(result, moduleProfile, text);
+  for (const line of adapted.changes) {
+    try {
+      onChange?.(line);
+    } catch {
+      // 日志失败不影响生成
+    }
+  }
   return adapted.blocks.slice(0, 10);
 }
 
@@ -163,10 +193,19 @@ export function checkDesignCoverage(
   domain: DesignDomain = "low-voltage",
   /** 目标模组自带 3V3 输出（SU-03T 脚 3）时，+3V3 由模组驱动，不需要再补 LDO */
   module3V3 = false,
+  options: {
+    /**
+     * 需求没点名「板载咪头」时，2P 咪头座（Connector_Generic:Conn_01x02 接 MIC±/GND）
+     * 也是驻极体 ECM 的合法落地点——模组资料就写着「ECM 咪头（或 2P 咪头座）」。
+     * 需求明确要求板载咪头时置 false，必须真的放一颗带封装的 ECM 器件。
+     */
+    allowMicConnector?: boolean;
+  } = {},
 ): string[] {
   const errors: string[] = [];
   const libIds = parts.map((part) => part.libId);
   const has = (pattern: RegExp) => libIds.some((libId) => pattern.test(libId));
+  const allowMicConnector = options.allowMicConnector !== false;
 
   const rules: Array<{ block: string; pattern: RegExp; label: string }> = [
     { block: "display", pattern: /^Display_/, label: "显示屏（Display_*）" },
@@ -175,24 +214,34 @@ export function checkDesignCoverage(
   ];
 
   // 麦克风分三类：MEMS（I2S，Sensor_Audio:*）、驻极体 ECM（2 脚；官方 Device:Microphone 没有封装，
-  // 必须用 search_parts 找到带封装的 ECM 并 import_part 下载，落到 huaqiu_*）、
-  // 以及「咪头/喇叭走端子外接」——需求写了 PH2.0/2P 端子时，端子就是落地点，不需要也不允许再放麦克风器件。
+  // 要用带封装的 ECM，落到 huaqiu_*）、以及「咪头/喇叭走端子外接」——需求写了 PH2.0/2P 端子时，
+  // 端子就是落地点，不需要也不允许再放麦克风器件。
+  // 注意：模组资料里 ECM 的落地点本来就写成「ECM 咪头（或 2P 咪头座）」，所以需求没点名板载咪头时，
+  // 一颗真正接在 MIC±/GND 上的 2P 连接器就算覆盖——上一版只认 huaqiu_* 器件，把修复轮补的
+  // 「MIC_P + GND」2P 咪头座判成不合格，整轮白白失败。
   const micBlock = blocks.find((block) => /microphone|麦克风|咪头/i.test(block.block));
   if (micBlock) {
     const micText = `${micBlock.block} ${micBlock.need} ${micBlock.query}`;
     const ecm = isEcmRequirement(micText);
     const viaTerminal = /端子|排针|排母|插座|连接器|connector|terminal|header/i.test(micText);
-    const covered = libIds.some((libId) =>
-      (viaTerminal && /^(Connector:|Connector_Generic:|TerminalBlock)/.test(libId)) ||
-      /^Sensor_Audio:/.test(libId) ||
-      (ecm && /^huaqiu_/.test(libId)),
-    );
+    // ECM 本来就可以「板载器件」或「2P 咪头座」二选一；MEMS/I2S 麦不能被咪头座顶替
+    const micConnector =
+      ecm && allowMicConnector && parts.some((part) => isMicLandingConnector(part));
+    const covered =
+      micConnector ||
+      libIds.some((libId) =>
+        (viaTerminal && /^(Connector:|Connector_Generic:|TerminalBlock)/.test(libId)) ||
+        /^Sensor_Audio:/.test(libId) ||
+        (ecm && /^huaqiu_/.test(libId)),
+      );
     if (!covered) {
       errors.push(
         viaTerminal
           ? "缺少「咪头接口」对应的端子：需求要求咪头走端子外接，用 Connector_Generic:Conn_01x02（PH2.0/2P）把模组 MIC± 引出，不要放麦克风器件"
           : ecm
-            ? "缺少「驻极体咪头」对应的器件：用 search_parts 检索 electret microphone，再 import_part 下载带封装的 ECM（huaqiu_*）；Device:Microphone 官方库没有封装，不要直接用"
+            ? allowMicConnector
+              ? "缺少「驻极体咪头」落地点：要么用 Connector_Generic:Conn_01x02 把模组 MIC±/M± 引出（一脚信号、一脚 GND，2P 咪头座），要么放一颗带封装的 2 脚 ECM（libId 形如 huaqiu_*）；Device:Microphone 官方库没有封装，不要直接用"
+              : "缺少「板载驻极体咪头」对应的器件：需求点名板载 ECM，必须放一颗带封装的 2 脚 ECM（先 search_parts 检索 electret microphone，再 import_part 入库，libId 形如 huaqiu_*）；Device:Microphone 官方库没有封装，不要直接用，也不能用连接器顶替"
             : "缺少「MEMS 麦克风」对应的器件：必须用 Sensor_Audio:* 里的候选落地",
       );
     }
@@ -255,8 +304,8 @@ export function checkRequirementCoverage(
   const text = String(requirement ?? "");
   const errors: string[] = [];
   const notes: string[] = [];
-  const wantsButton = /(按键|按钮|复位|配网|BOOT 键|button|reset)/i.test(text);
-  const noButton = /(不放|不要|无需|不需要)[^。；;\n]{0,8}(按键|按钮|button)/i.test(text);
+  const wantsButton = /(按键|按钮|复位|配网|BOOT\s*键|\bbutton\b|\breset\b)/i.test(text);
+  const noButton = /(?:(?:不放|不要|无需|不需要|不设|不设计|不配置|不布置|不含|不提供|不带|禁止|取消)[^。；;\n]{0,12}(?:按键|按钮|button|开关)|(?:无|没有)\s*(?:任何)?\s*(?:板载)?(?:按键|按钮|button))/i.test(text);
   if (wantsButton && !noButton && !parts.some((part) => /^Switch:/.test(part.libId))) {
     if (options.keyOnExternalMcu) {
       // 语音模组这类没有可用 GPIO 的器件：按键只能放外部 MCU 侧，不硬性要求板载

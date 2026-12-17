@@ -33,7 +33,7 @@ export function readDesignShape(yaml: string): DesignShape {
 /**
  * 单次编译的超时预算。
  * - `KICAD_COMPILE_TIMEOUT`（秒）优先，夹在 60–3600 之间；
- * - 否则 120s + 4s × 器件数，封顶 600s（41 器件 ≈ 284s）。
+ * - 单次布线 120s + 4s × 器件数。启用候选实测时最多跑两次，合计封顶 600s。
  */
 export function compileTimeoutMs(parts: number, env: NodeJS.ProcessEnv = process.env): number {
   const raw = String(env.KICAD_COMPILE_TIMEOUT ?? "").trim();
@@ -43,10 +43,9 @@ export function compileTimeoutMs(parts: number, env: NodeJS.ProcessEnv = process
     return seconds * 1000;
   }
   const rounded = Math.max(0, Math.round(Number(parts) || 0));
-  return Math.min(
-    COMPILE_TIMEOUT_BASE_MS + COMPILE_TIMEOUT_PER_PART_MS * rounded,
-    COMPILE_TIMEOUT_MAX_MS,
-  );
+  const single = COMPILE_TIMEOUT_BASE_MS + COMPILE_TIMEOUT_PER_PART_MS * rounded;
+  const compare = Number(env.KICAD_SPREAD_COST) > 0 && !env.KICAD_ROUTE_RETRY;
+  return Math.min(single * (compare ? 2 : 1), COMPILE_TIMEOUT_MAX_MS);
 }
 
 /** 给日志/报错用的尺寸描述：`41 器件 · 板框 110×90` */

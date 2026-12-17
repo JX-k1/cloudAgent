@@ -26,6 +26,15 @@ export type ModuleMicMode =
   | "none"
   | "unknown";
 
+/** 模组电源输入的实测工作范围。用于需求简报与生成前的电压可行性核对。 */
+export interface ModulePowerInput {
+  pin: string;
+  name: string;
+  minV: number;
+  maxV: number;
+  note?: string;
+}
+
 export interface ModulePeripheralProfile {
   /** 展示名 */
   name: string;
@@ -38,6 +47,10 @@ export interface ModulePeripheralProfile {
   mic: ModuleMicMode;
   /** 额外硬性约束（会原样进提示词） */
   rules: string[];
+  /** 模组供电脚的允许电压范围；未核实电压范围的模组不要填写 */
+  powerInputs?: ModulePowerInput[];
+  /** 可用硬件 PWM 的模组引脚号，按推荐优先级排列 */
+  pwmPins?: string[];
   /** 知识来源：内置资料 / 器件目录 / 两者合并 */
   source: "builtin" | "catalog" | "builtin+catalog";
 }
@@ -86,11 +99,15 @@ export const BUILTIN_MODULE_PROFILES: ModulePeripheralProfile[] = [
     mic: "external-element",
     rules: [
       ...VOICE_MODULE_RULES,
+      "供电：VCC（脚 1）要求 3.6–5.5V（典型 5V），输入电流 >550mA；模组内部已经有 LDO。不要用外部 3.3V LDO 或 3.3V 电源给 VCC 供电；3V3（脚 3）是内部 LDO 的输出，只能带 <20mA 小负载，不能当输入或回灌。",
       "ECM 接法：B1（脚 10）/B2（脚 11）是硅咪偏置电源输出（power_out），ECM 偏置端经 2.2kΩ 接 B1（双咪第二只用 B2），信号端接 M1±（双咪 M2±）；B1/B2 不能接其他负载或并到电源网。",
       "PG_EN（脚 17，PA4）：上电高电平会进入编程/烧录模式——不要把它接到按键上拉或常高网络；复位/配网按键用 PA0/PA1/PA2/PA3 这类普通 GPIO。",
       "串口：UART0（PB5/TX=脚 18、PB6/RX=脚 19）是烧录口，量产预留测试点/排针；与外部 MCU 通信建议用 UART1（PA2=脚 14 TX、PA3=脚 15 RX），IO 是 3.3V 电平——接 5V MCU 要电平转换（TXD 经 N-MOS 上拉到 5V，MCU_TX 经 1k/2k 分压进 RX）。",
       "1V1（脚 4）是内核/预留低功耗输入，正常设计放 nc，不要外接电源；3V3（脚 3）只给 <20mA 负载（如上拉/电平转换），需要更大 3.3V 电流时另加 LDO 到独立网络，不要把 5V 直接接到 3V3。",
     ],
+    powerInputs: [{ pin: "1", name: "VCC", minV: 3.6, maxV: 5.5, note: "模组内部已有 LDO，典型 5V 输入" }],
+    // PA5/PWM3、PA3/PWM1、PA2/PWM0、PA0/PWM5、PC4/PWM0、PA4/PWM2；PA4 上电为编程脚，排在最后。
+    pwmPins: ["16", "15", "14", "6", "7", "17"],
     source: "builtin",
   },
   {
@@ -128,6 +145,7 @@ export const BUILTIN_MODULE_PROFILES: ModulePeripheralProfile[] = [
       "串口：UART0（IO5=脚 10 TX、IO6=脚 11 RX）或 UART1（TX1=脚 14、RX1=脚 15）都能烧录/通信，3.3V 电平——接 5V MCU 要电平转换。",
       "3.3V 供电时功放输出只有 0.31W@8Ω：喇叭按 4Ω/≥1W 或 8Ω/≥0.5W 选，电源按 ≥300mA 设计。",
     ],
+    powerInputs: [{ pin: "1", name: "3V3", minV: 2.2, maxV: 3.6, note: "脚 1 是 3.3V 输入，不是输出" }],
     source: "builtin",
   },
   {
@@ -213,7 +231,7 @@ export const BUILTIN_MODULE_PROFILES: ModulePeripheralProfile[] = [
     external: [],
     mic: "none",
     rules: [
-      "ESP32-S3 没有音频 Codec/功放：需求要麦克风时用 I2S MEMS（Sensor_Audio:*）或 ECM + 外部偏置；喇叭需要 I2S 功放时再单独加。",
+      "ESP32-S3 没有音频 Codec/功放：需求明确要数字/I2S MEMS 麦克风时才用 Sensor_Audio:*（本机真实符号如 Sensor_Audio:ICS-43434、SPH0645LM4H）；需求只写「预留麦克风连接通路/接口/端子」时用 Connector_Generic:Conn_01x02 把麦克风引出，板上不放麦克风器件；模拟麦用 2 脚 ECM + 外部偏置。喇叭按需求走 2P 端子，需要功放时单独加 I2S Class-D 功放芯片。",
     ],
     source: "builtin",
   },
@@ -282,6 +300,8 @@ export function micModeFromText(text: string): ModuleMicMode {
  *
  * 只认「麦克风名词 + 紧挨着的连接器词」：窗口 16 字、且不许跨逗号/分号/句号。
  * 否则「麦克风，串口用 4P 端子」这种列表句会被误判成咪头走端子（ESP32 板就会丢麦克风）。
+ * 「预留…连接通路 / 引出 / 接头」这类写法同样是外接落地（真实需求：
+ * 「板上预留语音交互所需的麦克风与扬声器（含功放）连接通路」）。
  * 喇叭单独判断：喇叭走端子不应该连带把咪头也改成端子。
  */
 export function micInterfaceFromText(text: string): MicInterface {
@@ -299,7 +319,9 @@ const SPEAKER_WORD_SOURCE = "喇叭|扬声器|speaker|SPK";
 function audioInterfaceOf(text: string, wordSource: string): MicInterface {
   const value = String(text ?? "");
   if (!value.trim()) return "unknown";
-  const connector = "端子|排针|排母|插座|接线座|连接器|connector|terminal|header";
+  // 只放「明确是外接落地」的名词：连接/接口 这类泛词会把「麦克风连接到 MIC±」误判成端子
+  const connector =
+    "端子|排针|排母|插座|接线座|连接器|连接座|连接口|连接通路|引出|接头|插头|插孔|connector|terminal|header";
   const forward = new RegExp(`(?:${wordSource})[^。；;，,\\n]{0,16}(?:${connector})`, "i");
   const backward = new RegExp(`(?:${connector})[^。；;，,\\n]{0,16}(?:${wordSource})`, "i");
   if (forward.test(value) || backward.test(value)) return "connector";
@@ -375,6 +397,8 @@ function mergeProfiles(
     external: union(base.external, extra.external),
     mic: extra.mic !== "unknown" ? extra.mic : base.mic,
     rules: union(base.rules, extra.rules),
+    powerInputs: extra.powerInputs?.length ? extra.powerInputs : base.powerInputs,
+    pwmPins: extra.pwmPins?.length ? extra.pwmPins : base.pwmPins,
     source: "builtin+catalog",
   };
 }
@@ -483,9 +507,31 @@ export function renderModuleGuidance(
     `- 目标模组：${profile.name}`,
     profile.integrated.length ? `- 内部已集成：${profile.integrated.join("；")}` : "",
     profile.external.length ? `- 外部只需：${profile.external.join("；")}` : "",
+    ...renderModuleElectricalFacts(profile),
     "- 硬性约束：不要把内部已集成的功能再设计成外围电路/器件；重复设计会造成 BOM 冗余、与模组同名网络冲突或 ERC 告警。",
     ...profile.rules.map((rule) => `- ${rule}`),
   ].filter(Boolean);
+}
+
+/**
+ * 模组供电/引脚的确定性事实。需求简报、接线和修复提示词共用同一份数据，
+ * 避免对话阶段把已核实的工作范围写错、生成阶段又只靠模型记忆。
+ */
+export function renderModuleElectricalFacts(
+  profile: ModulePeripheralProfile | null | undefined,
+): string[] {
+  if (!profile) return [];
+  const facts: string[] = [];
+  for (const supply of profile.powerInputs ?? []) {
+    facts.push(
+      `- 供电硬约束：脚 ${supply.pin}（${supply.name}）只允许 ${supply.minV}～${supply.maxV} V` +
+      `${supply.note ? `，${supply.note}` : ""}。超出该范围的供电方案不可行，需求冲突时必须先向用户澄清。`,
+    );
+  }
+  if (profile.pwmPins?.length) {
+    facts.push(`- 硬件 PWM 可用引脚：${profile.pwmPins.join("、")}（按推荐优先级排列）。`);
+  }
+  return facts;
 }
 
 const MIC_BLOCK_RE = /麦克风|咪头|拾音|microphone|\bmic\b/i;
@@ -506,8 +552,10 @@ export function adaptBlocksForModule(
   const micTerminal = micInterface === "connector" && !digitalMic;
   const spkTerminal = spkInterface === "connector";
   const changes: string[] = [];
-  const asTerminal = (block: FunctionalBlock, need: string): FunctionalBlock => ({
+  const asTerminal = (block: FunctionalBlock, need: string, label: string): FunctionalBlock => ({
     ...block,
+    // 块名也要改：检查表里写着「MEMS microphone」却让人检索 Conn_01x02，模型只会照旧放一颗麦
+    block: label,
     need,
     query: "Conn_01x02",
     minPins: 2,
@@ -517,11 +565,24 @@ export function adaptBlocksForModule(
     const label = `${block.block} ${block.need} ${block.query}`;
     if (micTerminal && MIC_BLOCK_RE.test(label)) {
       changes.push(`「${block.block}」改为 2P 端子：需求要求咪头走端子外接，板上不放麦克风器件`);
-      return asTerminal(block, "咪头外接端子（PH2.0/2P，偏置/放大在模组内部）");
+      // 模组自带偏置/放大时才说「在模组内部」；ESP32-S3 这类没有音频链路的不能这么写，否则提示词会误导
+      return asTerminal(
+        block,
+        profile?.mic === "external-element"
+          ? "咪头外接端子（PH2.0/2P，偏置/放大在模组内部）"
+          : "咪头外接端子（PH2.0/2P）",
+        "microphone connector",
+      );
     }
     if (spkTerminal && SPEAKER_BLOCK_RE.test(label)) {
       changes.push(`「${block.block}」改为 2P 端子：需求要求喇叭走端子外接，板上不放喇叭器件`);
-      return asTerminal(block, "喇叭外接端子（PH2.54/2P，功放在模组内部）");
+      return asTerminal(
+        block,
+        profile?.integrated.some((item) => /功放/i.test(item))
+          ? "喇叭外接端子（PH2.54/2P，功放在模组内部）"
+          : "喇叭外接端子（PH2.54/2P，功放单独设计）",
+        "speaker connector",
+      );
     }
     return null;
   };

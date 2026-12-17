@@ -283,8 +283,7 @@ export async function getRequirementBrief(
 export async function getActiveRequirementBrief(
   conversationId: number,
   userId: number,
-): Promise<RequirementBriefRecord | null> {
-  const [rows] = (await getPool().execute(
+): Promise<RequirementBriefRecord | null> {  const [rows] = (await getPool().execute(
     `SELECT ${BRIEF_COLUMNS}
        FROM requirement_briefs b
       WHERE b.conversation_id = ? AND b.user_id = ?
@@ -292,6 +291,23 @@ export async function getActiveRequirementBrief(
       ORDER BY b.updated_at DESC, b.created_at DESC
       LIMIT 1`,
     [conversationId, userId],
+  )) as any;
+  const row = (rows as RowDataPacket[])[0];
+  return row ? rowToRecord(row) : null;
+}
+
+/** 任务 → 简报（异步终态时要回写 executionStatus，产品页据此判断“执行中/已完成”） */
+export async function getRequirementBriefByTaskId(
+  taskId: string,
+): Promise<RequirementBriefRecord | null> {
+  if (!taskId) return null;
+  const [rows] = (await getPool().execute(
+    `SELECT ${BRIEF_COLUMNS}
+       FROM requirement_briefs b
+      WHERE b.task_id = ?
+      ORDER BY b.updated_at DESC, b.created_at DESC
+      LIMIT 1`,
+    [taskId],
   )) as any;
   const row = (rows as RowDataPacket[])[0];
   return row ? rowToRecord(row) : null;
@@ -320,7 +336,6 @@ export interface ProductBriefItem {
   id: string;
   conversationId: number;
   conversationTitle: string;
-  chipName: string | null;
   status: RequirementBriefStatus;
   version: number;
   summary: string;
@@ -385,10 +400,9 @@ export async function listProductBriefGroups(
             b.deliverables_json, b.questions_json, b.plan_json,
             b.task_name, b.task_id, b.execution_status,
             b.created_at, b.updated_at, b.confirmed_at,
-            c.title AS conversation_title, mc.name AS chip_name
+            c.title AS conversation_title
        FROM requirement_briefs b
        LEFT JOIN conversations c ON c.id = b.conversation_id
-       LEFT JOIN module_chips mc ON mc.id = c.module_chip_id
       WHERE b.product_id = ? AND b.user_id = ?
       ORDER BY b.created_at ASC, b.id ASC`,
     [productId, userId],
@@ -398,7 +412,6 @@ export async function listProductBriefGroups(
     id: String(row.id),
     conversationId: Number(row.conversation_id),
     conversationTitle: String(row.conversation_title || "未命名对话"),
-    chipName: row.chip_name ? String(row.chip_name) : null,
     status: String(row.status) as RequirementBriefStatus,
     version: Number(row.version || 1),
     summary: String(row.summary || ""),
@@ -557,6 +570,17 @@ export async function cancelRequirementBrief(
     return current;
   }
   return setRequirementBriefStatus(id, "cancelled", "user", "cancelled");
+}
+
+/** 仅补偿仍显示运行中的简报，保留已结束的记录。 */
+export async function syncTerminalBriefExecutions(): Promise<number> {
+  const [result] = await getPool().execute(
+    `UPDATE requirement_briefs b
+       JOIN tasks t ON t.task_id = b.task_id
+        SET b.execution_status = t.status
+      WHERE t.status IN ('timeout', 'completed', 'failed') AND b.execution_status = 'running'`,
+  );
+  return (result as { affectedRows?: number }).affectedRows ?? 0;
 }
 
 export async function listRequirementBriefEvents(

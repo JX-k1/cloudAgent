@@ -13,7 +13,7 @@ import { requireAuth } from "../middleware";
 import {
   ensureModelConfigs,
   getEnabledModelConfigsSync,
-  getModelConfigForScopeSync,
+  resolveModelConfigForUser,
 } from "../../db/modelConfigs";
 import { streamChat } from "../services/chatService";
 import { buildProjectSystemPrompt, buildProjectTools } from "../../eda/tools";
@@ -180,10 +180,12 @@ export function createEdaRouter(): Router {
 
   router.use(requireAuth);
 
-  router.get("/models", async (_req, res) => {
+  router.get("/models", async (req, res) => {
+    const session = (req as any)._session;
     await ensureModelConfigs();
     const configs = getEnabledModelConfigsSync();
-    const fallback = getModelConfigForScopeSync("eda");
+    // 用户自选的工程问答模型优先；没有自选时用后台场景默认模型
+    const fallback = await resolveModelConfigForUser(session.userId, "eda");
     const defaultModelId =
       fallback && configs.some((config) => config.id === fallback.id)
         ? fallback.id
@@ -743,7 +745,8 @@ export function createEdaRouter(): Router {
       if (Number.isInteger(requestedModelId) && requestedModelId > 0 && !requestedModel) {
         return res.status(400).json({ error: "所选模型不可用，请刷新模型列表后重试" });
       }
-      const modelConfig = requestedModel ?? getModelConfigForScopeSync("eda");
+      const modelConfig =
+        requestedModel ?? (await resolveModelConfigForUser(session.userId, "eda"));
       if (!modelConfig || !modelConfig.apiKey) {
         return res.status(503).json({
           error: "没有可用的模型，请在管理后台 → 平台配置 → 模型配置中配置 API Key",

@@ -1,16 +1,12 @@
 import { Router, json } from "express";
 import { requireAdmin } from "../middleware";
 import {
-  BUILTIN_EXECUTION_ENVIRONMENTS,
   getPublicPlatformSettings,
   getPlatformSettings,
   updatePlatformIdentity,
   updatePlatformLogo,
-  updatePlatformExecution,
-  updateCapabilityCatalogEnabled,
 } from "../../db/platformSettings";
 import { isConversationHardwareEnabled } from "../../db/hardwareSettings";
-import { listModuleChips } from "../../db/moduleChips";
 
 export const platformPublicRouter = Router();
 
@@ -41,8 +37,6 @@ platformAdminRouter.get("/", async (_req, res) => {
     res.json({
       name: settings.name,
       versionLabel: settings.version_label,
-      defaultEnvironmentId: settings.default_environment_id || null,
-      capabilityCatalogEnabled: Number(settings.capability_catalog_enabled ?? 1) !== 0,
       logoUrl: settings.logo_data,
       updatedAt: settings.updated_at,
     });
@@ -73,72 +67,6 @@ platformAdminRouter.put("/", async (req, res) => {
   } catch (err) {
     res.status(400).json({
       error: err instanceof Error ? err.message : "保存平台配置失败",
-    });
-  }
-});
-
-platformAdminRouter.get("/environments", async (_req, res) => {
-  try {
-    const map = new Map<
-      string,
-      { value: string; label: string; description: string; source: string }
-    >();
-    for (const environment of BUILTIN_EXECUTION_ENVIRONMENTS) {
-      map.set(environment.value, {
-        ...environment,
-        source: "builtin",
-      });
-    }
-
-    const chips = await listModuleChips();
-    for (const chip of chips) {
-      const environmentId = String(chip.environment_id || "").trim();
-      if (!environmentId) continue;
-      const existing = map.get(environmentId);
-      if (existing) {
-        existing.description = `${existing.description}；也用于 ${chip.name}`;
-        continue;
-      }
-      map.set(environmentId, {
-        value: environmentId,
-        label: `${environmentId}（${chip.name}）`,
-        description: "来自模块/芯片配置",
-        source: "module_chip",
-      });
-    }
-
-    res.json({ environments: Array.from(map.values()) });
-  } catch (err) {
-    res.status(500).json({
-      error: err instanceof Error ? err.message : "加载执行环境列表失败",
-    });
-  }
-});
-
-platformAdminRouter.put("/execution", async (req, res) => {
-  try {
-    const raw = req.body?.defaultEnvironmentId;
-    const defaultEnvironmentId =
-      raw === null || raw === undefined || raw === ""
-        ? null
-        : String(raw).trim().slice(0, 100);
-    res.json(await updatePlatformExecution(defaultEnvironmentId));
-  } catch (err) {
-    res.status(400).json({
-      error: err instanceof Error ? err.message : "保存执行环境配置失败",
-    });
-  }
-});
-
-platformAdminRouter.put("/capability-catalog", async (req, res) => {
-  try {
-    if (typeof req.body?.enabled !== "boolean") {
-      return res.status(400).json({ error: "缺少 enabled 参数" });
-    }
-    res.json(await updateCapabilityCatalogEnabled(req.body.enabled));
-  } catch (err) {
-    res.status(400).json({
-      error: err instanceof Error ? err.message : "保存能力目录开关失败",
     });
   }
 });

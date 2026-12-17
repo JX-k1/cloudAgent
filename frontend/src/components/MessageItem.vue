@@ -1,18 +1,23 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import { renderMarkdown } from "@/utils/markdown";
 import { copyText } from "@/utils/clipboard";
-import type { FeedbackEntry } from "@/types";
+import type { ChatAttachment, FeedbackEntry, ThinkingEntry } from "@/types";
 
 const props = defineProps<{
   role: "user" | "assistant";
   content: string;
+  /** 用户消息携带的附件（图片 / 文件） */
+  attachments?: ChatAttachment[];
   messageId?: number;
   feedback?: FeedbackEntry;
   streaming?: boolean;
   firmwareLink?: string;
   /** 生成中阶段提示，例如“正在生成需求简报…” */
   pendingText?: string;
+  /** 思考过程（工具调用等内部动作），执行中默认展开、结束后收起 */
+  thinking?: ThinkingEntry[];
+  thinkingActive?: boolean;
 }>();
 
 const emit = defineEmits<{ rate: [rating: number]; copied: [] }>();
@@ -20,6 +25,37 @@ const emit = defineEmits<{ rate: [rating: number]; copied: [] }>();
 const html = computed(() => renderMarkdown(props.content));
 const liked = computed(() => props.feedback?.rating === 1);
 const disliked = computed(() => props.feedback?.rating === -1);
+const attachmentList = computed(() => props.attachments || []);
+
+function formatSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+const thinkingOpen = ref(false);
+let thinkingWasActive = false;
+
+// 执行中展开、结束后收起；用户手动展开/收起后不强行覆盖（直到状态再次变化）
+watch(
+  () => props.thinkingActive,
+  (active) => {
+    if (active) {
+      thinkingOpen.value = true;
+      thinkingWasActive = true;
+    } else if (thinkingWasActive) {
+      thinkingOpen.value = false;
+      thinkingWasActive = false;
+    }
+  },
+  { immediate: true },
+);
+
+const thinkingHeadline = computed(() => {
+  const list = props.thinking || [];
+  return list.length ? list[list.length - 1].detail : "";
+});
 
 const firmwareFile = computed(() => {
   const link = props.firmwareLink;
@@ -57,9 +93,90 @@ async function copyMessage() {
 <template>
   <div class="message" :class="role">
     <!-- <div class="role">{{ label }}</div> -->
-    <div class="content" @click="onContentClick">
+    <section
+      v-if="role === 'assistant' && thinking && thinking.length"
+      class="thinking-block assistant-thinking"
+      :class="[thinkingActive ? 'running' : 'completed', { open: thinkingOpen }]"
+    >
+      <button
+        class="thinking-head"
+        type="button"
+        :aria-expanded="thinkingOpen"
+        @click="thinkingOpen = !thinkingOpen"
+      >
+        <svg
+          class="thinking-chevron"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <polyline points="9 6 15 12 9 18"></polyline>
+        </svg>
+        <span v-if="thinkingActive" class="thinking-pulse" aria-hidden="true"></span>
+        <span class="thinking-label">{{ thinkingActive ? "正在思考" : "已完成思考" }}</span>
+        <span v-if="thinkingHeadline" class="thinking-headline">{{ thinkingHeadline }}</span>
+        <span class="thinking-count">{{ thinking.length }} 步</span>
+      </button>
+      <div class="thinking-body">
+        <div class="thinking-body-inner">
+          <ol class="thinking-steps">
+            <li v-for="(entry, i) in thinking" :key="i" class="thinking-step">
+              <span class="thinking-dot" aria-hidden="true"></span>
+              <span class="thinking-step-text">{{ entry.detail }}</span>
+              <span v-if="entry.kind === 'tool'" class="thinking-step-name">工具</span>
+            </li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <!-- 用户消息的附件：图片点开看原图，其他文件点开下载 -->
+    <div v-if="attachmentList.length" class="msg-attachments" :class="role">
+      <template v-for="file in attachmentList" :key="file.id">
+        <a
+          v-if="file.kind === 'image'"
+          class="msg-image"
+          :href="file.url"
+          target="_blank"
+          rel="noopener noreferrer"
+          :title="file.name"
+        >
+          <img :src="file.url" :alt="file.name" loading="lazy" />
+        </a>
+        <a
+          v-else
+          class="msg-file"
+          :href="file.url"
+          :download="file.name"
+          target="_blank"
+          rel="noopener noreferrer"
+          :title="`下载 ${file.name}`"
+        >
+          <span class="msg-file-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 3 14 8 19 8"></polyline>
+            </svg>
+          </span>
+          <span class="msg-file-info">
+            <span class="msg-file-name">{{ file.name }}</span>
+            <span class="msg-file-size">{{ formatSize(file.size) }}</span>
+          </span>
+        </a>
+      </template>
+    </div>
+
+    <div
+      v-if="content || !(thinking && thinking.length)"
+      class="content"
+      @click="onContentClick"
+    >
       <div
-        v-if="streaming && !content"
+        v-if="streaming && !content && !(thinking && thinking.length)"
         class="typing-wrap"
         role="status"
         aria-live="polite"

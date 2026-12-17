@@ -24,7 +24,8 @@ test("超长需求截断后总长仍不超过 20k，不触发「需求过长」"
 
 test("用户可用长度 = 20000 - 范围说明", () => {
   const budget = HARDWARE_REQUIREMENT_LIMIT - NOTE_LEN - 2;
-  assert.equal(budget, 19_923);
+  // 范围说明是可维护的文案，不把某个历史字符数写死；只需为它留出预算即可。
+  assert.ok(budget > 19_000 && budget < HARDWARE_REQUIREMENT_LIMIT);
   const requirement = composeHardwareRequirement("y".repeat(budget));
   assert.equal(requirement.length, HARDWARE_REQUIREMENT_LIMIT);
 });

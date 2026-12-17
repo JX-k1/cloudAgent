@@ -15,7 +15,8 @@ RUN missing=""; \
              vendor/productjson-ts/data/capability.json \
              vendor/productjson-ts/data/enums.json \
              vendor/productjson-ts/data/acoustic_models.json \
-             vendor/productjson-ts/data/columns.json; do \
+             vendor/productjson-ts/data/columns.json \
+             vendor/productjson-ts/data/iot_templates.json; do \
       [ -f "$f" ] || missing="$missing $f"; \
     done; \
     if [ -n "$missing" ]; then \
@@ -24,7 +25,7 @@ RUN missing=""; \
     fi; \
     mkdir -p /app/data/software/productjson /app/data/hardware
 
-EXPOSE 3000 3011 3012
+EXPOSE 3000 3012
 
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
   CMD wget -qO- http://localhost:3000/api/health >/dev/null && wget -qO- "http://localhost:${CONNECTOR_WS_PORT:-3012}/health" >/dev/null || exit 1

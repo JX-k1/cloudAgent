@@ -15,23 +15,9 @@ export async function selectConversation(convId: number): Promise<void> {
   await http.post(`/conversations/${convId}/select`);
 }
 
-export async function createConversation(
-  moduleChipId?: number,
-  productId?: number,
-): Promise<Conversation> {
+export async function createConversation(productId?: number): Promise<Conversation> {
   const { data } = await http.post<Conversation>("/conversations", {
-    moduleChipId,
     productId,
-  });
-  return data;
-}
-
-export async function updateConversationChip(
-  convId: number,
-  moduleChipId: number | null,
-): Promise<Conversation> {
-  const { data } = await http.put<Conversation>(`/conversations/${convId}/chip`, {
-    moduleChipId,
   });
   return data;
 }

@@ -7,12 +7,18 @@ import rateLimit from "express-rate-limit";
 import cors from "cors";
 import { loadConfig } from "../config";
 import { ChatAgent } from "../agent";
-import { timeoutStaleTasks, timeoutOrphanTasks, pruneInteractionLogs } from "../db";
+import { timeoutStaleTasks, pruneInteractionLogs } from "../db";
+import { syncTerminalBriefExecutions } from "../db/requirementBriefs";
 import { ensureHardwareSettings } from "../db/hardwareSettings";
 import { ensureSoftwareSettings } from "../db/softwareSettings";
 import { ensureProductTemplates } from "../db/productTemplates";
 import { ensureProductCoverPresets } from "../db/productCoverPresets";
 import { pruneOrphanTemplateMedia } from "../db/productTemplateMedia";
+import { pruneOrphanChatAttachments } from "../db/chatAttachments";
+import {
+  createChatAttachmentMediaRouter,
+  createChatAttachmentUploadRouter,
+} from "./routes/chatAttachments";
 import { linkOrphanHardwareProjects } from "../db/products";
 import { backfillRequirementBriefsFromMessages } from "../db/requirementBriefs";
 import {
@@ -20,11 +26,10 @@ import {
   refreshHardwareProjectPromptsFromBriefs,
 } from "../hardware/chatFlow";
 import { ensureSoftwareKnowledgeDefaults } from "../db/softwareKnowledge";
-import { startWsServer } from "../ws";
-import { setOmnihilTimeout } from "./services/omnihil";
 import { setRedisAvailable } from "./middleware";
 import { logger } from "../logger";
 import { getRedisStatus } from "../redis";
+import { fatalListenHandler } from "../net/ports";
 
 import { createAuthRouter } from "./routes/auth";
 import { createChatRouter } from "./routes/chat";
@@ -32,18 +37,20 @@ import taskRoutes from "./routes/tasks";
 import conversationRoutes from "./routes/conversations";
 import feedbackRoutes from "./routes/feedback";
 import adminRoutes from "./routes/admin";
-import omnihilRoutes from "./routes/omnihil";
+import sfAdminRoutes from "./routes/sfAdmin";
+import { startSfPoller, stopSfPoller } from "../executors/sf/poller";
+import { startInboxStream, stopInboxStream } from "../executors/sf/inbox";
 import healthRoutes from "./routes/health";
-import moduleChipsRoutes from "./routes/moduleChips";
-import cloudServicesRoutes from "./routes/cloudServices";
 import recommendedQuestionsRoutes from "./routes/recommendedQuestions";
 import productRoutes from "./routes/products";
 import productMediaRoutes from "./routes/productMedia";
+import userMediaRoutes from "./routes/userMedia";
 import productCoverMediaRoutes from "./routes/productCoverMedia";
 import adminProductCoversRoutes from "./routes/adminProductCovers";
 import productTemplateMediaRoutes from "./routes/productTemplateMedia";
 import productTemplateRoutes from "./routes/productTemplates";
 import modelConfigsRoutes from "./routes/modelConfigs";
+import modelPreferencesRoutes from "./routes/modelPreferences";
 import {
   versionUpdateRouter,
   adminVersionUpdateRouter,
@@ -76,7 +83,6 @@ import { ensureDocsSettings } from "../db/docsSettings";
 import { requireAuth } from "./middleware";
 
 const config = loadConfig();
-setOmnihilTimeout(config.omnihilTimeoutMs);
 
 interface AgentEntry {
   agent: ChatAgent;
@@ -123,7 +129,7 @@ async function getUserAgent(userId: number): Promise<ChatAgent> {
   return agent;
 }
 
-export async function startServer(): Promise<{ app: express.Express; httpServer: ReturnType<typeof startWsServer> }> {
+export async function startServer(): Promise<{ app: express.Express; httpServer: import("http").Server }> {
   await ChatAgent.create(config);
 
   try {
@@ -150,6 +156,15 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
       }
     } catch {
       // 模板图片清理失败不阻塞启动
+    }
+    try {
+      // 用户选了附件但最终没发送：24 小时后清理落盘文件与元数据
+      const removedAttachments = await pruneOrphanChatAttachments(24 * 60 * 60 * 1000);
+      if (removedAttachments > 0) {
+        logger.info({ count: removedAttachments }, "清理未发送的对话附件");
+      }
+    } catch {
+      // 附件清理失败不阻塞启动
     }
     await linkOrphanHardwareProjects();
     await backfillRequirementBriefsFromMessages();
@@ -234,7 +249,12 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
       req.path === "/api/admin/product-covers" ||
       req.path.startsWith("/api/admin/product-covers/") ||
       req.path === "/api/admin/platform" ||
-      req.path.startsWith("/api/admin/platform/")
+      req.path.startsWith("/api/admin/platform/") ||
+      // 对话附件上传吃原始字节（Content-Type 可能是 application/json 的 .json 文件），
+      // 不能被 JSON 解析器提前吃掉
+      req.path === "/api/chat/attachments" ||
+      // 头像同样是 data URL（路由内部按 2MB 单独解析）
+      req.path === "/api/auth/avatar"
     ) {
       return next();
     }
@@ -244,6 +264,9 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
   // 产品图片 / 模板图片都是 <img src> 直连的只读资源：不参与接口限流，也不要求登录头，
   // 因此挂在限流器与需要登录的路由之前（图片名是随机 key，不可枚举）。
   app.use("/api/products/media", productMediaRoutes);
+  app.use("/api/user-media", userMediaRoutes);
+  // 对话附件同样是 <img src> / 下载直连的只读资源（上传走 /api/chat/attachments）
+  app.use("/api/chat-attachments", createChatAttachmentMediaRouter());
   app.use("/api/product-templates/media", productTemplateMediaRoutes);
   app.use("/api/product-covers/media", productCoverMediaRoutes);
 
@@ -262,6 +285,14 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
   app.use("/api/platform", platformPublicRouter);
   app.use("/api/admin/platform", platformAdminRouter);
   app.use("/api/auth", createAuthRouter());
+  // 普通用户切换自己的对话模型 / 硬件设计模型（管理员默认模型由 /api/admin/model-configs 维护）
+  app.use("/api/model-preferences", modelPreferencesRoutes);
+  // 附件上传必须挂 /api/chat 之前：它吃原始字节，不能落到聊天路由的 JSON 解析里
+  app.use(
+    "/api/chat/attachments",
+    requireAuth,
+    createChatAttachmentUploadRouter(),
+  );
   app.use("/api/chat", requireAuth, createChatRouter(
     (userId) => getUserAgent(userId),
     () => config
@@ -273,10 +304,9 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
   app.use("/api/feedback", feedbackRoutes);
   // 单独挂载：封面上传要放宽 JSON 体积上限，且路由自带 requireAdmin
   app.use("/api/admin/product-covers", adminProductCoversRoutes);
+  // SF 管理接口必须挂在 /api/admin 之前，否则会被 adminRoutes 先吃前缀
+  app.use("/api/admin/sf", sfAdminRoutes);
   app.use("/api/admin", adminRoutes);
-  app.use("/api/v1", omnihilRoutes);
-  app.use("/api/module-chips", moduleChipsRoutes);
-  app.use("/api/cloud-services", cloudServicesRoutes);
   app.use("/api/recommended-questions", recommendedQuestionsRoutes);
   app.use("/api/version-updates", versionUpdateRouter);
   app.use("/api/admin/model-configs", modelConfigsRoutes);
@@ -315,26 +345,31 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
   const server = app.listen(port, () => {
     logger.info({ port }, "Web 服务已启动");
   });
+  server.on(
+    "error",
+    fatalListenHandler({ port, label: "Web 服务", env: "WEB_PORT" })
+  );
 
-  const wsHttpServer = startWsServer(config);
   const connectorHttpServer = startConnectorGateway(config.connectorWsPort);
 
-  const sweepStaleTasks = () =>
-    timeoutStaleTasks(config.taskTimeoutMs)
-      .then((count) => {
-        if (count > 0) logger.warn({ count }, "清理僵尸任务(pending/running 超时)");
-      })
-      .catch((err) => logger.error({ err: err instanceof Error ? err.message : err }, "僵尸任务清理失败"));
+  // SF 执行后端：开关关闭时内部立即返回，不产生任何网络或定时器
+  startSfPoller();
+  // 集成收件箱流（一把 sfp_ 覆盖本集成全部客户；SF_INBOX_ENABLED=0 时不连）
+  startInboxStream();
 
+  // 重启不代表其他实例的任务已终止。按最后活动时间回收，已关联 SF 的任务由轮询器负责。
+  const sweepStaleTasks = async () => {
+    try {
+      const count = await timeoutStaleTasks(config.taskTimeoutMs);
+      if (count) logger.warn({ count }, "回收超时任务");
+      // 即使本轮没有新超时，也要补偿之前失败的简报写入。
+      const synced = await syncTerminalBriefExecutions();
+      if (synced) logger.info({ synced }, "同步任务终态到简报");
+    } catch (err) {
+      logger.error({ err }, "任务回收或简报同步失败");
+    }
+  };
   void sweepStaleTasks();
-
-  // 服务重启后内存任务流已丢失，所有 pending/running 均为孤儿任务，直接回收，
-  // 避免前端刷新后反复重连一个永远不会有结果的“运行中”任务。
-  timeoutOrphanTasks()
-    .then((count) => {
-      if (count > 0) logger.warn({ count }, "服务启动：回收孤儿任务(pending/running)");
-    })
-    .catch((err) => logger.error({ err: err instanceof Error ? err.message : err }, "孤儿任务回收失败"));
 
   const pruneLogs = () =>
     pruneInteractionLogs(config.interactionLogRetentionDays, config.interactionLogMaxRows)
@@ -364,12 +399,11 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
     clearInterval(agentCleanupInterval);
     clearInterval(staleTaskInterval);
     clearInterval(interactionLogInterval);
+    stopSfPoller();
+    stopInboxStream();
 
     server.close(() => {
       logger.info("HTTP 服务已关闭");
-    });
-    wsHttpServer.close(() => {
-      logger.info("WS 服务已关闭");
     });
     connectorHttpServer.close(() => {
       logger.info("连接器网关已关闭");
@@ -384,5 +418,5 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
 
-  return { app, httpServer: wsHttpServer };
+  return { app, httpServer: server };
 }

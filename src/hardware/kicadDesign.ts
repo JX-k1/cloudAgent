@@ -8,6 +8,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 
 import { logger } from "../logger";
+import { canArchivePreview } from "./designQuality";
 import { getHardwareSettingsSync } from "../db/hardwareSettings";
 import {
   countHardwareGenerationsToday,
@@ -111,6 +112,7 @@ export async function logKicadGeneration(input: {
 }
 
 const KICAD_ARTIFACTS: Array<{ asset: string; type: string; suffix: string }> = [
+  { asset: "quality.json", type: "kicad_quality_json", suffix: "kicad-quality.json" },
   { asset: "project.zip", type: "kicad_project_zip", suffix: "kicad-project.zip" },
   { asset: "gerber.zip", type: "kicad_gerber_zip", suffix: "kicad-gerber.zip" },
   { asset: "schematic.svg", type: "kicad_schematic_svg", suffix: "kicad-schematic.svg" },
@@ -132,6 +134,9 @@ export async function saveKicadPreviewAsDesign(input: {
 
   const preview = input.preview;
   const yaml = await readKicadPreviewYaml(preview.id);
+  if (!canArchivePreview(preview, yaml)) {
+    throw new HardwareGenerationError(409, "工程尚未通过电气与板图检查，不能保存为已检查版本");
+  }
   // 板框/器件摘要单独存一份：对话里的「改电路」意图识别要读它，
   // 直接从 design.yaml 解析会多一次磁盘 IO，且旧版本只有 metrics。
   const summary = buildKicadSpecSummary(yaml, preview.metrics);
@@ -145,6 +150,7 @@ export async function saveKicadPreviewAsDesign(input: {
     specJson: {
       kicadPreviewId: preview.id,
       metrics: preview.metrics,
+      quality: preview.quality,
       files: preview.files,
       ...(summary ? { summary } : {}),
     },

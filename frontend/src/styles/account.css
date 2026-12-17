@@ -119,6 +119,14 @@
   margin-top: 22px;
 }
 
+.profile-avatar-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
 .profile-avatar {
   display: inline-flex;
   align-items: center;
@@ -132,6 +140,80 @@
   font-size: 22px;
   font-weight: 700;
   box-shadow: 0 6px 16px rgba(79, 70, 229, 0.24);
+  overflow: hidden;
+}
+
+.profile-avatar.has-image {
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary);
+  box-shadow: none;
+}
+
+.profile-avatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.profile-avatar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.profile-avatar-btn {
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.7;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s;
+}
+
+.profile-avatar-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.profile-avatar-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.profile-avatar-link {
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.profile-avatar-link:hover {
+  color: var(--danger);
+}
+
+/* 原生 file input 只用来唤起选择器，界面用上面的按钮 */
+.profile-avatar-input {
+  display: none;
+}
+
+.profile-avatar-error {
+  margin: 6px 0 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.profile-avatar-notice {
+  margin: 6px 0 0;
+  color: var(--success);
+  font-size: 12px;
 }
 
 .profile-hero h1 {

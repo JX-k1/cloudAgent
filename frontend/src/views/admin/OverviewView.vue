@@ -4,39 +4,47 @@ import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import {
   adminApi,
+  type AdminConversation,
   type AdminHardwareStats,
   type AdminHardwareTokenReport,
+  type AdminUser,
   type DbStats,
-  type NodeStat,
   type TaskStats,
 } from "@/api/admin";
 import { errMsg } from "@/api/client";
-import { useAdminStore } from "@/stores/admin";
-
-interface SiteStat {
-  id: number;
-  name: string;
-  status: string;
-  nodeCount: number;
-  taskCount: number;
-}
 
 const router = useRouter();
-const admin = useAdminStore();
 
 const stats = ref<DbStats | null>(null);
 const taskStats = ref<TaskStats | null>(null);
-const nodeStats = ref<NodeStat | null>(null);
-const siteStats = ref<SiteStat[]>([]);
 const tokenUsage = ref<AdminHardwareTokenReport | null>(null);
 const hardware = ref<AdminHardwareStats | null>(null);
 const productTotal = ref(0);
 const productCounts = ref({ active: 0, archived: 0 });
+const recentConversations = ref<AdminConversation[]>([]);
+const recentUsers = ref<AdminUser[]>([]);
 const loading = ref(false);
 const updatedAt = ref("");
 
+interface Shortcut {
+  label: string;
+  tab: string;
+  query?: Record<string, string>;
+}
+
+const SHORTCUTS: Shortcut[] = [
+  { label: "产品管理", tab: "products" },
+  { label: "需求简报", tab: "requirement-briefs" },
+  { label: "会话管理", tab: "conversations" },
+  { label: "用户管理", tab: "users" },
+  { label: "任务与交互", tab: "tasks" },
+  { label: "硬件工作台", tab: "hardware", query: { tab: "projects" } },
+  { label: "模型配置", tab: "model-settings" },
+  { label: "平台设置", tab: "platform-settings" },
+];
+
 function go(tab: string, query?: Record<string, string>) {
-  router.push({ name: `admin-${tab}`, query });
+  void router.push({ name: `admin-${tab}`, query });
 }
 
 function fmt(value: number | null | undefined): string {
@@ -53,513 +61,465 @@ function width(part: number | undefined, whole: number | undefined): string {
   return `${((part || 0) / whole) * 100}%`;
 }
 
-const onlineSites = computed(
-  () => siteStats.value.filter((site) => site.status === "connected").length,
-);
+function splitTime(value: string | null | undefined): [string, string] {
+  if (!value) return ["—", ""];
+  const normalized = String(value).replace("T", " ");
+  const [date, time] = normalized.split(" ");
+  return [date || normalized, (time || "").slice(0, 8)];
+}
 
-const derivedNodeHealth = computed(() => {
-  const total = nodeStats.value?.totalNodes ?? 0;
-  const healthy = nodeStats.value?.healthy ?? 0;
-  return total ? Math.round((healthy / total) * 100) : 0;
+function initial(name: string | null | undefined): string {
+  return (name || "?").slice(0, 1).toUpperCase();
+}
+
+function openConversation(conversation: AdminConversation) {
+  go("conversations", { keyword: conversation.username });
+}
+
+const avgMsgsPerConv = computed(() => {
+  const conv = stats.value?.conversationCount ?? 0;
+  if (!conv) return "—";
+  return ((stats.value?.messageCount ?? 0) / conv).toFixed(1);
 });
+
+const doneRate = computed(() => pct(taskStats.value?.completed, taskStats.value?.total));
+const failRate = computed(() => pct(taskStats.value?.failed, taskStats.value?.total));
+
+const storageMb = computed(() => ((hardware.value?.artifact_bytes ?? 0) / 1024 / 1024).toFixed(1));
+
+const avgProjectMb = computed(() => {
+  const count = hardware.value?.project_count ?? 0;
+  const bytes = hardware.value?.artifact_bytes ?? 0;
+  if (!count) return "—";
+  return (bytes / 1024 / 1024 / count).toFixed(1);
+});
+
+const taskTone = computed(() => ((taskStats.value?.failed ?? 0) > 0 ? "is-danger" : "is-success"));
 
 async function load(): Promise<void> {
   loading.value = true;
-  try {
-    const [s, ts, ns, ss, tu, hw, prod] = await Promise.all([
-      adminApi.stats(),
-      adminApi.taskStats(),
-      adminApi.nodeStats(admin.selectedSiteId ?? undefined).catch(() => null),
-      adminApi.sitesStats().catch(() => []),
-      adminApi.hardwareTokenUsage(7).catch(() => null),
-      adminApi.hardwareStats().catch(() => null),
-      adminApi
-        .products({ page: 1, pageSize: 1, status: "all" })
-        .catch(() => null),
-    ]);
-    stats.value = s;
-    taskStats.value = ts;
-    nodeStats.value = ns;
-    siteStats.value = (ss as SiteStat[]) ?? [];
-    tokenUsage.value = tu;
-    hardware.value = hw as AdminHardwareStats | null;
-    if (prod) {
-      productTotal.value = prod.total ?? 0;
-      productCounts.value = prod.counts ?? { active: 0, archived: 0 };
-    }
-    updatedAt.value = new Date().toLocaleTimeString("zh-CN", {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch (e) {
-    ElMessage.error(errMsg(e));
-  } finally {
-    loading.value = false;
-  }
-}
+  const [s, ts, tu, hw, prod, conv, usr] = await Promise.allSettled([
+    adminApi.stats(),
+    adminApi.taskStats(),
+    adminApi.hardwareTokenUsage(7),
+    adminApi.hardwareStats(),
+    adminApi.products({ page: 1, pageSize: 1, status: "all" }),
+    adminApi.conversations(1, 5),
+    adminApi.users(1, 5),
+  ]);
 
-function selectSite(id: number): void {
-  admin.selectedSiteId = id;
-  void load();
+  if (s.status === "fulfilled") stats.value = s.value;
+  else ElMessage.error(errMsg(s.reason));
+  if (ts.status === "fulfilled") taskStats.value = ts.value;
+  if (tu.status === "fulfilled") tokenUsage.value = tu.value;
+  if (hw.status === "fulfilled") hardware.value = hw.value;
+  if (prod.status === "fulfilled") {
+    productTotal.value = prod.value.total ?? 0;
+    productCounts.value = prod.value.counts ?? { active: 0, archived: 0 };
+  }
+  if (conv.status === "fulfilled") recentConversations.value = conv.value.list || [];
+  if (usr.status === "fulfilled") recentUsers.value = usr.value.list || [];
+
+  updatedAt.value = new Date().toLocaleTimeString("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  loading.value = false;
 }
 
 onMounted(load);
 </script>
 
 <template>
-  <div v-loading="loading" class="ov">
-    <header class="ov-head">
+  <section v-loading="loading" class="hwadmin-page">
+    <header class="hwadmin-head">
       <div>
         <h1>概览</h1>
-        <p>
-          平台规模与运行状态一览
-          <span v-if="updatedAt" class="ov-updated">· 更新于 {{ updatedAt }}</span>
-        </p>
+        <p>平台规模、任务与硬件运行状态一览；点击指标卡片可直接进入对应管理页。</p>
       </div>
-      <div class="ov-head-actions">
-        <button class="ov-btn ghost" type="button" :disabled="loading" @click="load">
+      <div class="hwadmin-head-actions">
+        <span v-if="updatedAt" class="ov-updated">更新于 {{ updatedAt }}</span>
+        <el-button :loading="loading" @click="load">
+          <svg
+            class="hwadmin-refresh-ico"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M23 4v6h-6" />
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+          </svg>
           刷新
-        </button>
+        </el-button>
       </div>
     </header>
 
-    <!-- 业务规模 -->
-    <section class="ov-block">
-      <div class="ov-block-head">
-        <h2>业务规模</h2>
-        <span>累计数据</span>
-      </div>
-      <div class="ov-kpis">
-        <button class="ov-kpi" type="button" @click="go('users')">
-          <span class="ov-kpi-label">用户</span>
+    <div class="hwadmin-body">
+      <div class="hwadmin-kpis ov-kpis">
+        <button type="button" class="hwadmin-kpi ov-kpi is-info" @click="go('users')">
+          <span class="hwadmin-kpi-top">
+            <span class="hwadmin-kpi-label">用户</span>
+            <span class="hwadmin-kpi-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                <circle cx="9" cy="7" r="4" />
+                <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
+              </svg>
+            </span>
+          </span>
           <strong>{{ fmt(stats?.userCount) }}</strong>
-          <span class="ov-kpi-hint">注册账号</span>
+          <span class="hwadmin-kpi-hint">注册账号</span>
         </button>
-        <button class="ov-kpi" type="button" @click="go('products')">
-          <span class="ov-kpi-label">产品</span>
+
+        <button type="button" class="hwadmin-kpi ov-kpi is-success" @click="go('products')">
+          <span class="hwadmin-kpi-top">
+            <span class="hwadmin-kpi-label">产品</span>
+            <span class="hwadmin-kpi-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 8l-9-5-9 5 9 5 9-5z" />
+                <path d="M3 8v8l9 5 9-5V8" />
+              </svg>
+            </span>
+          </span>
           <strong>{{ fmt(productTotal) }}</strong>
-          <span class="ov-kpi-hint">
+          <span class="hwadmin-kpi-hint">
             进行中 {{ fmt(productCounts.active) }} · 归档 {{ fmt(productCounts.archived) }}
           </span>
         </button>
-        <button class="ov-kpi" type="button" @click="go('conversations')">
-          <span class="ov-kpi-label">会话</span>
-          <strong>{{ fmt(stats?.conversationCount) }}</strong>
-          <span class="ov-kpi-hint">软件设计对话</span>
-        </button>
-        <button class="ov-kpi" type="button" @click="go('conversations')">
-          <span class="ov-kpi-label">消息</span>
-          <strong>{{ fmt(stats?.messageCount) }}</strong>
-          <span class="ov-kpi-hint">用户与 AI 往来</span>
-        </button>
-      </div>
-    </section>
 
-    <!-- 运行状态 -->
-    <section class="ov-block">
-      <div class="ov-block-head">
-        <h2>运行状态</h2>
-        <span>近 7 天 / 实时</span>
-      </div>
-      <div class="ov-kpis">
-        <button class="ov-kpi" type="button" @click="go('hardware', { tab: 'tokens' })">
-          <span class="ov-kpi-label">今日 AI Token</span>
+        <button type="button" class="hwadmin-kpi ov-kpi" @click="go('conversations')">
+          <span class="hwadmin-kpi-top">
+            <span class="hwadmin-kpi-label">会话</span>
+            <span class="hwadmin-kpi-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+              </svg>
+            </span>
+          </span>
+          <strong>{{ fmt(stats?.conversationCount) }}</strong>
+          <span class="hwadmin-kpi-hint">软件设计对话</span>
+        </button>
+
+        <button type="button" class="hwadmin-kpi ov-kpi is-info" @click="go('conversations')">
+          <span class="hwadmin-kpi-top">
+            <span class="hwadmin-kpi-label">消息</span>
+            <span class="hwadmin-kpi-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 6h16M4 12h16M4 18h10" />
+              </svg>
+            </span>
+          </span>
+          <strong>{{ fmt(stats?.messageCount) }}</strong>
+          <span class="hwadmin-kpi-hint">平均每会话 {{ avgMsgsPerConv }} 条</span>
+        </button>
+
+        <button type="button" class="hwadmin-kpi ov-kpi is-warning" @click="go('hardware', { tab: 'tokens' })">
+          <span class="hwadmin-kpi-top">
+            <span class="hwadmin-kpi-label">今日 Token</span>
+            <span class="hwadmin-kpi-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z" />
+              </svg>
+            </span>
+          </span>
           <strong>{{ fmt(tokenUsage?.today.totalTokens) }}</strong>
-          <span class="ov-kpi-hint">
+          <span class="hwadmin-kpi-hint">
             7 天 {{ fmt(tokenUsage?.period.totalTokens) }} · {{ fmt(tokenUsage?.period.calls) }} 次调用
           </span>
         </button>
-        <button class="ov-kpi" type="button" @click="go('hardware', { tab: 'projects' })">
-          <span class="ov-kpi-label">硬件项目</span>
-          <strong>{{ fmt(hardware?.project_count) }}</strong>
-          <span class="ov-kpi-hint">
-            {{ fmt(hardware?.design_count) }} 个设计 · 今日生成 {{ fmt(hardware?.generations_today) }}
+
+        <button
+          type="button"
+          class="hwadmin-kpi ov-kpi"
+          :class="taskTone"
+          @click="go('tasks', { status: 'failed' })"
+        >
+          <span class="hwadmin-kpi-top">
+            <span class="hwadmin-kpi-label">失败 / 超时</span>
+            <span class="hwadmin-kpi-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                <path d="M12 9v4M12 17h.01" />
+              </svg>
+            </span>
           </span>
-        </button>
-        <button class="ov-kpi" type="button" @click="go('coding-tasks')">
-          <span class="ov-kpi-label">运行中任务</span>
-          <strong class="warn">{{ fmt(taskStats?.running) }}</strong>
-          <span class="ov-kpi-hint">
-            累计 {{ fmt(taskStats?.total) }} · 失败/超时 {{ fmt(taskStats?.failed) }}
-          </span>
-        </button>
-        <button class="ov-kpi" type="button" @click="go('nodes')">
-          <span class="ov-kpi-label">在线节点</span>
-          <strong class="ok">{{ fmt(nodeStats?.healthy) }}</strong>
-          <span class="ov-kpi-hint">
-            共 {{ fmt(nodeStats?.totalNodes) }} 个 · 健康率 {{ derivedNodeHealth }}%
+          <strong>{{ fmt(taskStats?.failed) }}</strong>
+          <span class="hwadmin-kpi-hint">
+            失败率 {{ failRate }}% · 运行中 {{ fmt(taskStats?.running) }}
           </span>
         </button>
       </div>
-    </section>
 
-    <div class="ov-panels">
-      <section class="ov-panel">
-        <header class="ov-panel-head">
-          <h3>AI 编程任务</h3>
-          <a @click="go('coding-tasks')">查看全部 →</a>
-        </header>
-        <div class="ov-panel-body">
-          <div class="ov-mini-row">
-            <div class="ov-mini">
-              <span class="ov-mini-num">{{ fmt(taskStats?.total) }}</span>
-              <span class="ov-mini-label">总数</span>
+      <div class="hwadmin-grid-2">
+        <section class="hwadmin-panel">
+          <header class="hwadmin-panel-head">
+            <div class="hwadmin-panel-title">
+              <h2>AI 编程任务</h2>
+              <span>累计 {{ fmt(taskStats?.total) }} 个</span>
             </div>
-            <div class="ov-mini">
-              <span class="ov-mini-num muted">{{ fmt(taskStats?.pending) }}</span>
-              <span class="ov-mini-label">等待中</span>
+            <div class="hwadmin-panel-tools">
+              <el-button link type="primary" @click="go('tasks')">查看全部 →</el-button>
             </div>
-            <div class="ov-mini">
-              <span class="ov-mini-num warn">{{ fmt(taskStats?.running) }}</span>
-              <span class="ov-mini-label">运行中</span>
-            </div>
-            <div class="ov-mini">
-              <span class="ov-mini-num ok">{{ fmt(taskStats?.completed) }}</span>
-              <span class="ov-mini-label">已完成</span>
-            </div>
-            <div class="ov-mini">
-              <span class="ov-mini-num danger">{{ fmt(taskStats?.failed) }}</span>
-              <span class="ov-mini-label">失败/超时</span>
-            </div>
-          </div>
-          <div class="ov-bar">
-            <span
-              :style="{ width: width(taskStats?.completed, taskStats?.total), background: 'var(--c-success)' }"
-            ></span>
-            <span
-              :style="{ width: width(taskStats?.running, taskStats?.total), background: 'var(--c-warning)' }"
-            ></span>
-            <span
-              :style="{ width: width(taskStats?.pending, taskStats?.total), background: 'var(--c-text3)' }"
-            ></span>
-            <span
-              :style="{ width: width(taskStats?.failed, taskStats?.total), background: 'var(--c-danger)' }"
-            ></span>
-          </div>
-          <div class="ov-legend">
-            <span><i style="background: var(--c-success)"></i>已完成 {{ pct(taskStats?.completed, taskStats?.total) }}%</span>
-            <span><i style="background: var(--c-warning)"></i>运行中 {{ pct(taskStats?.running, taskStats?.total) }}%</span>
-            <span><i style="background: var(--c-text3)"></i>等待中 {{ pct(taskStats?.pending, taskStats?.total) }}%</span>
-            <span><i style="background: var(--c-danger)"></i>失败/超时 {{ pct(taskStats?.failed, taskStats?.total) }}%</span>
-          </div>
-        </div>
-      </section>
+          </header>
 
-      <section class="ov-panel">
-        <header class="ov-panel-head">
-          <h3>节点健康</h3>
-          <a @click="go('nodes')">查看全部 →</a>
-        </header>
-        <div class="ov-panel-body">
-          <div class="ov-mini-row">
-            <div class="ov-mini">
-              <span class="ov-mini-num ok">{{ fmt(nodeStats?.healthy) }}</span>
-              <span class="ov-mini-label">健康</span>
+          <div class="hwadmin-panel-body">
+            <div class="ov-mini-row">
+              <div class="ov-mini">
+                <span class="ov-mini-num">{{ fmt(taskStats?.total) }}</span>
+                <span class="ov-mini-label">总数</span>
+              </div>
+              <div class="ov-mini">
+                <span class="ov-mini-num is-muted">{{ fmt(taskStats?.pending) }}</span>
+                <span class="ov-mini-label">等待中</span>
+              </div>
+              <div class="ov-mini">
+                <span class="ov-mini-num is-warning">{{ fmt(taskStats?.running) }}</span>
+                <span class="ov-mini-label">运行中</span>
+              </div>
+              <div class="ov-mini">
+                <span class="ov-mini-num is-success">{{ fmt(taskStats?.completed) }}</span>
+                <span class="ov-mini-label">已完成</span>
+              </div>
+              <div class="ov-mini">
+                <span class="ov-mini-num is-danger">{{ fmt(taskStats?.failed) }}</span>
+                <span class="ov-mini-label">失败 / 超时</span>
+              </div>
             </div>
-            <div class="ov-mini">
-              <span class="ov-mini-num warn">{{ fmt(nodeStats?.degraded) }}</span>
-              <span class="ov-mini-label">降级</span>
-            </div>
-            <div class="ov-mini">
-              <span class="ov-mini-num danger">{{ fmt(nodeStats?.error) }}</span>
-              <span class="ov-mini-label">异常</span>
-            </div>
-            <div class="ov-mini">
-              <span class="ov-mini-num muted">{{ fmt(nodeStats?.offline) }}</span>
-              <span class="ov-mini-label">离线</span>
-            </div>
-          </div>
-          <div class="ov-bar">
-            <span
-              :style="{ width: width(nodeStats?.healthy, nodeStats?.totalNodes), background: 'var(--c-success)' }"
-            ></span>
-            <span
-              :style="{ width: width(nodeStats?.degraded, nodeStats?.totalNodes), background: 'var(--c-warning)' }"
-            ></span>
-            <span
-              :style="{ width: width(nodeStats?.error, nodeStats?.totalNodes), background: 'var(--c-danger)' }"
-            ></span>
-            <span
-              :style="{ width: width(nodeStats?.offline, nodeStats?.totalNodes), background: 'var(--c-text3)' }"
-            ></span>
-          </div>
-          <div class="ov-meta">
-            <span>设备 <b>{{ fmt(nodeStats?.totalDevices) }}</b></span>
-            <span>执行中任务 <b class="warn">{{ fmt(nodeStats?.runningTasks) }}</b></span>
-            <span>站点 <b>{{ siteStats.length }}</b> · 已连接 <b class="ok">{{ onlineSites }}</b></span>
-          </div>
-        </div>
-      </section>
 
-      <section class="ov-panel">
-        <header class="ov-panel-head">
-          <h3>硬件设计</h3>
-          <a @click="go('hardware', { tab: 'projects' })">进入工作台 →</a>
-        </header>
-        <div class="ov-panel-body">
-          <div class="ov-mini-row">
-            <div class="ov-mini">
-              <span class="ov-mini-num">{{ fmt(hardware?.project_count) }}</span>
-              <span class="ov-mini-label">项目</span>
+            <div class="ov-bar">
+              <span
+                :style="{ width: width(taskStats?.completed, taskStats?.total), background: 'var(--c-success)' }"
+              ></span>
+              <span
+                :style="{ width: width(taskStats?.running, taskStats?.total), background: 'var(--c-warning)' }"
+              ></span>
+              <span
+                :style="{ width: width(taskStats?.pending, taskStats?.total), background: 'var(--c-text3)' }"
+              ></span>
+              <span
+                :style="{ width: width(taskStats?.failed, taskStats?.total), background: 'var(--c-danger)' }"
+              ></span>
             </div>
-            <div class="ov-mini">
-              <span class="ov-mini-num">{{ fmt(hardware?.design_count) }}</span>
-              <span class="ov-mini-label">设计版本</span>
-            </div>
-            <div class="ov-mini">
-              <span class="ov-mini-num">{{ fmt(hardware?.artifact_count) }}</span>
-              <span class="ov-mini-label">制造文件</span>
-            </div>
-            <div class="ov-mini">
-              <span class="ov-mini-num warn">{{ fmt(hardware?.generations_today) }}</span>
-              <span class="ov-mini-label">今日生成</span>
-            </div>
-          </div>
-          <div class="ov-meta">
-            <span>存储占用 <b>{{ ((hardware?.artifact_bytes ?? 0) / 1024 / 1024).toFixed(1) }} MB</b></span>
-            <span>归档 <b>{{ fmt(hardware?.archived_count) }}</b></span>
-          </div>
-        </div>
-      </section>
 
-      <section class="ov-panel">
-        <header class="ov-panel-head">
-          <h3>站点</h3>
-          <a @click="go('sites')">管理站点 →</a>
+            <div class="ov-legend">
+              <span><i style="background: var(--c-success)"></i>已完成 {{ doneRate }}%</span>
+              <span><i style="background: var(--c-warning)"></i>运行中 {{ pct(taskStats?.running, taskStats?.total) }}%</span>
+              <span><i style="background: var(--c-text3)"></i>等待中 {{ pct(taskStats?.pending, taskStats?.total) }}%</span>
+              <span><i style="background: var(--c-danger)"></i>失败 / 超时 {{ failRate }}%</span>
+            </div>
+          </div>
+
+          <footer class="hwadmin-panel-foot">
+            <span class="hwadmin-panel-note">完成率 <b>{{ doneRate }}%</b> · 失败率 <b>{{ failRate }}%</b></span>
+          </footer>
+        </section>
+
+        <section class="hwadmin-panel">
+          <header class="hwadmin-panel-head">
+            <div class="hwadmin-panel-title">
+              <h2>硬件设计</h2>
+              <span>{{ fmt(hardware?.project_count) }} 个项目</span>
+            </div>
+            <div class="hwadmin-panel-tools">
+              <el-button link type="primary" @click="go('hardware', { tab: 'projects' })">进入工作台 →</el-button>
+            </div>
+          </header>
+
+          <div class="hwadmin-panel-body">
+            <div class="ov-mini-row">
+              <div class="ov-mini">
+                <span class="ov-mini-num">{{ fmt(hardware?.project_count) }}</span>
+                <span class="ov-mini-label">项目</span>
+              </div>
+              <div class="ov-mini">
+                <span class="ov-mini-num">{{ fmt(hardware?.design_count) }}</span>
+                <span class="ov-mini-label">设计版本</span>
+              </div>
+              <div class="ov-mini">
+                <span class="ov-mini-num">{{ fmt(hardware?.artifact_count) }}</span>
+                <span class="ov-mini-label">制造文件</span>
+              </div>
+              <div class="ov-mini">
+                <span class="ov-mini-num is-warning">{{ fmt(hardware?.generations_today) }}</span>
+                <span class="ov-mini-label">今日生成</span>
+              </div>
+            </div>
+
+            <div class="ov-meta">
+              <span class="ov-meta-item">存储占用 <b>{{ storageMb }} MB</b></span>
+              <span class="ov-meta-item">已归档 <b>{{ fmt(hardware?.archived_count) }}</b></span>
+              <span class="ov-meta-item">平均每个项目 <b>{{ avgProjectMb }} MB</b></span>
+            </div>
+          </div>
+
+          <footer class="hwadmin-panel-foot">
+            <span class="hwadmin-panel-note">
+              今日已生成 <b>{{ fmt(hardware?.generations_today) }}</b> 次 · 制造文件 {{ fmt(hardware?.artifact_count) }} 个
+            </span>
+            <el-button link type="primary" @click="go('hardware', { tab: 'tokens' })">Token 用量 →</el-button>
+          </footer>
+        </section>
+      </div>
+
+      <div class="hwadmin-grid-2">
+        <section class="hwadmin-panel">
+          <header class="hwadmin-panel-head">
+            <div class="hwadmin-panel-title">
+              <h2>最近会话</h2>
+              <span>按最近更新排序</span>
+            </div>
+            <div class="hwadmin-panel-tools">
+              <el-button link type="primary" @click="go('conversations')">全部会话 →</el-button>
+            </div>
+          </header>
+
+          <div class="hwadmin-panel-body is-flush">
+            <p v-if="!recentConversations.length" class="ov-empty">还没有会话数据</p>
+            <button
+              v-for="conv in recentConversations"
+              :key="conv.id"
+              type="button"
+              class="ov-row"
+              @click="openConversation(conv)"
+            >
+              <span class="ov-row-main">
+                <span class="hwadmin-name">{{ conv.title || "未命名会话" }}</span>
+                <span class="hwadmin-cell-sub">
+                  #{{ conv.id }} · {{ conv.username }} · {{ conv.product_name || "未关联产品" }} ·
+                  {{ conv.message_count }} 条消息
+                </span>
+              </span>
+              <span class="hwadmin-time">
+                <span>{{ splitTime(conv.updated_at)[0] }}</span>
+                <em>{{ splitTime(conv.updated_at)[1] }}</em>
+              </span>
+            </button>
+          </div>
+
+          <footer class="hwadmin-panel-foot">
+            <span class="hwadmin-panel-note">共 <b>{{ fmt(stats?.conversationCount) }}</b> 个会话</span>
+            <span class="hwadmin-panel-note">点击一行可按用户筛选会话</span>
+          </footer>
+        </section>
+
+        <section class="hwadmin-panel">
+          <header class="hwadmin-panel-head">
+            <div class="hwadmin-panel-title">
+              <h2>最近注册用户</h2>
+              <span>按注册时间倒序</span>
+            </div>
+            <div class="hwadmin-panel-tools">
+              <el-button link type="primary" @click="go('users')">全部用户 →</el-button>
+            </div>
+          </header>
+
+          <div class="hwadmin-panel-body is-flush">
+            <p v-if="!recentUsers.length" class="ov-empty">还没有注册用户</p>
+            <button
+              v-for="user in recentUsers"
+              :key="user.id"
+              type="button"
+              class="ov-row"
+              @click="go('users')"
+            >
+              <span class="hwadmin-avatar">{{ initial(user.username) }}</span>
+              <span class="ov-row-main">
+                <span class="hwadmin-name">{{ user.username }}</span>
+                <span class="hwadmin-cell-sub">
+                  #{{ user.id }} · {{ user.is_admin ? "管理员" : "普通用户" }} ·
+                  {{ user.conversation_count }} 个会话 · {{ user.message_count }} 条消息
+                </span>
+              </span>
+              <span class="hwadmin-time">
+                <span>{{ splitTime(user.created_at)[0] }}</span>
+                <em>{{ splitTime(user.created_at)[1] }}</em>
+              </span>
+            </button>
+          </div>
+
+          <footer class="hwadmin-panel-foot">
+            <span class="hwadmin-panel-note">共 <b>{{ fmt(stats?.userCount) }}</b> 个账号</span>
+            <el-button link type="primary" @click="go('users')">用户管理 →</el-button>
+          </footer>
+        </section>
+      </div>
+
+      <section class="hwadmin-panel">
+        <header class="hwadmin-panel-head">
+          <div class="hwadmin-panel-title">
+            <h2>常用入口</h2>
+            <span>快速进入日常管理页</span>
+          </div>
         </header>
-        <div class="ov-panel-body">
-          <p v-if="!siteStats.length" class="ov-empty">暂无站点，请先在「平台运维 → 站点管理」中添加。</p>
-          <ul v-else class="ov-sites">
-            <li v-for="site in siteStats" :key="site.id" @click="selectSite(site.id)">
-              <span class="ov-site-dot" :class="site.status === 'connected' ? 'ok' : 'off'"></span>
-              <span class="ov-site-name">{{ site.name }}</span>
-              <span class="ov-site-stat">{{ site.nodeCount }} 节点</span>
-              <span class="ov-site-stat">{{ site.taskCount }} 任务</span>
-            </li>
-          </ul>
-          <p v-if="siteStats.length" class="ov-sites-hint">点击站点可切换概览统计范围。</p>
+        <div class="hwadmin-panel-body">
+          <div class="ov-shortcuts">
+            <button
+              v-for="item in SHORTCUTS"
+              :key="item.label"
+              type="button"
+              @click="go(item.tab, item.query)"
+            >
+              {{ item.label }}
+            </button>
+          </div>
         </div>
       </section>
     </div>
-
-    <section class="ov-block">
-      <div class="ov-block-head">
-        <h2>常用入口</h2>
-      </div>
-      <div class="ov-shortcuts">
-        <button type="button" @click="go('products')">产品管理</button>
-        <button type="button" @click="go('requirement-briefs')">需求简报</button>
-        <button type="button" @click="go('coding-tasks')">AI 编程任务</button>
-        <button type="button" @click="go('hardware', { tab: 'projects' })">硬件工作台</button>
-        <button type="button" @click="go('model-settings')">模型配置</button>
-        <button type="button" @click="go('platform-settings')">平台设置</button>
-      </div>
-    </section>
-  </div>
+  </section>
 </template>
 
 <style scoped>
-.ov {
-  max-width: 1180px;
-}
-
-.ov-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 22px;
-}
-
-.ov-head h1 {
-  margin: 0 0 4px;
-  font-size: 22px;
-  font-weight: 700;
-}
-
-.ov-head p {
-  margin: 0;
-  font-size: 13px;
-  color: var(--c-text3);
-}
-
 .ov-updated {
-  margin-left: 2px;
-}
-
-.ov-head-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.ov-btn {
-  padding: 8px 16px;
-  border-radius: var(--r-sm);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  border: 1px solid transparent;
-  transition: all var(--t-sm);
-}
-
-.ov-btn.ghost {
-  background: var(--c-surface);
-  border-color: var(--c-border);
-  color: var(--c-text2);
-}
-
-.ov-btn.ghost:hover:not(:disabled) {
-  border-color: var(--c-text3);
-  color: var(--c-text);
-}
-
-.ov-btn.primary {
-  background: var(--c-primary);
-  color: #fff;
-}
-
-.ov-btn.primary:hover {
-  background: var(--c-primary-h);
-}
-
-.ov-btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.ov-block {
-  margin-bottom: 22px;
-}
-
-.ov-block-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.ov-block-head h2 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--c-text2);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-}
-
-.ov-block-head span {
-  font-size: 12px;
+  margin-right: 2px;
   color: var(--c-text3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
+/* ── 指标卡片 ── */
 .ov-kpis {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 12px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+/* 6 张卡片在窄屏按 3×2 / 2×3 排列，不沿用设计系统「最后一张占满整行」的规则 */
+.ov-kpis .hwadmin-kpi:last-child {
+  grid-column: auto;
 }
 
 .ov-kpi {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 16px 18px;
-  text-align: left;
-  background: var(--c-surface);
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-lg);
-  box-shadow: var(--sh-sm);
-  cursor: pointer;
-  transition: all var(--t-sm);
-}
-
-.ov-kpi:hover {
-  transform: translateY(-1px);
-  box-shadow: var(--sh);
-  border-color: var(--c-primary);
-}
-
-.ov-kpi-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--c-text3);
-}
-
-.ov-kpi strong {
-  font-size: 26px;
-  font-weight: 700;
-  letter-spacing: -0.5px;
-  line-height: 1.25;
+  width: 100%;
+  font-family: inherit;
+  font-size: inherit;
   color: var(--c-text);
-}
-
-.ov-kpi strong.warn {
-  color: var(--c-warning);
-}
-
-.ov-kpi strong.ok {
-  color: var(--c-success);
-}
-
-.ov-kpi-hint {
-  font-size: 11px;
-  color: var(--c-text3);
-}
-
-.ov-panels {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px;
-  margin-bottom: 22px;
-}
-
-.ov-panel {
-  background: var(--c-surface);
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-lg);
-  box-shadow: var(--sh-sm);
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-
-.ov-panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 13px 18px;
-  border-bottom: 1px solid var(--c-border);
-  background: var(--c-surface2);
-}
-
-.ov-panel-head h3 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--c-text2);
-}
-
-.ov-panel-head a {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--c-primary);
+  text-align: left;
   cursor: pointer;
 }
 
-.ov-panel-head a:hover {
-  text-decoration: underline;
+.ov-kpi:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
 }
 
-.ov-panel-body {
-  padding: 16px 18px;
-  flex: 1;
+/* 失败 / 超时 卡片有异常时用红色数字，静止状态也能被注意到 */
+.ov-kpi.is-danger {
+  border-color: color-mix(in srgb, var(--c-danger) 28%, var(--c-border));
 }
 
+.ov-kpi.is-danger strong {
+  color: var(--c-danger);
+}
+
+/* ── 任务 / 硬件指标 ── */
 .ov-mini-row {
   display: flex;
-  gap: 18px;
   flex-wrap: wrap;
-  margin-bottom: 12px;
+  gap: 18px;
+  margin-bottom: 14px;
 }
 
 .ov-mini {
@@ -570,39 +530,42 @@ onMounted(load);
 }
 
 .ov-mini-num {
+  color: var(--c-text);
   font-size: 22px;
   font-weight: 700;
   line-height: 1.2;
+  letter-spacing: -0.3px;
+  font-variant-numeric: tabular-nums;
 }
 
-.ov-mini-num.muted {
+.ov-mini-num.is-muted {
   color: var(--c-text3);
 }
 
-.ov-mini-num.warn {
+.ov-mini-num.is-warning {
   color: var(--c-warning);
 }
 
-.ov-mini-num.ok {
+.ov-mini-num.is-success {
   color: var(--c-success);
 }
 
-.ov-mini-num.danger {
+.ov-mini-num.is-danger {
   color: var(--c-danger);
 }
 
 .ov-mini-label {
-  font-size: 11px;
-  font-weight: 600;
   color: var(--c-text3);
+  font-size: 11.5px;
+  font-weight: 600;
 }
 
 .ov-bar {
   display: flex;
-  height: 10px;
   gap: 2px;
-  border-radius: 5px;
+  height: 10px;
   overflow: hidden;
+  border-radius: 5px;
   background: var(--c-bg);
 }
 
@@ -617,8 +580,8 @@ onMounted(load);
   flex-wrap: wrap;
   gap: 14px;
   margin-top: 10px;
-  font-size: 12px;
   color: var(--c-text3);
+  font-size: 12px;
 }
 
 .ov-legend span {
@@ -628,95 +591,89 @@ onMounted(load);
 }
 
 .ov-legend i {
+  display: inline-block;
   width: 8px;
   height: 8px;
   border-radius: 2px;
-  display: inline-block;
 }
 
 .ov-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
-  margin-top: 14px;
-  font-size: 12px;
+  gap: 8px;
+}
+
+.ov-meta-item {
+  padding: 5px 10px;
+  border: 1px solid var(--c-border);
+  border-radius: 999px;
+  background: var(--c-surface2);
   color: var(--c-text3);
+  font-size: 11.5px;
 }
 
-.ov-meta b {
-  color: var(--c-text);
+.ov-meta-item b {
+  color: var(--c-text2);
+  font-weight: 600;
 }
 
-.ov-meta b.warn {
-  color: var(--c-warning);
-}
-
-.ov-meta b.ok {
-  color: var(--c-success);
-}
-
-.ov-sites {
-  list-style: none;
+/* ── 最近列表 ── */
+.ov-empty {
   margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
+  padding: 30px 18px;
+  color: var(--c-text3);
+  font-size: 12.5px;
+  text-align: center;
 }
 
-.ov-sites li {
+.ov-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 6px;
-  border-radius: var(--r-sm);
+  gap: 10px;
+  width: 100%;
+  padding: 10px 18px;
+  border: 0;
+  border-bottom: 1px solid var(--c-border);
+  background: transparent;
+  color: inherit;
+  text-align: left;
   cursor: pointer;
-  font-size: 13px;
+  transition: background var(--t-sm);
 }
 
-.ov-sites li + li {
-  border-top: 1px dashed var(--c-border);
+.ov-row:last-child {
+  border-bottom: 0;
 }
 
-.ov-sites li:hover {
-  background: var(--c-bg);
+.ov-row:hover {
+  background: var(--c-primary-l);
 }
 
-.ov-site-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex-shrink: 0;
+.ov-row:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: -2px;
 }
 
-.ov-site-dot.ok {
-  background: var(--c-success);
-}
-
-.ov-site-dot.off {
-  background: var(--c-text3);
-}
-
-.ov-site-name {
+.ov-row-main {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 500;
 }
 
-.ov-site-stat {
-  font-size: 12px;
-  color: var(--c-text3);
+.ov-row .hwadmin-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
 }
 
-.ov-sites-hint,
-.ov-empty {
-  margin: 10px 0 0;
-  font-size: 12px;
-  color: var(--c-text3);
+.ov-row .hwadmin-time {
+  flex-shrink: 0;
+  text-align: right;
 }
 
+/* ── 常用入口 ── */
 .ov-shortcuts {
   display: flex;
   flex-wrap: wrap;
@@ -724,32 +681,49 @@ onMounted(load);
 }
 
 .ov-shortcuts button {
-  padding: 8px 14px;
+  padding: 7px 14px;
   border: 1px solid var(--c-border);
   border-radius: 999px;
   background: var(--c-surface);
   color: var(--c-text2);
+  font-family: inherit;
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: all var(--t-sm);
+  transition: border-color var(--t-sm), color var(--t-sm), background var(--t-sm);
 }
 
 .ov-shortcuts button:hover {
   border-color: var(--c-primary);
-  color: var(--c-primary);
   background: var(--c-primary-l);
+  color: var(--c-primary);
 }
 
-@media (max-width: 1100px) {
+.ov-shortcuts button:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
+}
+
+/* ── 响应式 ── */
+@media (max-width: 1280px) {
   .ov-kpis {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
 @media (max-width: 900px) {
-  .ov-panels {
-    grid-template-columns: 1fr;
+  .ov-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .ov-mini-row {
+    gap: 14px;
+  }
+
+  .ov-meta-item {
+    width: 100%;
   }
 }
 </style>

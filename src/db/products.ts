@@ -103,6 +103,9 @@ export interface ProductFirmwareArtifact {
   size_bytes?: number | null;
   /** product_json 才有：下载地址（需要 x-auth-token） */
   download_url?: string | null;
+  /** SF 计划交付产物：主件标记与来源 */
+  primary?: boolean;
+  source?: string;
 }
 
 export async function listProducts(userId: number): Promise<ProductSummary[]> {
@@ -629,14 +632,18 @@ export async function listProductFirmware(
         WHERE c.product_id = ? AND c.user_id = ?
           AND t.firmware_link IS NOT NULL AND t.firmware_link <> ''
        UNION ALL
-       SELECT s.kind AS kind, s.task_id, COALESCE(t.task_name, '产品版本 JSON') AS task_name,
+       SELECT s.kind AS kind, s.task_id,
+              COALESCE(t.task_name, CASE s.kind
+                WHEN 'product_json' THEN '产品版本 JSON'
+                WHEN 'doc_manual' THEN '产品说明文档'
+                ELSE '协议文档' END) AS task_name,
               NULL AS firmware_link,
               c.id AS conversation_id, c.title AS conversation_title, s.created_at,
               s.filename, s.size_bytes
          FROM software_artifacts s
          JOIN conversations c ON c.id = s.conversation_id
          LEFT JOIN tasks t ON t.task_id = s.task_id
-        WHERE c.product_id = ? AND c.user_id = ? AND s.kind = 'product_json'
+        WHERE c.product_id = ? AND c.user_id = ? AND s.kind IN ('product_json', 'doc', 'doc_csv', 'doc_manual')
        ORDER BY created_at DESC
        LIMIT 50`,
       [productId, userId, productId, userId],
@@ -648,12 +655,40 @@ export async function listProductFirmware(
       download_url:
         row.kind === "product_json"
           ? `/api/software/productjson/${encodeURIComponent(row.task_id)}/product.json`
-          : null,
+          : row.kind === "doc"
+            ? `/api/software/docs/${encodeURIComponent(row.task_id)}/doc`
+            : row.kind === "doc_csv"
+              ? `/api/software/docs/${encodeURIComponent(row.task_id)}/doc_csv`
+              : row.kind === "doc_manual"
+                ? `/api/software/docs/${encodeURIComponent(row.task_id)}/doc_manual`
+                : null,
     }));
   } catch {
     const [rows] = await getPool().execute(firmwareOnly, [productId, userId]);
     return (rows as ProductFirmwareArtifact[]).map((row) => ({ ...row, download_url: null }));
   }
+}
+
+/**
+ * 产品下是否有「已完成且挂在交付计划上」的 SF 任务。
+ * 产品页只需要一个阶段标记（是否已产出平台固件），不能为了这个标记去请求平台，
+ * 所以用一条本地存在性查询代替。
+ */
+export async function hasCompletedSfTasks(
+  userId: number,
+  productId: number,
+): Promise<boolean> {
+  const [rows] = await getPool().execute(
+    `SELECT 1
+       FROM tasks t
+       JOIN conversations c ON c.id = t.conversation_id
+       JOIN sf_task_links l ON l.task_id = t.task_id
+      WHERE c.product_id = ? AND c.user_id = ?
+        AND t.status = 'completed' AND l.plan_id IS NOT NULL
+      LIMIT 1`,
+    [productId, userId],
+  );
+  return (rows as unknown[]).length > 0;
 }
 
 /**

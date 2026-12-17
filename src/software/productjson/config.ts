@@ -39,6 +39,13 @@ export const PRODUCTJSON_IMPORT_HINT =
   `（${PRODUCTJSON_PLATFORM_URL}）「产品管理 → 导入产品」导入后使用。`;
 
 export const DEFAULT_GENERATOR_DIR = path.join("vendor", "productjson-ts");
+export const DEFAULT_MODULES_FILE = path.join(
+  "src",
+  "software",
+  "productjson",
+  "modules",
+  "productjson-modules.json",
+);
 export const DEFAULT_ARTIFACT_DIR = path.join("data", "software", "productjson");
 export const DEFAULT_TRAIN_TIMEOUT_SECONDS = 1800;
 export const DEFAULT_FIRMWARE_TIMEOUT_SECONDS = 900;
@@ -55,6 +62,8 @@ export interface ProductJsonSettings {
   live: ProductJsonLiveMode;
   /** 生成器仓库目录（含 src/ 与 data/） */
   dir: string;
+  /** 本地扩展模组能力字典（合并进生成器的 capability.json） */
+  modulesFile: string;
   /** 平台接口前缀 */
   base: string;
   user: string;
@@ -100,6 +109,9 @@ export function getProductJsonEnv(): ProductJsonSettings {
       "auto",
     ),
     dir: path.resolve(text("SOFTWARE_PRODUCTJSON_DIR") || DEFAULT_GENERATOR_DIR),
+    modulesFile: path.resolve(
+      text("SOFTWARE_PRODUCTJSON_MODULES_FILE") || DEFAULT_MODULES_FILE,
+    ),
     base: text("PRODUCTJSON_BASE") || DEFAULT_PRODUCTJSON_BASE,
     user: text("PRODUCTJSON_USER"),
     password: text("PRODUCTJSON_PWD"),
@@ -146,6 +158,7 @@ export function getProductJsonSettings(): ProductJsonSettings {
     mode: db.productJsonMode ? (db.productJsonMode as ProductJsonMode) : env.mode,
     live: db.productJsonLive ? (db.productJsonLive as ProductJsonLiveMode) : env.live,
     dir: path.resolve(db.generatorDir || env.dir),
+    modulesFile: env.modulesFile,
     base: db.productJsonBase || env.base,
     user: db.productJsonUser || env.user,
     password: db.productJsonPassword || env.password,

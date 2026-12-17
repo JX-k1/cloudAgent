@@ -7,14 +7,23 @@ import { useConversationsStore } from "@/stores/conversations";
 import { useChatStore } from "@/stores/chat";
 import { useTasksStore } from "@/stores/tasks";
 import { useBrandingStore } from "@/stores/branding";
+import { dedupePhases } from "@/utils/taskPhases";
 import MessageItem from "@/components/MessageItem.vue";
 import TaskCard from "@/components/TaskCard.vue";
 import RequirementBriefCard from "@/components/RequirementBriefCard.vue";
 import HardwareChatCard from "@/components/hardware/HardwareChatCard.vue";
+import ModelSwitcher from "@/components/ModelSwitcher.vue";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
+import VoiceConfigDialog from "@/components/VoiceConfigDialog.vue";
 import { getProduct } from "@/api/products";
 import { startHardwareChatDesign } from "@/api/hardware";
 import { cancelRequirementBrief } from "@/api/requirementBriefs";
+import ChatAttachmentList from "@/components/chat/ChatAttachmentList.vue";
+import ConversationSidebar from "@/components/chat/ConversationSidebar.vue";
+import ChatFeedbackDialog from "@/components/chat/ChatFeedbackDialog.vue";
+import { MAX_ATTACHMENTS, useChatAttachments } from "@/composables/useChatAttachments";
+import { useChatScroll } from "@/composables/useChatScroll";
+import { useVoicePreference } from "@/composables/useVoicePreference";
 import { errMsg } from "@/api/client";
 import {
   saveProductDraft,
@@ -29,6 +38,7 @@ import type {
   Product,
   RequirementBrief,
   RequirementBriefAnswer,
+  TaskPhase,
 } from "@/types";
 
 const route = useRoute();
@@ -51,14 +61,12 @@ const props = defineProps<{
 }>();
 
 const input = ref("");
-const messagesEl = ref<HTMLElement | null>(null);
-const outlineEl = ref<HTMLElement | null>(null);
+const {
+  messagesEl, outlineEl, stickToBottom, outlineEntries, outlineActiveIndex,
+  onMessagesScroll, scrollToBottom, scrollToOutline,
+} = useChatScroll();
 const inputEl = ref<HTMLTextAreaElement | null>(null);
 const recommendedQuestions = ref<RecommendedQuestion[]>([]);
-const searchOpen = ref(false);
-const searchKeyword = ref("");
-const searchInputEl = ref<HTMLInputElement | null>(null);
-const searchBtnEl = ref<HTMLButtonElement | null>(null);
 const productId = ref<number | null>(null);
 const product = ref<Product | null>(null);
 const cancellingBrief = ref(false);
@@ -69,6 +77,9 @@ void onHardwareCompleted;
 void onHardwareFailed;
 /** 已点击“确认并开始”的简报，等待后端状态回写期间锁定确认/取消操作 */
 const lockedBriefIds = ref<Set<string>>(new Set());
+
+const { voiceDialog, collectVoicePreference, submitVoice, cancelVoice } =
+  useVoicePreference(showToast);
 
 function lockBrief(id: string) {
   lockedBriefIds.value = new Set(lockedBriefIds.value).add(id);
@@ -206,10 +217,16 @@ async function continueHardwareDesign() {
 
 async function retryRecoveredSoftware() {
   const recovery = softwareRecovery.value;
-  if (!recovery || retryingSoftware.value || chat.streaming) return;
+  if (!recovery || retryingSoftware.value || chat.streaming || voiceDialog.value) return;
   retryingSoftware.value = true;
   try {
-    const outcome = await chat.retrySoftware(recovery.brief.id, conversations.currentId);
+    const gate = await collectVoicePreference(recovery.brief);
+    if (!gate.proceed) return;
+    const outcome = await chat.retrySoftware(
+      recovery.brief.id,
+      conversations.currentId,
+      gate.voice,
+    );
     if (outcome.taskStarted && !outcome.failed) {
       softwareRecovery.value = null;
       showToast("已重新提交软件任务");
@@ -287,23 +304,11 @@ function resizeInput() {
 
 watch(input, () => nextTick(resizeInput));
 
-const fbVisible = ref(false);
-const fbMessageId = ref<number | null>(null);
-const fbComment = ref("");
-const fbSubmitting = ref(false);
-
+const feedbackDialog = ref<InstanceType<typeof ChatFeedbackDialog> | null>(null);
 const toastVisible = ref(false);
 const toastText = ref("");
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
-/**
- * 消息区是否跟随“最新消息”。
- * 切换会话、发送消息时强制定位到最后一条；用户主动上滚查看历史后，
- * 流式输出不再把视口拽回底部。 */
-const stickToBottom = ref(true);
-const SCROLL_BOTTOM_THRESHOLD = 48;
 
-const title = computed(() => conversations.current?.title || "新对话");
-void title;
 const readOnly = computed(() => product.value?.status === "archived");
 const hasRunningTask = computed(() => chat.runningTaskIds().length > 0);
 /** 当前产品是否允许在对话里创建硬件设计 */
@@ -317,6 +322,20 @@ const canUseHardware = computed(() => {
   );
 });
 
+const {
+  drafts, fileInputEl, dragActive, uploadingCount, readyAttachments,
+  pickFiles, onFileInputChange, retryDraft, removeDraft, clearDrafts, restoreDrafts,
+  onDragEnter, onDragOver, onDragLeave, onDrop, onPaste,
+} = useChatAttachments(readOnly, computed(() => chat.streaming), showToast);
+const canSend = computed(
+  () =>
+    !readOnly.value &&
+    !chat.streaming &&
+    !startingDraft.value &&
+    uploadingCount.value === 0 &&
+    (input.value.trim().length > 0 || readyAttachments.value.length > 0),
+);
+
 /** 空助手气泡的阶段提示：需求简报由服务端单独生成，耗时会明显长于普通回答 */
 const streamingHint = computed(() => {
   if (!chat.streaming || !chat.streamingMsg || chat.streamingMsg.content) return "";
@@ -324,37 +343,6 @@ const streamingHint = computed(() => {
   if (chat.streamingStatus === "brief_update") return "正在更新需求简报…";
   return "";
 });
-const scopedConversations = computed(() => {
-  const pid = activeProductId.value;
-  return pid
-    ? conversations.list.filter((conversation) => conversation.product_id === pid)
-    : conversations.list;
-});
-const filteredConversations = computed(() => {
-  const keyword = searchKeyword.value.trim().toLowerCase();
-  if (!keyword) return scopedConversations.value;
-  return scopedConversations.value.filter((conversation) => {
-    const haystack = [
-      conversation.title,
-      conversation.module_chip_name,
-      conversation.category,
-    ]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase();
-    return haystack.includes(keyword);
-  });
-});
-const headerChip = computed(() => {
-  const c = conversations.current;
-  if (!c || !c.module_chip_name) return null;
-  return {
-    text: `${c.module_chip_type === "chip" ? "💾" : "📦"} ${c.module_chip_name}`,
-    type: c.module_chip_type === "chip" ? "chip" : "module",
-  };
-});
-void headerChip;
-
 /**
  * 把任务产出的固件挂到紧随其后的助手回复上。
  * 下载入口因此出现在正文底部，而不是“思考”面板里。 */
@@ -372,155 +360,12 @@ const firmwareByMessage = computed(() => {
   return map;
 });
 
-interface ChatOutlineEntry {
-  key: string;
-  itemIndex: number;
-  label: string;
-  full: string;
-}
-
-/** 右侧“对话定位”只收录用户提问；自动生成的选择题回答会跳过，避免重复标签 */
-const outlineEntries = computed<ChatOutlineEntry[]>(() => {
-  const entries: ChatOutlineEntry[] = [];
-  chat.items.forEach((item, index) => {
-    if (item.kind !== "message" || item.role !== "user") return;
-    const text = item.content.trim();
-    if (!text || text.startsWith("请根据下面的选择更新需求简报")) return;
-    entries.push({
-      key: item.id ? `message-${item.id}` : `item-${index}`,
-      itemIndex: index,
-      label: outlineLabel(text),
-      full: text.length > 180 ? `${text.slice(0, 180)}…` : text,
-    });
-  });
-  return entries;
-});
-
-const outlineActiveIndex = ref<number | null>(null);
-let outlineRaf = 0;
-
-function outlineLabel(content: string): string {
-  const firstLine =
-    content
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean) || "";
-  const cleaned = firstLine
-    .replace(/^#{1,6}\s*/, "")
-    .replace(/^[-*]\s+/, "")
-    .replace(/`{1,3}/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!cleaned) return "未命名提问";
-  return cleaned.length > 46 ? `${cleaned.slice(0, 46)}…` : cleaned;
-}
-
-function updateOutlineActive() {
-  const container = messagesEl.value;
-  if (!container || !outlineEntries.value.length) {
-    outlineActiveIndex.value = null;
-    return;
-  }
-  // 已经滚到会话底部时，当前问题就是最后一个提问
-  const atBottom =
-    container.scrollHeight - container.scrollTop - container.clientHeight <= 2;
-  if (atBottom) {
-    outlineActiveIndex.value =
-      outlineEntries.value[outlineEntries.value.length - 1].itemIndex;
-    return;
-  }
-  // 以消息区顶部下方一点作为判定线：视口内最靠下的用户提问就是当前定位
-  const referenceTop = container.getBoundingClientRect().top + 28;
-  let active = outlineEntries.value[0].itemIndex;
-  for (const entry of outlineEntries.value) {
-    const target = container.querySelector<HTMLElement>(
-      `[data-scroll-index="${entry.itemIndex}"]`,
-    );
-    if (!target) continue;
-    if (target.getBoundingClientRect().top <= referenceTop) {
-      active = entry.itemIndex;
-    } else {
-      break;
-    }
-  }
-  outlineActiveIndex.value = active;
-}
-
-function scheduleOutlineUpdate() {
-  if (outlineRaf) return;
-  outlineRaf = requestAnimationFrame(() => {
-    outlineRaf = 0;
-    updateOutlineActive();
-  });
-}
-
-function keepActiveOutlineVisible() {
-  const panel = outlineEl.value;
-  if (!panel) return;
-  const active = panel.querySelector<HTMLElement>(".outline-item.is-active");
-  if (!active) return;
-  const itemTop = active.offsetTop;
-  const itemBottom = itemTop + active.offsetHeight;
-  if (itemTop < panel.scrollTop) {
-    panel.scrollTop = Math.max(0, itemTop - 6);
-  } else if (itemBottom > panel.scrollTop + panel.clientHeight) {
-    panel.scrollTop = itemBottom - panel.clientHeight + 6;
-  }
-}
-
-function scrollToOutline(itemIndex: number) {
-  const container = messagesEl.value;
-  if (!container) return;
-  const target = container.querySelector<HTMLElement>(
-    `[data-scroll-index="${itemIndex}"]`,
-  );
-  if (!target) return;
-  stickToBottom.value = false;
-  outlineActiveIndex.value = itemIndex;
-  const top =
-    container.scrollTop +
-    target.getBoundingClientRect().top -
-    container.getBoundingClientRect().top -
-    16;
-  container.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
-  scheduleOutlineUpdate();
-}
-
-watch(outlineEntries, () => {
-  nextTick(() => {
-    updateOutlineActive();
-    keepActiveOutlineVisible();
-  });
-});
-watch(outlineActiveIndex, () => nextTick(keepActiveOutlineVisible));
-
 function showToast(msg: string) {
   toastText.value = msg;
   toastVisible.value = true;
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (toastVisible.value = false), 2000);
 }
-
-function onMessagesScroll() {
-  const el = messagesEl.value;
-  if (!el) return;
-  stickToBottom.value =
-    el.scrollHeight - el.scrollTop - el.clientHeight <= SCROLL_BOTTOM_THRESHOLD;
-  scheduleOutlineUpdate();
-}
-
-function scrollToBottom(force = false) {
-  if (!force && !stickToBottom.value) return;
-  nextTick(() => {
-    const el = messagesEl.value;
-    if (!el) return;
-    el.scrollTop = el.scrollHeight;
-    stickToBottom.value = true;
-    scheduleOutlineUpdate();
-  });
-}
-
-watch(() => chat.items, () => scrollToBottom(), { deep: true });
 
 async function attachRunning() {
   for (const taskId of chat.runningTaskIds()) {
@@ -530,6 +375,46 @@ async function attachRunning() {
       if (activeProductId.value) void loadProduct(activeProductId.value);
     });
   }
+}
+
+/**
+ * 任务先通过“别的通道”拿到终态时（重连回来的任务流、服务端兜底判超时、SF 轮询器落库），
+ * 正在等这条流的 /api/chat 请求可能永远不会返回：立刻结束等待，
+ * 否则 streaming 会一直为真，对话输入框锁死、简报一直显示「软件执行中…」。
+ */
+function onStreamedTaskSettled(taskId: string) {
+  if (!chat.finishStreamingForTask(taskId)) return;
+  if (conversations.currentId) {
+    void chat.loadMessages(conversations.currentId).catch(() => {});
+  }
+}
+
+watch(
+  () => tasks.terminal,
+  (terminal) => {
+    const pending = chat.streamingTaskId;
+    if (pending && terminal[pending]) onStreamedTaskSettled(pending);
+  },
+  { deep: true },
+);
+
+/**
+ * 标签页重新可见时补一次重连：页面在后台期间任务可能早已终态，
+ * 而重连预算可能已经用完——不复位的话任务卡会一直停在“运行中”，输入框也被“执行中”占着。
+ */
+function onVisibilityChange() {
+  if (document.visibilityState !== "visible") return;
+  tasks.resetAttachState();
+  void attachRunning();
+}
+
+/**
+ * 任务卡展示的阶段：消息里存的（历史）+ 任务流里的（重连回放已按 seq 去重）合并，
+ * 两边都有各自缺失的部分（如服务重启后没来得及回放），合并后既不丢历史也不重复。
+ */
+function phasesOf(item: { taskId: string; phases: TaskPhase[] }): TaskPhase[] {
+  const live = tasks.tasks[item.taskId]?.phases;
+  return live?.length ? dedupePhases([...item.phases, ...live]) : item.phases;
 }
 
 async function loadConversation(id?: number) {
@@ -548,6 +433,10 @@ async function loadConversation(id?: number) {
 }
 
 function syncChatRoute() {
+  // 已经离开对话页（或组件正在卸载）时不再改写 URL，否则初始化慢的时候
+  // 用户点「软件固件」「硬件设计」会被异步收尾的这一步弹回对话页。
+  if (disposed) return;
+  if (route.name !== "product-chat") return;
   const pid =
     props.workspaceProductId ??
     conversations.current?.product_id ??
@@ -597,11 +486,13 @@ async function startFromDraft(draft: PendingProductDraft) {
     if (draft.conversationId) {
       await conversations.select(draft.conversationId);
     } else {
-      await conversations.create(draft.chipId ?? undefined, pid);
+      await conversations.create(pid);
     }
     chat.reset();
     softwareRecovery.value = null;
     lockedBriefIds.value = new Set();
+    // 首页输入框里上传过的附件直接带进对话（已上传完成，随首条消息发送）
+    restoreDrafts(draft.attachments ?? []);
     input.value = text;
     await router.replace({
       name: "product-chat",
@@ -695,44 +586,7 @@ async function bootstrap() {
   scrollToBottom(true);
 }
 
-async function openSearch() {
-  searchOpen.value = true;
-  await nextTick();
-  searchInputEl.value?.focus();
-}
-
-function closeSearch(restoreFocus = true) {
-  searchOpen.value = false;
-  searchKeyword.value = "";
-  if (restoreFocus) nextTick(() => searchBtnEl.value?.focus());
-}
-
-function clearSearch() {
-  searchKeyword.value = "";
-  nextTick(() => searchInputEl.value?.focus());
-}
-
-async function openFirstMatch() {
-  if (!searchKeyword.value.trim()) return;
-  const first = filteredConversations.value[0];
-  if (first) await switchConv(first.id);
-}
-
-function onSearchEnter(event: KeyboardEvent) {
-  // 中文输入法确认候选词时也会触发 Enter，此时不执行跳转
-  if (event.isComposing) return;
-  event.preventDefault();
-  void openFirstMatch();
-}
-
-function onSearchEscape(event: KeyboardEvent) {
-  if (event.isComposing) return;
-  event.preventDefault();
-  closeSearch();
-}
-
 async function switchConv(id: number) {
-  if (searchOpen.value) closeSearch(false);
   if (id === conversations.currentId) return;
   chat.reset();
   lockedBriefIds.value = new Set();
@@ -774,7 +628,7 @@ async function newConversation() {
     return;
   }
   try {
-    await conversations.create(undefined, activeProductId.value ?? undefined);
+    await conversations.create(activeProductId.value ?? undefined);
     chat.reset();
     softwareRecovery.value = null;
     lockedBriefIds.value = new Set();
@@ -791,7 +645,6 @@ async function newConversation() {
 
 async function refreshAfterConfirm() {
   try {
-    // 确认后后端会把 AI 自主选定的目标芯片写回会话，这里同步刷新顶部芯片标签
     await conversations.load();
   } catch {
     // 刷新失败不影响对话
@@ -800,7 +653,7 @@ async function refreshAfterConfirm() {
 }
 
 async function confirmBrief(brief: RequirementBrief) {
-  if (chat.streaming || readOnly.value) return;
+  if (chat.streaming || readOnly.value || voiceDialog.value) return;
   // 管理后台关闭「对话中的硬件生成」后，即使简报里有硬件范围也只确认软件任务
   const hasHardware =
     conversationHardwareEnabled.value &&
@@ -808,8 +661,16 @@ async function confirmBrief(brief: RequirementBrief) {
   stickToBottom.value = true;
 
   if (!hasHardware) {
+    const gate = await collectVoicePreference(brief);
+    if (!gate.proceed) return;
     lockBrief(brief.id);
-    const outcome = await chat.confirmBrief(brief.id, conversations.currentId);
+    const outcome = await chat.confirmBrief(
+      brief.id,
+      conversations.currentId,
+      undefined,
+      undefined,
+      { voice: gate.voice },
+    );
     await refreshAfterConfirm();
     if (outcome.failed) handleSoftwareFailure(brief, outcome, null);
     return;
@@ -833,6 +694,8 @@ async function confirmBrief(brief: RequirementBrief) {
   }
 
   // 软硬结合：软件任务走原有执行器，硬件在对话里异步生成
+  const gate = await collectVoicePreference(brief);
+  if (!gate.proceed) return;
   lockBrief(brief.id);
   let hardwareStart: Promise<number | null> | null = null;
   const outcome = await chat.confirmBrief(
@@ -843,6 +706,7 @@ async function confirmBrief(brief: RequirementBrief) {
       // 不强制重生成：已有硬件版本时复用，避免重复烧 token
       hardwareStart = startHardwareInChat(brief);
     },
+    { voice: gate.voice },
   );
   const hardwareProjectId = hardwareStart ? await hardwareStart : null;
   await refreshAfterConfirm();
@@ -893,12 +757,18 @@ async function sendMessage() {
     return;
   }
   const msg = input.value.trim();
-  if (!msg || chat.streaming) return;
+  const attachments = readyAttachments.value;
+  if (uploadingCount.value > 0) {
+    showToast("附件还在上传，请稍候");
+    return;
+  }
+  // 允许“只发附件、不写字”
+  if ((!msg && attachments.length === 0) || chat.streaming) return;
   stickToBottom.value = true;
 
   if (!conversations.currentId) {
     try {
-      await conversations.create(undefined, activeProductId.value ?? undefined);
+      await conversations.create(activeProductId.value ?? undefined);
       chat.reset();
     } catch {
       showToast("创建对话失败，请稍后重试");
@@ -907,7 +777,8 @@ async function sendMessage() {
   }
 
   input.value = "";
-  await chat.send(msg, () => conversations.currentId);
+  clearDrafts();
+  await chat.send(msg, () => conversations.currentId, attachments);
   await conversations.load();
   if (conversations.currentId) await chat.loadMessages(conversations.currentId);
   if (activeProductId.value) await loadProduct(activeProductId.value);
@@ -926,9 +797,7 @@ function onKeydown(e: KeyboardEvent) {
 async function onRate(item: { id?: number }, rating: number) {
   if (!item.id) return;
   if (rating === -1) {
-    fbMessageId.value = item.id;
-    fbComment.value = "";
-    fbVisible.value = true;
+    feedbackDialog.value?.open(item.id);
     return;
   }
   try {
@@ -939,152 +808,50 @@ async function onRate(item: { id?: number }, rating: number) {
   }
 }
 
-async function submitFeedback() {
-  if (fbMessageId.value == null) return;
-  fbSubmitting.value = true;
-  try {
-    await chat.rate(fbMessageId.value, -1, fbComment.value.trim());
-    fbVisible.value = false;
-    showToast("感谢你的反馈！");
-  } finally {
-    fbSubmitting.value = false;
-    fbMessageId.value = null;
-  }
-}
+let taskActionTimer: ReturnType<typeof setTimeout> | null = null;
+/**
+ * bootstrap 是 mount 后 fire-and-forget 的异步流程（要等产品/会话/消息），
+ * 用户可能在它结束前切到「软件固件」「硬件设计」。这些 await 无法中途取消，
+ * 只能用 disposed 标记阻止它把路由抢回对话页。
+ */
+let disposed = false;
 
-let messagesResizeObserver: ResizeObserver | null = null;
+/** 任务卡上的待办动作（验收/授权/裁决/重派）成功后，等 poller 落终态再重载消息 */
+function onTaskActionDone() {
+  if (taskActionTimer) clearTimeout(taskActionTimer);
+  taskActionTimer = setTimeout(async () => {
+    taskActionTimer = null;
+    if (!conversations.currentId) return;
+    await chat.loadMessages(conversations.currentId);
+    await attachRunning();
+  }, 6000);
+}
 
 onMounted(() => {
   void bootstrap();
-  const inner = messagesEl.value?.querySelector<HTMLElement>(".messages-inner");
-  if (inner && typeof ResizeObserver !== "undefined") {
-    // 硬件卡片、预览等内容异步撑高时，仍保持“贴住最新消息”
-    messagesResizeObserver = new ResizeObserver(() => {
-      if (!stickToBottom.value) return;
-      const el = messagesEl.value;
-      if (!el) return;
-      el.scrollTop = el.scrollHeight;
-      scheduleOutlineUpdate();
-    });
-    messagesResizeObserver.observe(inner);
-  }
+  window.addEventListener("dsh:task-action-done", onTaskActionDone);
+  document.addEventListener("visibilitychange", onVisibilityChange);
 });
 
 onBeforeUnmount(() => {
-  messagesResizeObserver?.disconnect();
-  messagesResizeObserver = null;
+  disposed = true;
+  if (toastTimer) clearTimeout(toastTimer);
+  window.removeEventListener("dsh:task-action-done", onTaskActionDone);
+  document.removeEventListener("visibilitychange", onVisibilityChange);
+  if (taskActionTimer) clearTimeout(taskActionTimer);
+  taskActionTimer = null;
 });
 </script>
 
 <template>
   <div class="chat-layout">
-    <!-- Sidebar -->
-    <div id="sidebar">
-      <button v-if="!readOnly" id="new-conv-btn" @click="newConversation">+ 新建对话</button>
-
-      <div class="conv-search">
-        <button
-          v-if="!searchOpen"
-          id="conv-search-btn"
-          ref="searchBtnEl"
-          type="button"
-          aria-label="搜索会话"
-          @click="openSearch"
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="7"></circle>
-            <path d="m20 20-3.6-3.6"></path>
-          </svg>
-          <span>搜索会话</span>
-        </button>
-
-        <div v-else class="conv-search-row">
-          <div class="conv-search-box">
-            <svg class="conv-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="11" cy="11" r="7"></circle>
-              <path d="m20 20-3.6-3.6"></path>
-            </svg>
-            <input
-              ref="searchInputEl"
-              v-model="searchKeyword"
-              type="text"
-              placeholder="搜索会话..."
-              aria-label="搜索会话"
-              @keydown.esc="onSearchEscape"
-              @keydown.enter="onSearchEnter"
-            />
-            <button
-              v-if="searchKeyword"
-              class="conv-search-clear"
-              type="button"
-              aria-label="清除搜索"
-              @click="clearSearch"
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                <path d="M18 6 6 18M6 6l12 12"></path>
-              </svg>
-            </button>
-          </div>
-          <button class="conv-search-cancel" type="button" @click="closeSearch()">取消</button>
-        </div>
-      </div>
-
-      <div id="conv-list">
-
-        <div
-          v-if="!filteredConversations.length && !(searchOpen && searchKeyword.trim())"
-          class="conv-scope-empty"
-        >
-          <p>{{ productId ? "这个产品还没有对话" : "还没有对话" }}</p>
-        <p v-if="readOnly" class="empty-readonly-hint">产品已归档，仅支持查看已有对话。</p>
-        </div>
-
-        <div
-          v-if="searchOpen && searchKeyword.trim() && filteredConversations.length"
-          class="conv-search-summary"
-        >
-          找到 {{ filteredConversations.length }} 个会话
-        </div>
-
-        <div
-          v-if="searchOpen && searchKeyword.trim() && !filteredConversations.length"
-          class="conv-search-empty"
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="7"></circle>
-            <path d="m20 20-3.6-3.6"></path>
-          </svg>
-          <p>没有找到匹配的会话</p>
-          <span>试试其他关键词</span>
-        </div>
-
-        <div
-          v-for="c in filteredConversations"
-          :key="c.id"
-          class="conv-item"
-          :class="{ active: c.id === conversations.currentId }"
-          @click="switchConv(c.id)"
-        >
-          <div class="title">{{ c.title }}</div>
-          <div class="meta">
-            <span class="conv-cat" :class="`cat-${c.category || 'none'}`">{{ c.category || "none" }}</span>
-            {{ c.message_count }} 条消息
-          </div>
-          <!-- <div v-if="c.module_chip_name" class="meta" style="color: var(--accent); font-weight: 500">
-            {{ c.module_chip_type === "chip" ? "💾" : "📦" }} {{ c.module_chip_name }}
-          </div> -->
-          <button
-            class="delete-btn"
-            type="button"
-            title="删除会话"
-            aria-label="删除会话"
-            @click.stop="deleteConv(c.id)"
-          >
-            &times;
-          </button>
-        </div>
-      </div>
-    </div>
+    <ConversationSidebar
+      :product-id="activeProductId"
+      :read-only="readOnly"
+      @create="newConversation"
+      @select="switchConv"
+      @remove="deleteConv"
+    />
 
     <!-- Chat -->
     <div id="chat">
@@ -1127,6 +894,9 @@ onBeforeUnmount(() => {
                 :feedback="item.id ? chat.feedback[item.id] : undefined"
                 :streaming="item === chat.streamingMsg"
                 :pending-text="item === chat.streamingMsg ? streamingHint : ''"
+                :attachments="item.attachments"
+                :thinking="item.thinking"
+                :thinking-active="item.thinkingActive"
                 :firmware-link="firmwareByMessage.get(idx)"
                 @rate="(r) => onRate(item, r)"
               />
@@ -1156,7 +926,7 @@ onBeforeUnmount(() => {
                 :task-id="item.taskId"
                 :name="item.name"
                 :description="item.description"
-                :phases="item.phases"
+                :phases="phasesOf(item)"
                 :status="item.status"
                 :result="item.result"
               />
@@ -1241,29 +1011,80 @@ onBeforeUnmount(() => {
           </button>
         </nav>
 
-        <div id="input-area">
+        <div
+          id="input-area"
+          :class="{ 'is-drag-over': dragActive }"
+          @dragenter="onDragEnter"
+          @dragover="onDragOver"
+          @dragleave="onDragLeave"
+          @drop.prevent="onDrop"
+        >
           <div v-if="readOnly" class="chat-readonly-banner">
             该产品已归档，当前对话为只读状态；恢复产品后可继续对话。
           </div>
           <div v-if="startingDraft" class="composer-context">
             <span class="composer-status">正在创建产品与对话…</span>
           </div>
+          <ChatAttachmentList :drafts="drafts" @retry="retryDraft" @remove="removeDraft" />
+
           <div id="input-wrapper">
+            <!-- 文本区固定占 3 行；上传与发送放在最后一行的操作栏 -->
             <textarea
               id="chat-input"
               ref="inputEl"
               v-model="input"
-              :placeholder="readOnly ? '产品已归档，仅支持查看' : conversations.currentId ? '输入消息...' : '描述你想做的产品...'"
+              :placeholder="readOnly ? '产品已归档，仅支持查看' : conversations.currentId ? '输入消息，可粘贴或拖入图片/文件…' : '描述你想做的产品...'"
               rows="3"
               :disabled="chat.streaming || startingDraft || readOnly"
+              @paste="onPaste"
               @keydown="onKeydown"
             ></textarea>
-            <button id="send-btn" :disabled="chat.streaming || readOnly || !input.trim()" @click="sendMessage">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <line x1="12" y1="19" x2="12" y2="5"></line>
-                <polyline points="5 12 12 5 19 12"></polyline>
-              </svg>
-            </button>
+            <div class="composer-actions">
+              <button
+                v-if="!readOnly"
+                class="composer-attach"
+                type="button"
+                title="上传图片或文件"
+                aria-label="上传图片或文件"
+                :disabled="chat.streaming || startingDraft || drafts.length >= MAX_ATTACHMENTS"
+                @click="pickFiles"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 5v14M5 12h14"></path>
+                </svg>
+              </button>
+              <input
+                ref="fileInputEl"
+                type="file"
+                multiple
+                hidden
+                @change="onFileInputChange"
+              />
+              <!-- 模型选择放在输入框底部操作栏；选择按账号保存在服务端 -->
+              <div v-if="!readOnly" class="composer-models">
+                <ModelSwitcher
+                  scope="chat"
+                  label="对话模型"
+                  compact
+                  :disabled="chat.streaming"
+                />
+                <ModelSwitcher
+                  v-if="conversationHardwareEnabled"
+                  scope="hardware"
+                  label="硬件设计模型"
+                  compact
+                />
+              </div>
+              <button id="send-btn" :disabled="!canSend" @click="sendMessage">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="12" y1="19" x2="12" y2="5"></line>
+                  <polyline points="5 12 12 5 19 12"></polyline>
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div v-if="dragActive" class="composer-drop-hint" aria-hidden="true">
+            松开即可上传图片或文件
           </div>
         </div>
         <div id="footer">
@@ -1273,17 +1094,7 @@ onBeforeUnmount(() => {
 
     </div>
 
-    <!-- Feedback modal -->
-    <div class="fb-overlay" :class="{ show: fbVisible }" @click.self="fbVisible = false">
-      <div class="fb-modal">
-        <h3>反馈意见</h3>
-        <textarea v-model="fbComment" placeholder="请告诉我们哪里可以改进..."></textarea>
-        <div class="fb-footer">
-          <button class="fb-cancel" @click="fbVisible = false">取消</button>
-          <button class="fb-submit" :disabled="fbSubmitting" @click="submitFeedback">提交</button>
-        </div>
-      </div>
-    </div>
+    <ChatFeedbackDialog ref="feedbackDialog" @toast="showToast" />
 
     <div class="toast" :class="{ show: toastVisible }">{{ toastText }}</div>
 
@@ -1297,6 +1108,12 @@ onBeforeUnmount(() => {
       @confirm="confirmDeleteConv"
       @cancel="pendingDeleteConv = null"
     />
+
+    <VoiceConfigDialog
+      :open="!!voiceDialog"
+      :options="voiceDialog?.options ?? null"
+      @submit="submitVoice"
+      @cancel="cancelVoice"
+    />
   </div>
 </template>
-

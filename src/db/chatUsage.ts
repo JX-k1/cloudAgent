@@ -1,6 +1,6 @@
 import { getPool } from "./connection";
 
-export type ChatUsageKind = "reply" | "brief" | "classify" | "intent";
+export type ChatUsageKind = "reply" | "brief" | "classify" | "intent" | "sf_review";
 
 export interface ChatUsageInput {
   userId: number;

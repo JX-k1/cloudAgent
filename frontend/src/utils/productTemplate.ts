@@ -7,7 +7,6 @@ export interface ProductTemplateSnapshot {
   scope?: ProductScope;
   referenceMode?: "ai" | "kicad_project";
   productFamily?: string | null;
-  moduleChipId?: number | null;
   capabilities?: string[];
   deliverables?: unknown[];
   [key: string]: unknown;

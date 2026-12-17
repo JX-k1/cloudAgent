@@ -9,7 +9,7 @@
 ```
 
 - 仅显示后台已启用且配置了 API Key 的模型
-- 默认选中后台设置的默认模型
+- 默认选中后台设置的默认模型；若用户在模型偏好里选了「工程问答」模型，则以该模型为默认（见 [user-model-switcher.md](user-model-switcher.md)）
 - 选择结果按工程保存在浏览器 localStorage：
   `eda-model:<projectId>`
 - 切换模型只影响当前工程后续问答，不影响其他工程

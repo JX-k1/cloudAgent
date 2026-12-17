@@ -1,3 +1,6 @@
+import { reviewEngineering } from "./engineeringReview";
+import { createHash } from "node:crypto";
+import { betterCandidate, normalizePowerNetsYaml, repairEndpoints, ElectricalValidationError } from "./designQuality";
 import type { AppConfig } from "../types";
 import {
   generateKicadPreview,
@@ -19,7 +22,10 @@ import {
 
 export interface KicadAttempt {
   round: number;
-  action: "initial" | "enlarge-board" | "ai-repair" | "compile-error";
+  previewId?: string;
+  score?: number;
+  inputSha256?: string;
+  action: "initial" | "reroute" | "reposition" | "enlarge-board" | "ai-repair" | "compile-error";
   board?: string;
   parts?: number;
   ercErrors?: number;
@@ -56,12 +62,6 @@ function addUsage(
     outputTokens: (left?.outputTokens ?? 0) + (right?.outputTokens ?? 0),
     totalTokens: (left?.totalTokens ?? 0) + (right?.totalTokens ?? 0),
   };
-}
-
-function isRoutingIssue(text: string): boolean {
-  return /track_dangling|no path|unconnected|clearance|short|hole_clearance|collision|annular_width/i.test(
-    text,
-  );
 }
 
 /** 板框阶梯：60×40 → 80×60 → 100×80 → 110×90 → 130×110 → 150×120（到顶后改走 AI 修复） */
@@ -156,8 +156,8 @@ export function buildDegradedResult(
     error,
     degraded: true,
     warning:
-      `未通过 ERC/DRC（ERC ${m.ercErrors} / DRC ${m.drcErrors} / 未连接 ${m.unconnected}），` +
-      `返回最佳一版：${m.board.width}×${m.board.height}、${m.parts} 器件。请工程师复核后再投产。`,
+      `未通过工程检查（ERC ${m.ercErrors} / DRC ${m.drcErrors} / 未连接 ${m.unconnected}），` +
+      `返回最佳一版：${m.board.width}×${m.board.height}、${m.parts} 器件。仅供诊断，禁止投板。`,
   };
 }
 
@@ -173,6 +173,8 @@ export interface KicadAutoHooks {
    * 从而「失败也计次数和 token」。
    */
   onTokenUsage?: (call: HardwareTokenCall) => void;
+  /** 用户选择的硬件设计模型标识；不传则用硬件场景默认模型 */
+  modelName?: string;
   /** 用户停止任务时中断生成（模型调用与 KiCad 子进程） */
   signal?: AbortSignal;
 }
@@ -244,6 +246,7 @@ export async function autoGenerateKicad(
 ): Promise<KicadAutoResult> {
   let yaml = String(providedYaml ?? "").trim();
   let model = "provided";
+  let documents: KicadSpecResult["documents"];
   let usage = addUsage(null, null);
   // 需求文本可能仍带软件描述（历史项目、用户手改）：统一补一条范围说明，
   // 避免 spec 规划把"网页 / App / 固件"当成要落地的功能块。
@@ -252,12 +255,18 @@ export async function autoGenerateKicad(
   if (!yaml) {
     await reportPhase(hooks, "spec");
     reportLog(hooks, "解析需求，生成 design.yaml…");
-    const spec = await generateKicadSpec(config, requirement, {
-      onLog: (line) => reportLog(hooks, line),
-      onTokenUsage: (call) => reportTokenUsage(hooks, call),
-      signal: hooks?.signal,
-    });
+    const spec = await generateKicadSpec(
+      config,
+      requirement,
+      {
+        onLog: (line) => reportLog(hooks, line),
+        onTokenUsage: (call) => reportTokenUsage(hooks, call),
+        signal: hooks?.signal,
+      },
+      hooks?.modelName,
+    );
     yaml = spec.yaml;
+    documents = spec.documents;
     model = spec.model;
     usage = addUsage(spec.usage, null);
     reportLog(
@@ -266,155 +275,129 @@ export async function autoGenerateKicad(
     );
   }
   const attempts: KicadAttempt[] = [];
-  let lastPreview: KicadPreviewResult | null = null;
+  const attempted = new Set<string>();
   const maxRounds = autoRoundLimit();
-
-  let lastDrcErrors: number | null = null;
-  let enlargeCount = 0;
-  for (let round = 1; round <= maxRounds; round += 1) {
+  let best: { preview: KicadPreviewResult; yaml: string; model: string } | undefined;
+  let retry: "space" | "fine" | undefined;
+  const tried = new Set<string>();
+  let error = "工程检查未通过";
+  for (let round = 1; round <= maxRounds; round++) {
     assertNotCancelled(hooks?.signal);
-    let preview: KicadPreviewResult;
+    // 编译器只认 design.yaml；模型修复只改了引脚时，服务端也必须按新网表重算
+    // PWR_FLAG 元数据（例如新增的 DW01 VCC 节点或接通的电池域地），否则会在
+    // power_pin_not_driven 上原地打转。这里只补经真实供电路径证实的 power_nets。
+    const powerFlags = normalizePowerNetsYaml(yaml);
+    if (powerFlags.notes.length) {
+      yaml = powerFlags.yaml;
+      for (const note of powerFlags.notes) reportLog(hooks, `提示：${note}`);
+    }
+    const fingerprint = createHash("sha256").update(yaml.trim()).digest("hex") + ":" + (retry ?? "initial");
+    if (attempted.has(fingerprint)) {
+      reportLog(hooks, "电路和布线策略未改变，停止重复编译");
+      break;
+    }
+    attempted.add(fingerprint);
     await reportPhase(hooks, "compile");
-    reportLog(hooks, `第 ${round}/${maxRounds} 轮：编译 KiCad 工程、跑 ERC/DRC`);
+    reportLog(hooks, `第 ${round}/${maxRounds} 轮：编译并核对电气规则、网络一致性和铺铜`);
+    const attempt: KicadAttempt = {
+      round, action: retry === "space" ? "reposition" : retry === "fine" ? "reroute" :
+        round === 1 ? "initial" : "ai-repair",
+    };
+    attempts.push(attempt);
+    let electrical = "";
+    let endpoints = new Set<string>();
+    let drc = "";
+    let repairRegressed = false;
     try {
-      preview = await generateKicadPreview(yaml, {
-        onLog: (line) => reportLog(hooks, line),
-        signal: hooks?.signal,
+      const preview = await generateKicadPreview(yaml, {
+        onLog: line => reportLog(hooks, line), signal: hooks?.signal,
+        requirement, routeRetry: retry, documents,
+        review: providedYaml?.trim() ? undefined : (input, quality) =>
+          reviewEngineering(config, model, requirement, input, quality, call => {
+            usage = addUsage(usage, call);
+            reportTokenUsage(hooks, call);
+          }, hooks?.signal),
       });
+      const m = preview.metrics;
+      Object.assign(attempt, {
+        previewId: preview.id, board: describeBoard(preview), parts: m.parts,
+        score: preview.quality?.score, inputSha256: preview.quality?.build?.inputSha256,
+        ercErrors: m.ercErrors, drcErrors: m.drcErrors, unconnected: m.unconnected, ok: preview.ok,
+      });
+      const summary = `ERC ${m.ercErrors} / DRC ${m.drcErrors} / 未连接 ${m.unconnected} / 工程问题 ${preview.quality?.issues.length}`;
+      reportLog(hooks, summary);
+      const improved = !best || betterCandidate(preview, best.preview);
+      if (improved) {
+        best = { preview, yaml, model };
+        error = summary + " " + preview.warnings.slice(1, 4).join("；");
+      }
+      if (preview.ok) {
+        await reportAttempt(hooks, attempt);
+        await reportPhase(hooks, "done");
+        return { ok: true, preview, yaml, model, usage, attempts };
+      }
+      // AI 修复后比已有最佳候选更差（典型：ERC 1 → 3 且没有减少工程问题），
+      // 不允许继续拿更差的 YAML 连烧数轮模型调用；保留最佳一版并停止。
+      if (attempt.action === "ai-repair" && best && !improved) repairRegressed = true;
+      const q = preview.quality!;
+      // Only electrical findings can authorize pin changes. Mechanical and missing evidence
+      // must never leak into the repair scope (including future unrecognized findings).
+      const issues = q.issues.filter(i => [
+        "SPEC_NET", "NC_CONNECTED", "SUPPLY_SIGNAL", "GROUND_SIGNAL", "PIN_ROLE", "PIN_ALIAS",
+        "BATTERY_DOMAIN", "SPLIT_SUPPLY", "SINGLE_PIN",
+      ].includes(i.code));
+      if (!m.ercErrors && !issues.length) {
+        // PCB-only failures never go to the language model. Keep BOM, pinout and board dimensions fixed.
+        const collision = q.drcTypes.some(t => /courtyard|hole|overlap/.test(t));
+        const choices = collision ? ["space", "fine"] as const : ["fine", "space"] as const;
+        retry = choices.find(c => !tried.has(c));
+        await reportAttempt(hooks, attempt);
+        if (!retry || !m.drcErrors && !m.unconnected || round === maxRounds) break;
+        tried.add(retry);
+        if (!best) break;
+        yaml = best.yaml;
+        model = best.model;
+        reportLog(hooks, retry === "space" ? "按原板框恢复器件间距后重布" : "固定电路，细化布线网格后重试");
+        continue;
+      }
+      const erc = await readKicadPreviewReport(preview.id, "erc");
+      drc = await readKicadPreviewReport(preview.id, "drc");
+      endpoints = repairEndpoints(issues, erc);
+      electrical = issues.map(i => i.target + " " + i.detail).join("\n") + "\n" +
+        erc.split(/(?=^\[)/m).filter(block => /;\s*error\b/i.test(block)).join("\n");
     } catch (err) {
       if (isHardwareCancelled(err)) throw err;
       const message = err instanceof Error ? err.message : String(err);
-      reportLog(hooks, `编译失败：${message.slice(0, 300)}`);
-      const failedAttempt: KicadAttempt = {
-        round,
-        action: "compile-error",
-        error: message.slice(-1200),
-      };
-      attempts.push(failedAttempt);
-      await reportAttempt(hooks, failedAttempt);
-      if (round >= maxRounds) {
-        // 最后一轮编译失败（常见是超时）：前面编译成功过就返回最佳一版，别把整轮成果丢掉
-        return buildDegradedResult(lastPreview, yaml, model, usage, attempts, message);
-      }
-      try {
-        await reportPhase(hooks, "repair");
-        reportLog(hooks, "AI 修复 design.yaml（编译错误）…");
-        const repaired = await repairKicadSpec(config, requirement, yaml, message, {
-          signal: hooks?.signal,
-          onTokenUsage: (call) => reportTokenUsage(hooks, call),
-        });
-        yaml = repaired.yaml;
-        model = repaired.model;
-        usage = addUsage(usage, repaired.usage);
-        attempts[attempts.length - 1].action = "ai-repair";
-        await reportAttempt(hooks, attempts[attempts.length - 1]);
-        reportLog(hooks, "修复完成，重新编译");
-        continue;
-      } catch (repairErr) {
-        if (isHardwareCancelled(repairErr)) throw repairErr;
-        return {
-          ok: false,
-          preview: null,
-          yaml,
-          model,
-          usage,
-          attempts,
-          error:
-            repairErr instanceof Error
-              ? repairErr.message
-              : "AI 修复失败",
-        };
+      Object.assign(attempt, { action: "compile-error", error: message.slice(-1200), ok: false });
+      if (!best) error = message;
+      // A timeout, unavailable CLI or malformed report is not evidence of a circuit error.
+      if (err instanceof ElectricalValidationError) {
+        electrical = message;
+        endpoints = err.endpoints;
       }
     }
-
-    lastPreview = preview;
-    const drcText = await readKicadPreviewReport(preview.id, "drc").catch(() => "");
-    const metrics = preview.metrics;
-    reportLog(
-      hooks,
-      `第 ${round} 轮结果：${metrics.parts} 器件 · 板框 ${describeBoard(preview)} · ERC ${metrics.ercErrors} error/${metrics.ercWarnings} warning · DRC ${metrics.drcErrors} error/${metrics.drcWarnings} warning · 未连接 ${metrics.unconnected}`,
-    );
-    attempts.push({
-      round,
-      action: "initial",
-      board: describeBoard(preview),
-      parts: metrics.parts,
-      ercErrors: metrics.ercErrors,
-      drcErrors: metrics.drcErrors,
-      unconnected: metrics.unconnected,
-      ok: preview.ok,
-    });
-    await reportAttempt(hooks, attempts[attempts.length - 1]);
-
-    if (preview.ok) {
-      await reportPhase(hooks, "done");
-      reportLog(hooks, "ERC/DRC 全部通过，生成完成");
-      return { ok: true, preview, yaml, model, usage, attempts };
+    await reportAttempt(hooks, attempt);
+    if (repairRegressed) {
+      reportLog(hooks, "AI 修复后工程检查未改善，停止继续修复并保留最佳一版");
+      break;
     }
-
-    // 布线类问题优先放大板框；但只在「上一轮确实有改善」时继续扩，
-    // 否则一直扩板（80×60→150×120）既浪费时间又会把板子撑爆需求上限。
-    const improved = lastDrcErrors === null || metrics.drcErrors < lastDrcErrors;
-    const canEnlarge =
-      round < maxRounds &&
-      metrics.ercErrors === 0 &&
-      enlargeCount < 2 &&
-      improved &&
-      isRoutingIssue(drcText);
-    lastDrcErrors = metrics.drcErrors;
-    if (canEnlarge) {
-      const nextYaml = enlargeBoard(yaml, { parts: metrics.parts });
-      if (nextYaml !== yaml) {
-        enlargeCount += 1;
-        attempts[attempts.length - 1].action = "enlarge-board";
-        await reportAttempt(hooks, attempts[attempts.length - 1]);
-        yaml = nextYaml;
-        reportLog(hooks, `检测到布线/间距问题，板框放大一档后重新编译（第 ${round + 1} 轮）`);
-        continue;
-      }
-    }
-
-    if (round < maxRounds) {
-      attempts[attempts.length - 1].action = "ai-repair";
-      await reportAttempt(hooks, attempts[attempts.length - 1]);
-      try {
-        await reportPhase(hooks, "repair");
-        reportLog(
-          hooks,
-          `AI 按 DRC 报告修复 design.yaml（第 ${round} 轮）：${drcText.replace(/\s+/g, " ").slice(0, 160)}`,
-        );
-        const repaired = await repairKicadSpec(config, requirement, yaml, drcText, {
-          signal: hooks?.signal,
-          onTokenUsage: (call) => reportTokenUsage(hooks, call),
-        });
-        yaml = repaired.yaml;
-        model = repaired.model;
-        usage = addUsage(usage, repaired.usage);
-        continue;
-      } catch (err) {
-        if (isHardwareCancelled(err)) throw err;
-        // AI 修复失败，但本轮预览是完整的：降级返回，别让用户白等
-        return buildDegradedResult(
-          preview,
-          yaml,
-          model,
-          usage,
-          attempts,
-          err instanceof Error ? err.message : "AI 修复失败",
-        );
-      }
+    if (!endpoints.size || round === maxRounds) break;
+    await reportPhase(hooks, "repair");
+    try {
+      const repaired = await repairKicadSpec(config, requirement, yaml,
+        electrical.slice(0, 8000) + "\n--- PCB ---\n" + drc.slice(0, 4000),
+        { signal: hooks?.signal, onTokenUsage: call => reportTokenUsage(hooks, call) }, hooks?.modelName, endpoints);
+      yaml = repaired.yaml;
+      model = repaired.model;
+      usage = addUsage(usage, repaired.usage);
+      retry = undefined;
+      tried.clear();
+    } catch (err) {
+      if (isHardwareCancelled(err)) throw err;
+      error = err instanceof Error ? err.message : "局部修复失败";
+      reportLog(hooks, error);
+      break;
     }
   }
-
-  if (lastPreview?.ok) {
-    return { ok: true, preview: lastPreview, yaml, model, usage, attempts };
-  }
-  return buildDegradedResult(
-    lastPreview,
-    yaml,
-    model,
-    usage,
-    attempts,
-    "多轮尝试后仍有 DRC/ERC 问题",
-  );
+  return buildDegradedResult(best?.preview ?? null, best?.yaml ?? yaml, best?.model ?? model, usage, attempts, error);
 }

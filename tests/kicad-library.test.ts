@@ -11,6 +11,27 @@ import {
   scanSymbolBlocks,
 } from "../src/hardware/kicadLibrary";
 
+test("自建可插拔端子符号库覆盖 2–9P，引脚连续且指向 Phoenix MCV 官方封装", () => {
+  const text = fs.readFileSync(
+    path.join(process.cwd(), "data", "kicad-curated", "Connector_Pluggable.kicad_sym"),
+    "utf8",
+  );
+  const blocks = scanSymbolBlocks(text);
+  assert.equal(blocks.length, 8);
+  for (let pins = 2; pins <= 9; pins += 1) {
+    const name = `Pluggable_Terminal_01x0${pins}`;
+    const block = blocks.find((item) => item.name === name);
+    assert.ok(block, name);
+    const numbers = extractPins(block!.block).map((pin) => pin.number).sort((a, b) => Number(a) - Number(b));
+    assert.deepEqual(numbers, Array.from({ length: pins }, (_, index) => String(index + 1)));
+    assert.match(
+      block!.block,
+      new RegExp(`\\(property "Footprint" "Connector_Phoenix_MC:PhoenixContact_MCV_1,5_${pins}-G-3.5_1x0${pins}_P3.50mm_Vertical"`),
+    );
+    assert.match(block!.block, /pluggable terminal block/i);
+  }
+});
+
 // 一个最小可解析的 .kicad_sym：PARENT 带引脚与 footprint，CHILD 通过 extends 继承
 const FIXTURE = `(kicad_symbol_lib (version 20251024) (generator "kicad_symbol_editor")
   (symbol "PARENT"

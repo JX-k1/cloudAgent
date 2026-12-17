@@ -3,7 +3,7 @@
 > 选型：**[mixelpixx/KiCAD-MCP-Server](https://github.com/mixelpixx/KiCAD-MCP-Server) v2.9.0**（MIT）
 > 场景：tscircuit 定义/导出 KiCad → mixelpixx 做布局微调 / 制造文件
 > 环境：Windows 11 + KiCad 10.0.8 + KiCad Python 3.11.5 + Node 22
-> 日期：2026-11-20 ｜ 关联：[tscircuit + kicad-mcp 评估](kicad-tscircuit-mcp-evaluation.md)
+> 日期：2026-11-20 ｜ 关联：[tscircuit + kicad-mcp 评估](archive/kicad-tscircuit-mcp-evaluation.md)
 
 > 状态：该服务端 KiCad 工程作业方案（`/api/kicad/jobs`、`deploy/eda-worker`）已下线并从系统移除，本文仅作历史记录。
 
@@ -485,4 +485,4 @@ curl -X POST http://127.0.0.1:3000/api/kicad/jobs \
 - 工具清单（250 tools）：`docs/TOOL_INVENTORY.md`
 - KiCad IPC 9/10 仅 GUI：https://dev-docs.kicad.org/en/apis-and-binding/ipc-api/for-addon-developers/index.html
 - `kicad-cli` 10：https://docs.kicad.org/10.0/zh/cli/cli.html
-- 方案对比：[kicad-tscircuit-mcp-evaluation.md](kicad-tscircuit-mcp-evaluation.md)
+- 方案对比：[kicad-tscircuit-mcp-evaluation.md](archive/kicad-tscircuit-mcp-evaluation.md)

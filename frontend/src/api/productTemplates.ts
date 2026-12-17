@@ -30,7 +30,6 @@ export interface ProductTemplateInput {
   author?: string | null;
   demoProductId?: number | null;
   prompt?: string;
-  moduleChipId?: number | null;
   sortOrder?: number;
   enabled?: boolean;
 }

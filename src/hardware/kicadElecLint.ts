@@ -1,3 +1,4 @@
+import { analyzeElectricalGraph, parseResistance, CHARGE_LIMITS } from "./electricalGraph";
 // P3：确定性电气 lint。
 // 这些规则不靠模型自觉，也不依赖 KiCad 跑完 ERC：在生成阶段就用结构化网表检查
 // 「电源有没有被驱动、压差够不够、上拉/去耦/舵机储能有没有、充电电流设得对不对」。
@@ -12,6 +13,7 @@ export interface LintIssue {
   severity: "error" | "warning";
   code: string;
   message: string;
+  target?: string;
 }
 
 export interface LintOptions {
@@ -34,18 +36,7 @@ const FORBIDDEN_ESP32_PINS = new Map([
   ["26", "IO45 strapping"],
 ]);
 
-/** 解析电阻值字符串（2k / 2.2k / 10000 / 10R）→ 欧姆 */
-export function parseResistance(value: string): number | null {
-  const text = String(value ?? "").trim().toLowerCase().replace(/,/g, ".");
-  const match = /^(\d+(?:\.\d+)?)\s*(k|kω|kohm|m|mω|mohm|r|ω|ohm|Ω)?/.exec(text);
-  if (!match) return null;
-  const number = Number(match[1]);
-  if (!Number.isFinite(number)) return null;
-  const unit = match[2] ?? "";
-  if (unit.startsWith("k")) return number * 1000;
-  if (unit === "m" || unit.startsWith("mω") || unit.startsWith("mohm")) return number / 1000;
-  return number;
-}
+export { parseResistance } from "./electricalGraph";
 
 /** 解析电容值（100uF / 100nF / 4.7uF / 10u）→ 微法 */
 export function parseCapacitance(value: string): number | null {
@@ -243,7 +234,7 @@ export function fixPinNetMismatch(
     // 1) 地脚强制回 GND —— 仅低压板（单地系统）。
     //    市电板有 PRI_GND / SEC_GND 两个独立地，把地脚统一改成 GND 会短接初-次级，
     //    直接破坏加强绝缘，所以市电域只做「地脚不许接在非地网」的检查（见 lintDesign）。
-    if (!mains) {
+    if (!mains && part.libId !== "Battery_Management:DW01A") {
       for (const pin of part.pins) {
         if (!GROUND_PIN_RE.test(pin.name) || pin.net === "GND") continue;
         pins[pin.number] = "GND";
@@ -257,7 +248,7 @@ export function fixPinNetMismatch(
     // 2) nc 的功能脚，若存在同名悬空网络就接回去
     //    市电板不做：这一步只按"名字像"连网，不区分初级/次级，
     //    初级控制器的 FB 脚可能被连到次级同名网络上，静默跨过隔离边界。
-    if (!mains) {
+    if (!mains && part.libId !== "Battery_Management:DW01A") {
       for (const pin of part.pins) {
         if (GROUND_PIN_RE.test(pin.name)) continue;
         const index = nc.indexOf(pin.number);
@@ -473,11 +464,11 @@ export function checkIsolation(built: BuiltDesign): LintIssue[] {
 
 export function lintDesign(built: BuiltDesign, options: LintOptions = {}): LintIssue[] {
   const mains = (options.domain ?? "low-voltage") === "mains";
-  const issues: LintIssue[] = [];
+  const issues: LintIssue[] = analyzeElectricalGraph(built);
   const nets = built.nets;
   const parts = built.parts;
-  const add = (severity: LintIssue["severity"], code: string, message: string) =>
-    issues.push({ severity, code, message });
+  const add = (severity: LintIssue["severity"], code: string, message: string, target?: string) =>
+    issues.push({ severity, code, message, ...(target ? { target } : {}) });
 
   // 1) 3.3V 必须有驱动源：稳压器，或目标模组自带的 3V3 输出脚
   const uses3V3 = (nets["+3V3"]?.length ?? 0) > 0;
@@ -498,7 +489,13 @@ export function lintDesign(built: BuiltDesign, options: LintOptions = {}): LintI
   const SIGNALISH_RE = /SDA|SCL|BCLK|SCK|WS|SD$|DATA|PWM|TX|RX|MOSI|MISO|CLK|D\+|D-/i;
   for (const part of parts) {
     for (const pin of part.pins) {
-      const grounded = mains ? isGroundNet(pin.net) : pin.net === "GND";
+      const batteryReturn = part.libId === "Battery_Management:DW01A" && pin.number === "6";
+      const grounded = batteryReturn ? /^(V?BAT|CELL|B)(_?(N|NEG|MINUS)|-)$/i.test(pin.net)
+        : mains ? isGroundNet(pin.net) : pin.net === "GND";
+      if (batteryReturn && !grounded) {
+        add("error", "BATTERY_RETURN", part.ref + ".6 保护器地必须参考电芯负极，核对 BAT_N 与系统 GND");
+        continue;
+      }
       if (GROUND_PIN_RE.test(pin.name) && !grounded) {
         add(
           "error",
@@ -506,12 +503,14 @@ export function lintDesign(built: BuiltDesign, options: LintOptions = {}): LintI
           mains
             ? `${part.ref} 的引脚 ${pin.number} 名称为 ${pin.name}，却接在 ${pin.net}；地脚必须接某个独立地网（GND / PRI_GND / SEC_GND）`
             : `${part.ref} 的引脚 ${pin.number} 名称为 ${pin.name}，却接在 ${pin.net}；地脚必须接 GND`,
+          part.ref + "." + pin.number,
         );
-      } else if (SUPPLY_PIN_RE.test(pin.name) && SIGNALISH_RE.test(pin.net)) {
+      } else if (SUPPLY_PIN_RE.test(pin.name) && (SIGNALISH_RE.test(pin.net) || /^(GND|BAT_N|BAT-|VSS)$/i.test(pin.net))) {
         add(
           "error",
           "PIN_NET_MISMATCH",
           `${part.ref} 的引脚 ${pin.number} 是电源脚 ${pin.name}，却接在信号网 ${pin.net}`,
+          part.ref + "." + pin.number,
         );
       }
     }
@@ -600,8 +599,9 @@ export function lintDesign(built: BuiltDesign, options: LintOptions = {}): LintI
       continue;
     }
     const currentMa = 1000 / (ohms / 1000);
-    if (currentMa > 1000) {
-      add("error", "CHARGE_CURRENT_TOO_HIGH", `充电电流约 ${Math.round(currentMa)}mA，超过 1A，小电芯会过热`);
+    const limit = /^Battery_Management:MCP7383[12](?:-|$)/.test(part.libId) ? CHARGE_LIMITS.maxMa : 1000;
+    if (currentMa > limit) {
+      add("error", "CHARGE_CURRENT_TOO_HIGH", `充电电流约 ${Math.round(currentMa)}mA，超过 ${part.ref} 的 ${limit}mA 设定上限`);
     } else if (currentMa < 50) {
       add("warning", "CHARGE_CURRENT_TOO_LOW", `充电电流约 ${Math.round(currentMa)}mA，充满时间会很长`);
     }
@@ -643,6 +643,29 @@ export function lintDesign(built: BuiltDesign, options: LintOptions = {}): LintI
   // 8) 电池座
   if (batteryCharger && !parts.some((part) => /^Connector_Generic:Conn_01x02$/.test(part.libId))) {
     add("warning", "NO_BATTERY_CONNECTOR", "有充电 IC 但没有电池座（Connector_Generic:Conn_01x02）");
+  }
+
+  // 9) 无源件物理可行性：极性/大容量电容不能被配到普通 0402 MLCC 封装。
+  // 这类错误 ERC/DRC 都不会报，但 BOM 根本买不到或无法标极性。
+  for (const part of parts) {
+    if (!isCapacitor(part.libId) || !part.footprint) continue;
+    const uf = parseCapacitance(part.value);
+    if (uf === null) continue;
+    const polarizedSymbol = /Polarized|^Device:CP(?:_|$)/i.test(part.libId);
+    const polarizedFootprint = /(?:^|:)CP_|Electrolytic|Tantalum|聚合物|电解/i.test(part.footprint);
+    if (polarizedSymbol && !polarizedFootprint) {
+      add(
+        "error",
+        "CAP_POLARITY_FOOTPRINT",
+        `${part.ref}（${part.value}）使用极性/电解电容符号，但封装 ${part.footprint} 不是极性电容封装，无法表示极性且容量通常不可实现`,
+      );
+    } else if (!polarizedSymbol && uf >= 100 && /(?:^|:)C_(?:0201|0402)_/i.test(part.footprint)) {
+      add(
+        "error",
+        "CAP_VALUE_FOOTPRINT",
+        `${part.ref}（${part.value}）容量较大，却被配到 ${part.footprint} 小尺寸普通陶瓷封装；请改用 C_Polarized + 可采购的电解/固态电容封装并核对耐压、纹波`,
+      );
+    }
   }
 
   return issues;

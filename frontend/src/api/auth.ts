@@ -94,6 +94,20 @@ export async function apiLogout(): Promise<void> {
   await http.post("/auth/logout");
 }
 
+/** 上传头像：dataUrl 由 prepareAvatarUpload 在本地裁成 256×256 */
+export async function apiUploadAvatar(dataUrl: string): Promise<{ avatarUrl: string }> {
+  const { data } = await http.post<{ avatarUrl: string }>(
+    "/auth/avatar",
+    { dataUrl },
+    { timeout: 30000 },
+  );
+  return data;
+}
+
+export async function apiRemoveAvatar(): Promise<void> {
+  await http.delete("/auth/avatar");
+}
+
 export async function apiMe(): Promise<AuthUser> {
   const { data } = await http.get<AuthUser>("/auth/me");
   return data;

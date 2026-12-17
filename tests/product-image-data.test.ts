@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  MAX_AVATAR_BYTES,
   MAX_PRODUCT_IMAGE_BYTES,
   normalizeImageCaption,
+  parseImageDataUrl,
   parseProductImageDataUrl,
   ProductImageError,
   sniffImageMime,
@@ -112,4 +114,27 @@ test("normalizeImageCaption 去空白、截断并归一空值", () => {
   assert.equal(normalizeImageCaption("   "), null);
   assert.equal(normalizeImageCaption("  正面   图  "), "正面 图");
   assert.equal(normalizeImageCaption("a".repeat(300))?.length, 200);
+});
+
+test("parseImageDataUrl 按传入上限校验（头像 512KB）", () => {
+  const header = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const exact = Buffer.alloc(MAX_AVATAR_BYTES);
+  header.copy(exact);
+  const accepted = parseImageDataUrl(dataUrl("image/png", exact), {
+    maxBytes: MAX_AVATAR_BYTES,
+  });
+  assert.equal(accepted.sizeBytes, MAX_AVATAR_BYTES);
+
+  // 头像上限内能过，超过 512KB 就该被拒（同样的图走产品上限 2MB 仍可接受）
+  const over = Buffer.alloc(MAX_AVATAR_BYTES + 1024);
+  header.copy(over);
+  assert.throws(
+    () => parseImageDataUrl(dataUrl("image/png", over), { maxBytes: MAX_AVATAR_BYTES }),
+    /512KB/,
+  );
+  assert.equal(
+    parseImageDataUrl(dataUrl("image/png", over), { maxBytes: MAX_PRODUCT_IMAGE_BYTES })
+      .sizeBytes,
+    over.length,
+  );
 });

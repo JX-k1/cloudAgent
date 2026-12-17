@@ -1,10 +1,14 @@
 import { defineStore } from "pinia";
 import { reactive } from "vue";
 import { readSse } from "@/api/sse";
+import { mergePhase } from "@/utils/taskPhases";
 import type { ChatFrame, TaskPhase, TaskProgress, TaskStatus } from "@/types";
 
-const ATTACH_MAX_ATTEMPTS = 5;
-const ATTACH_COOLDOWN_MS = 5000;
+// 重连任务流：页面刷新/服务重启后，任务可能还要跑很多分钟才有终态。
+// 只试 5 次就在 25 秒内放弃，会让“运行中”的任务卡与「软件执行中…」一直停在屏幕上，
+// 所以放宽到 ~10 分钟（40 × 15s）；任务拿到终态后 attachState 会立即清空。
+const ATTACH_MAX_ATTEMPTS = 40;
+const ATTACH_COOLDOWN_MS = 15000;
 
 interface TerminalInfo {
   status: TaskStatus;
@@ -53,7 +57,9 @@ export const useTasksStore = defineStore("tasks", () => {
 
   function addPhase(taskId: string, phase: TaskPhase) {
     const t = tasks[taskId];
-    if (t) t.phases.push(phase);
+    if (!t) return;
+    // 重连回放会重复推已落库阶段：按 seq（老数据按内容）去重，避免“刷新后思考内容重复”
+    t.phases = mergePhase(t.phases, phase);
   }
 
   function settle(taskId: string, status: TaskStatus, result = "", firmwareLink = "") {
@@ -128,6 +134,14 @@ export const useTasksStore = defineStore("tasks", () => {
     }
   }
 
+  /**
+   * 清空重连预算：用户切回页面时给仍在跑的任务再争取一轮重连，
+   * 避免长时间停留后重连次数耗尽、任务卡一直停在“运行中”。
+   */
+  function resetAttachState() {
+    attachState.clear();
+  }
+
   function reset() {
     for (const k of Object.keys(tasks)) delete tasks[k];
     for (const k of Object.keys(terminal)) delete terminal[k];
@@ -145,6 +159,7 @@ export const useTasksStore = defineStore("tasks", () => {
     isTerminal,
     applyFrame,
     attach,
+    resetAttachState,
     reset,
   };
 });

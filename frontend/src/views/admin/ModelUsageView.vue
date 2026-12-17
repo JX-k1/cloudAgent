@@ -64,6 +64,7 @@ const KIND_LABELS: Record<string, string> = {
   brief: "需求简报",
   classify: "任务分类",
   intent: "意图识别",
+  sf_review: "SF 审查裁决",
   generate: "硬件生成",
   repair: "AI 修复",
   ask: "工程问答",

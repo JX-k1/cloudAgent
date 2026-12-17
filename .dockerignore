@@ -3,6 +3,9 @@ dist
 frontend
 public
 .env
+.env.*
+.env.example
+.secrets
 .git
 .gitignore
 *.md
@@ -12,6 +15,7 @@ docker-compose.yml
 coverage
 .cache
 tmp
+logs
 pip-*
 # 测试记录（截图/报告/历史产物），不进运行时镜像
 test-report
@@ -33,3 +37,6 @@ tests
 docs
 docs-site-migration
 .vscode
+# 本地回归工程、质量报告和测试构建
+out/
+**/__pycache__/

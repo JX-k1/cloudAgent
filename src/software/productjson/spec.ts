@@ -13,7 +13,14 @@ import { getModelConfigForScopeSync } from "../../db/modelConfigs";
 import type { RequirementBrief } from "../../server/services/requirementBrief";
 
 import { compileProductJson, type CompiledProductJson } from "./compile";
-import { capabilityPromptText, getModuleCapability, type ProductJsonModule } from "./lib";
+import {
+  capabilityPromptText,
+  getAcousticModel,
+  getModuleCapability,
+  type ProductJsonModule,
+} from "./lib";
+import { optimizeSpecBroadcast, recommendedVoiceChars } from "./voiceBudget";
+import { applyVoicePreference, type VoicePreference } from "./voiceOptions";
 
 export class ProductJsonSpecError extends Error {
   errors: string[];
@@ -30,8 +37,8 @@ const CONTROL_TABLE = [
   "- gpio：function、op 取 set/pulse/increase/decrease、voltage 取 high/low、duty、period、times",
   '- uart_send：data 是十六进制字符串（如 "AA 55 01 00 55 AA"），function 可省略（默认 UART1_TX）',
   "- uart_baud_sync：function 可省略",
-  "- play：texts 是播报文本数组",
-  "- sys：sys_type、sys_opr，只能取下面的白名单",
+  "- play：texts 是播报文本数组；用组合播报时按顺序列多条短词条（同一词条只合成一次音频）",
+  "- sys：sys_type、sys_opr，只能取下面的白名单；timer 类必须带 data=定时器名，timer_start 可带 time=毫秒时长、mode=0/1/2（默认 1 单次）",
   "- var：name、op 取 set/increase/decrease、mode 取 data/param/var、data/param/var",
 ].join("\n");
 
@@ -43,6 +50,15 @@ const SYS_WHITELIST = [
     "user_asr_word_enable/disable、user_asr_timeout_enable/disable、uni_reboot、watchDogReboot、" +
     "timer_start、timer_stop、goto_action",
 ].join("\n");
+
+/**
+ * 小程序产品模板（平台前端 catalog.js 的 14 个品类）。
+ * 只用于让模型在 spec.iot.template 里点名品类，控件仍由服务端按模板字典填充。
+ */
+const IOT_TEMPLATE_HINT =
+  "aircon 空调、fan 风扇、curtain 窗帘、heater 取暖器、ricecooker 电饭煲、" +
+  "induction 电磁炉、airfryer 空气炸锅、waterpurifier 净水器、waterheater 热水器、" +
+  "ceilinglight 吸顶灯、robotvacuum 扫地机、doorlock 门锁、teabar 茶吧机、sofa 沙发";
 
 const SPEC_EXAMPLE = `{
   "product": {"name": "智能台灯", "language": "cn", "goods_name": "智能家居"},
@@ -68,7 +84,32 @@ const SPEC_EXAMPLE = `{
   "timers": []
 }`;
 
-export function specSystemPrompt(module: ProductJsonModule, capabilityText: string): string {
+export function specSystemPrompt(
+  module: ProductJsonModule,
+  capabilityText: string,
+  voiceChars?: number,
+): string {
+  const iotSupported = Boolean(module.supports?.iot);
+  const pSystem = String(module.pSystem || "");
+  // JL-17T（杰理 AC791N）走云知声算法，但版本页/能力与其他族不同：
+  // 中文单语言、WiFi+BLE 小程序（默认关闭）、引脚表里有大量显示/麦克风/USB 专用功能。
+  const isJl = pSystem === "jl_ac791n";
+  const cmdLimit =
+    pSystem === "yzs_hb_lpro2" || pSystem === "yzs_hb_b_bt"
+      ? 50
+      : pSystem === "qytl_ci1303"
+        ? 500
+        : [
+              "qytl_ci1301",
+              "qytl_ci1311",
+              "qytl_ci13161",
+              "qytl_ci13241",
+              "qytl_ci13081",
+            ].includes(pSystem)
+          ? 100
+          : pSystem.startsWith("qytl_")
+            ? 300
+            : 150;
   return [
     "你是语音模组固件配置工程师，负责把用户需求转成平台可导入的「产品版本配置意图（spec）」。",
     "只输出一个 JSON 对象，不要 Markdown 代码块、不要解释、不要注释。",
@@ -87,7 +128,15 @@ export function specSystemPrompt(module: ProductJsonModule, capabilityText: stri
     '    {"action": "TurnOn", "trigger": ["cmd"], "words": ["打开台灯", "开灯"], "reply": "好的，已开灯",',
     '     "controls": [{"type": "gpio", "function": "GPIO_A0", "op": "set", "voltage": "high"}]}',
     "  ],",
-    '  "variables": [], "study": {"enable": false}, "help": {"enable": false}, "timers": []',
+    '  "variables": [], "study": {"enable": false}, "help": {"enable": false},',
+    '  "timers": []' + (iotSupported ? "," : ""),
+    ...(iotSupported
+      ? [
+          isJl
+            ? '  "iot": {"enable": true}  // 默认开启；用户明确不要小程序时写 {"enable": false}，控件由服务端按品类模板填'
+            : '  "iot": {"enable": true}  // 可选：小程序默认开启，控件由服务端按品类模板填',
+        ]
+      : []),
     "}",
     "",
     CONTROL_TABLE,
@@ -96,16 +145,55 @@ export function specSystemPrompt(module: ProductJsonModule, capabilityText: stri
     "硬性规则：",
     "- action 必须匹配 ^[a-zA-Z$_][a-zA-Z\\d_]*$，长度 2–15，全局唯一；",
     "- 命令词是中文短语，多条写在 words 数组里（生成器自己用竖线连接）；reply 里不要写竖线；",
+    "- 播报要短：每条播报只播结论、≤12 字，不要「好的，已为您……」这类客套话；命令词 reply 与 play.texts 都适用；",
+    "- 状态播报必须用组合播报：串口状态帧、模式/温度/风速这类可枚举组合，**不要**给每种组合写一整句，" +
+      "把每种状态做成独立短词条（如「已开机，」「制冷模式，」「二十六度，」「风速低。」），" +
+      'play 写成 {"type":"play","texts":["已开机，","制冷模式，","二十六度，","风速低。"]}；' +
+      "词条要带标点（中间用「，」、最后一条用「。」），同一词条只会合成一次音频；",
+    `- 播报文本去重后合计控制在 ${voiceChars ?? (module.flashLimitKb >= 2048 ? 240 : 120)} 字、60 条以内；` +
+      "能用一条短词条复用的（比如每条播报都以「已开机」开头），不要另写近义长句；",
     "- 唤醒词 3–6 个中文字，不能含数字；",
     "- controls 里的 function 必须是能力字典里该模组存在的引脚功能名；用了哪个功能就不要再写 pins 覆盖；",
+    ...(isJl
+      ? [
+          "- 本模组的控制项只能选 GPIO_* / UARTn_TX|RX / PWM_* 这类功能；" +
+            "LCD_* / MIC* / USB_* / LOG1_TX / POWER_KEY / MCPWM_* 是显示、麦克风、USB、日志、按键专用，不要当作控制项；" +
+            "串口默认 UART0（UART1 复用 USB_DM/DP）；示例里的 GPIO_A0 只是格式示意，本模组请照抄能力字典里的真实功能名；",
+        ]
+      : []),
     "- 一个用户功能 = 一个 behavior：开关类用 gpio set，调光类用 gpio increase/decrease，",
     "  串口上报用 uart_send，纯语音播报用 play，重启等系统动作用 sys；",
     "- 串口收到指令再响应时 trigger 写 [\"uart_in\"]，并给 msgno（0–255）；",
-    "- 总命令数不超过 150；",
+    "- 定时器：先在 timers 里声明 {\"name\":\"timer1h\",\"time\":3600,\"action\":\"要执行的行为名\",\"reply\":\"可选播报\"}；" +
+      "time 是毫秒，action 必须是已存在的行为；启动定时器写 " +
+      "{\"type\":\"sys\",\"sys_type\":\"timer\",\"sys_opr\":\"timer_start\",\"data\":\"timer1h\"}；" +
+      "停止单个定时器带 data，停止全部定时器写不带 data 的 timer_stop（生成器会自动逐个停止）；" +
+      "定时器名 2–15 字符且在 timers 内唯一，timer_start 不写 time 时自动取同名 time；",
+    `- 语音指令总数（含唤醒词/命令词/导航/退出等）不超过 ${cmdLimit} 条；`,
     "- 退出相关的三项有固定默认，用户没明确要求就不要改、也不要自己另编：" +
       "超时退出时间 15 秒、退出回复「有需要再叫我」、退出词「退下」；" +
       "不写 voice.exit 就是用这三个默认值；",
-    "- study/help 默认关闭；IoT、MCP、红外、自学习等平台未支持的能力不要硬写，用 GPIO/UART 动作近似实现；",
+    "- 用户已确定的唤醒词、音色、开机播报必须原样使用，不要改写；音色只能取能力字典里的 pinyin；",
+    ...(isJl
+      ? [
+          "- study/help 默认关闭；MCP、大模型/智能体/翻译、屏幕（LVGL）、4G（LTE）这些平台能力本生成器暂不自动生成，" +
+            "不要写 mcp/agent/lvgl/lte 字段，用 GPIO/UART/播报动作近似实现；",
+        ]
+      : [
+          "- study/help 默认关闭；MCP、红外、自学习等平台未支持的能力不要硬写，用 GPIO/UART 动作近似实现；",
+        ]),
+    ...(iotSupported
+      ? [
+          isJl
+            ? "- 本模组支持小程序（WiFi + BLE，机型 id JX_17T），且**默认开启**：" +
+              "小程序页面/控件由服务端按平台「产品模板」自动填充并绑定到语音行为，界面不用你描述；" +
+              '用户明确说不要小程序/联网控制时写 "iot": {"enable": false}；要指定品类模板时写 "iot": {"template": "fan"}，' +
+              `可用 key：${IOT_TEMPLATE_HINT}；`
+            : "- 本模组支持小程序：默认开启（蓝牙），小程序控件由平台「产品模板」自动填充，界面不用你描述；" +
+              '用户明确说不要小程序时写 "iot": {"enable": false}；要指定品类模板时写 "iot": {"template": "fan"}，' +
+              `可用 key：${IOT_TEMPLATE_HINT}；`,
+        ]
+      : ['- 本模组不支持小程序（IoT），不要写 iot 字段；']),
     "- 不要输出 firmware、代码、电路、外壳、BOM 等与配置无关的字段，也不要写 env（平台环境由服务端注入）；",
     "- 需求里没有提到的功能不要编造。",
     "",
@@ -256,6 +344,8 @@ export interface BuildProductJsonSpecInput {
   brief: RequirementBrief;
   /** 只含软件范围的需求文本（composeSoftwareTaskContent 的产物） */
   requirement: string;
+  /** 用户在生成前选定的唤醒词/音色/开机播报；有值时覆盖模型输出 */
+  voice?: VoicePreference;
   attempts?: number;
   signal?: AbortSignal;
   onLog?: (line: string) => void;
@@ -288,8 +378,14 @@ export async function buildProductJsonSpec(
 
   const capability = await getModuleCapability(input.module.name);
   const capabilityText = capabilityPromptText(capability, input.module);
+  // 播报字数预算按「Flash − 默认声学模型 − 预留」折算，各模组（含 1MB 的 CI-95C1/73T1）口径不同
+  const defaultModel = await getAcousticModel(String(input.module.defaults.signal?.ACmodel ?? ""));
+  const voiceChars = recommendedVoiceChars(
+    input.module.flashLimitKb,
+    Number(defaultModel?.size) > 0 ? Number(defaultModel?.size) : null,
+  );
   const messages: BaseMessage[] = [
-    new SystemMessage(specSystemPrompt(input.module, capabilityText)),
+    new SystemMessage(specSystemPrompt(input.module, capabilityText, voiceChars)),
     new HumanMessage(
       [
         ...briefBriefLines(input.brief),
@@ -298,6 +394,16 @@ export async function buildProductJsonSpec(
         input.requirement.slice(0, 12_000),
         "",
         `目标模组：${input.module.name}`,
+        ...(input.voice
+          ? [
+              "",
+              "用户已确定的语音配置（原样使用，不要改写）：",
+              `语言：${input.voice.language}`,
+              `唤醒词：${input.voice.wakeupWord}`,
+              `音色（voice.speaker，用 pinyin）：${input.voice.speaker}`,
+              `开机播报：${input.voice.welcome}`,
+            ]
+          : []),
       ].join("\n"),
     ),
   ];
@@ -332,7 +438,17 @@ export async function buildProductJsonSpec(
       continue;
     }
 
-    const spec = normalizeSpec(parsed.value, input.module);
+    const normalized = normalizeSpec(parsed.value, input.module);
+    const preferred = input.voice ? applyVoicePreference(normalized, input.voice) : normalized;
+    // 组合播报：把重复出现的短片段拆成独立词条，避免「每种状态一整句」把固件音频撑爆。
+    const optimized = optimizeSpecBroadcast(preferred);
+    const spec = optimized.spec;
+    if (optimized.changed > 0) {
+      log(
+        `组合播报：${optimized.changed} 处播放控制拆成短词条（去重 ${optimized.plan?.before.chars} → ` +
+          `${optimized.plan?.after.chars} 字）`,
+      );
+    }
     lastSpec = spec;
     let compiled: CompiledProductJson;
     try {

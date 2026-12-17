@@ -488,6 +488,182 @@ export function decodeBlocks(doc: any, rep: Report): Map<number, Record<string, 
 }
 
 // --------------------------------------------------------------------- L2
+
+/** 平台 `Cmd*.pinConfigChange` 的引脚功能表：功能名 -> 模式（pwm/tx/rx 优先，否则 params.mode）。 */
+function buildPinTable(pins: any): Map<string, string> {
+  const table = new Map<string, string>();
+  for (const pin of pyIter(pins)) {
+    if (!isDict(pin)) continue;
+    const fn = pyStr(pget(pin, "function"));
+    if (!fn) continue;
+    const params = orDefault(pget(pin, "params"), {});
+    let mode = pyStr(pget(params, "mode"));
+    if (fn.includes("PWM")) mode = "pwm";
+    else if (fn.includes("_TX")) mode = "tx";
+    else if (fn.includes("_RX")) mode = "rx";
+    table.set(fn, mode);
+  }
+  return table;
+}
+
+/** 平台 `tab3`：已定义变量 + 系统变量（#volume#system / #adc# / #period# / #times#）。 */
+function buildVarNameSet(bl: any, pinTable: Map<string, string>): Set<string> {
+  const set = new Set<string>(["#volume#system"]);
+  for (const v of pyIter(orDefault(pget(bl, "var_config"), []))) {
+    if (!isDict(v)) continue;
+    const name = pyStr(pget(v, "name"));
+    if (name) set.add(name);
+  }
+  for (const [fn, mode] of pinTable) {
+    if (mode === "adc_in") set.add(`#adc#${fn}`);
+    if (mode === "pulse_in") {
+      set.add(`#period#${fn}`);
+      set.add(`#times#${fn}`);
+    }
+  }
+  return set;
+}
+
+/** 平台 `tab2`：唤醒词 + 命令词 + 自学习词 + 导航词 + 防误识别词 + 退出命令。 */
+function buildWordSet(bl: any): Set<string> {
+  const set = new Set<string>();
+  const wake = orDefault(pget(bl, "wakeup"), {});
+  for (const w of pyIter(orDefault(pget(wake, "wakeupWord"), []))) {
+    const word = pyStr(pget(w, "word"));
+    if (word.trim()) set.add(word);
+  }
+
+  const cmd = orDefault(pget(bl, "cmd"), {});
+  for (const c of pyIter(orDefault(pget(cmd, "cmdWord"), []))) {
+    if (!isDict(c) || !pyTruthy(pget(c, "isCMD"))) continue;
+    for (const w of splitWords(pget(c, "word"))) set.add(w);
+  }
+
+  const st = orDefault(pget(bl, "study_config"), {});
+  if (isOpenFlag(pget(st, "open"))) {
+    for (const a of pyIter(orDefault(pget(st, "actions"), []))) {
+      if (!isDict(a)) continue;
+      for (const w of splitWords(pget(a, "word"))) set.add(w);
+      const action = pyStr(pget(a, "action"));
+      if (action === "startStuCmd") {
+        for (const rs of pyIter(orDefault(pget(a, "replys"), []))) {
+          for (const w of splitWords(pget(rs, "word"))) set.add(w);
+        }
+      }
+      if (action === "(CWSL_REGISTRATION_CMD)") {
+        for (const c of pyIter(orDefault(pget(a, "cmds"), []))) {
+          for (const w of splitWords(pget(c, "word"))) set.add(w);
+        }
+      }
+    }
+  }
+
+  const hp = orDefault(pget(bl, "help_config"), {});
+  if (isOpenFlag(pget(hp, "open"))) {
+    for (const a of pyIter(orDefault(pget(hp, "actions"), []))) {
+      for (const w of splitWords(pget(a, "word"))) set.add(w);
+    }
+  }
+
+  const cmdWrong = orDefault(pget(cmd, "cmdWrong"), {});
+  for (const w of splitWords(pget(cmdWrong, "word"))) set.add(w);
+
+  const other = orDefault(pget(bl, "other_config"), {});
+  for (const w of pyIter(orDefault(pget(other, "exitCmd"), []))) {
+    const word = pyStr(w);
+    if (word) set.add(word);
+  }
+  return set;
+}
+
+/** 平台 `mainTrigTab`：行为名 -> 最后一个非 condition 触发方式。 */
+function buildMainTriggerMap(cmd: any): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const c of pyIter(orDefault(pget(cmd, "cmdWord"), []))) {
+    if (!isDict(c)) continue;
+    const action = pyStr(pget(c, "action"));
+    let main = "";
+    for (const t of pyIter(orDefault(pget(c, "trigger"), []))) {
+      if (t !== "condition") main = pyStr(t);
+    }
+    if (action) map.set(action, main);
+  }
+  map.set("wakeup_uni", "cmd");
+  return map;
+}
+
+function buildCommandCount(bl: any): { cmdWordCount: number; allWordCount: number } {
+  const wake = orDefault(pget(bl, "wakeup"), {});
+  const wakeupWords: string[] = [];
+  for (const w of pyIter(orDefault(pget(wake, "wakeupWord"), []))) {
+    const word = pyStr(pget(w, "word"));
+    if (word.trim()) wakeupWords.push(word);
+  }
+
+  const cmd = orDefault(pget(bl, "cmd"), {});
+  const cmdWords = new Set<string>();
+  for (const c of pyIter(orDefault(pget(cmd, "cmdWord"), []))) {
+    if (!isDict(c) || !pyTruthy(pget(c, "isCMD"))) continue;
+    for (const w of splitWords(pget(c, "word"))) cmdWords.add(w);
+  }
+  const wakeSet = new Set(wakeupWords);
+  const cmdWordCount = new Set<string>([...wakeupWords, ...cmdWords]).size - wakeSet.size;
+
+  const all = new Set<string>([...wakeupWords, ...cmdWords]);
+  const wrong = orDefault(pget(cmd, "cmdWrong"), {});
+  for (const w of splitWords(pget(wrong, "word"))) all.add(w);
+
+  const st = orDefault(pget(bl, "study_config"), {});
+  if (isOpenFlag(pget(st, "open"))) {
+    for (const a of pyIter(orDefault(pget(st, "actions"), []))) {
+      if (!isDict(a)) continue;
+      for (const w of splitWords(pget(a, "word"))) all.add(w);
+      if (pyStr(pget(a, "action")) === "startStuCmd") {
+        for (const rs of pyIter(orDefault(pget(a, "replys"), []))) {
+          for (const w of splitWords(pget(rs, "word"))) all.add(w);
+        }
+      }
+    }
+  }
+
+  const hp = orDefault(pget(bl, "help_config"), {});
+  if (isOpenFlag(pget(hp, "open"))) {
+    for (const a of pyIter(orDefault(pget(hp, "actions"), []))) {
+      for (const w of splitWords(pget(a, "word"))) all.add(w);
+    }
+  }
+
+  const other = orDefault(pget(bl, "other_config"), {});
+  for (const w of pyIter(orDefault(pget(other, "exitCmd"), []))) {
+    const word = pyStr(w);
+    if (word) all.add(word);
+  }
+
+  return { cmdWordCount, allWordCount: all.size };
+}
+
+function totalWordLimit(fam: any, pSystem: string): { max: number; level: "error" | "warn" } | null {
+  if (fam === "yzs") {
+    if (pSystem === "yzs_hb_m1") return { max: 60, level: "error" };
+    // SU-23T / SU-63T 页面的检查配置把 >50 当 error
+    if (pSystem === "yzs_hb_lpro2" || pSystem === "yzs_hb_b_bt") return { max: 50, level: "error" };
+    // SU-03T 等 yzs 页面只在 >150 时告警
+    return { max: 150, level: "warn" };
+  }
+  if (fam === "qytl") {
+    if (
+      ["qytl_ci1301", "qytl_ci1311", "qytl_ci13161", "qytl_ci13241", "qytl_ci13081"].includes(
+        pSystem,
+      )
+    ) {
+      return { max: 100, level: "warn" };
+    }
+    if (pSystem === "qytl_ci1303") return { max: 500, level: "warn" };
+    return { max: 300, level: "warn" };
+  }
+  return null;
+}
+
 export function checkSemantics(
   rep: Report,
   doc: any,
@@ -508,21 +684,58 @@ export function checkSemantics(
     const cmd = orDefault(pget(bl, "cmd"), {});
     const acts = orDefault(pget(bl, "action_config"), []);
     const pins = orDefault(pget(bl, "pin_config"), []);
+    const ext = orDefault(pget(bl, "ext_config"), {});
+    const timerNames = new Set<string>(
+      (Array.isArray(pget(ext, "timers")) ? (pget(ext, "timers") as any[]) : [])
+        .filter(isDict)
+        .map((t: any) => pyStr(pget(t, "name")))
+        .filter(Boolean),
+    );
 
     const pinFuncs = new Set<string>(
       (Array.isArray(pins) ? pins : []).filter(isDict).map((x: any) => pyStr(pget(x, "function"))),
     );
     const rxPorts = new Set<string>([...pinFuncs].filter((f) => f.endsWith("_RX")));
+    const pSystem = pyStr(pget(doc, "_p_system_"));
+
+    // 与平台前端 Cmd*.vue / PinConfig*.vue 一致的上下文：
+    //   pinTable  引脚功能 -> 模式（pwm/tx/rx/out/in/...）
+    //   varNames  tab3：已定义变量 + 系统变量
+    //   wordSet   tab2：唤醒词/命令词/自学习/导航/防误识别/退出命令
+    //   mainTrig  mainTrigTab：行为 -> 最后一个非 condition 触发方式
+    const pinTable = buildPinTable(pins);
+    const ctx = {
+      family: fam,
+      pSystem,
+      lang,
+      pinTable,
+      varNames: buildVarNameSet(bl, pinTable),
+      wordSet: buildWordSet(bl),
+      mainTrig: buildMainTriggerMap(cmd),
+      timerNames,
+      study: orDefault(pget(bl, "study_config"), {}),
+      help: orDefault(pget(bl, "help_config"), {}),
+      irEnabled: pyStr(pget(orDefault(pget(cmd, "irControl"), {}), "irServer")) === "enable",
+      rxFunctions:
+        fam === "qytl"
+          ? ["UART0_RX", "UART1_RX", "UART2_RX"]
+          : pSystem === "yzs_hb_b_bt"
+            ? ["UART1_RX", "UART2_RX"]
+            : pSystem === "yzs_hb_lpro2"
+              ? ["UART0_RX", "UART1_RX"]
+              : ["UART1_RX"],
+    };
 
     // ---- 唤醒词
     checkWakeup(rep, p, wake, lang, cap, lim);
     // ---- 命令词
-    checkCmd(rep, p, cmd, lang, lim);
+    checkCmd(rep, p, cmd, lang, lim, ctx);
     // ---- 行为/控制
     const extraActions = systemActionNames(bl);
-    checkActions(rep, p, acts, cmd, pinFuncs, rxPorts, pins, enumsDict, extraActions);
+    checkActions(rep, p, acts, cmd, pinFuncs, rxPorts, pins, enumsDict, extraActions, timerNames, ctx);
+    if (fam === "yzs" || fam === "qytl") checkPlatformActionRules(rep, p, bl, ctx);
     // ---- 引脚
-    checkPins(rep, p, pins, cap, enumsDict);
+    checkPins(rep, p, pins, cap, enumsDict, ctx);
     // ---- 其它块
     checkSignal(rep, p, orDefault(pget(bl, "signal"), {}), cap, fam, enumsDict, lang);
     checkVoice(rep, p, orDefault(pget(bl, "custom_voice"), {}), lang, cap, fam, enumsDict);
@@ -533,22 +746,16 @@ export function checkSemantics(
     checkOptimize(rep, p, orDefault(pget(bl, "optimize_config"), []));
     checkExt(rep, p, orDefault(pget(bl, "ext_config"), {}));
 
-    // 词表总量（上限随芯片族不同：SU 前端限制 150；CI 由云端训练服务约束，
-    // 线上真实产品出现过 189 条，故这里只告警）
-    const total: any[] = pyIter(orDefault(pget(wake, "wakeupWord"), []))
-      .filter(isDict)
-      .map((x: any) => pget(x, "word"));
-    for (const w of pyIter(orDefault(pget(cmd, "cmdWord"), []))) {
-      if (isDict(w) && pyTruthy(pget(w, "isCMD"))) {
-        total.push(...splitWords(pget(w, "word")));
-      }
+    // 词表总量：按平台各版本页的阈值（SU-23T/63T >50 error；SU-03T >150 warn；CI 分档 warn）
+    const { cmdWordCount, allWordCount } = buildCommandCount(bl);
+    if (cmdWordCount === 0) {
+      rep.error("L2", "M2", p + ".cmd.cmdWord", "未设置有命令词");
     }
-    total.push(...splitWords(pget(orDefault(pget(cmd, "cmdWrong"), {}), "word")));
-    const fam2 = pget(orDefault(cap, {}), "family");
-    if (total.length > lim["total_cmd_max"]) {
-      const msg = `语音指令总数 ${total.length} 超过 ${lim["total_cmd_max"]}`;
-      if (fam2 === "yzs") rep.error("L2", "M3", p, msg);
-      else rep.warn("L2", "M3", p, msg + "（CI 系列该上限由云端训练服务约束，仅提示）");
+    const totalLimit = totalWordLimit(fam, pSystem);
+    if (totalLimit && allWordCount > totalLimit.max) {
+      const msg = `语音指令总数不要超过${totalLimit.max}条，当前有${allWordCount}条`;
+      if (totalLimit.level === "error") rep.error("L2", "M3", p, msg);
+      else rep.warn("L2", "M3", p, msg);
     }
   }
 }
@@ -644,7 +851,7 @@ function checkWakeup(rep: Report, p: string, wake: any, lang: any, cap: any, lim
   });
 }
 
-function checkCmd(rep: Report, p: string, cmd: any, lang: any, lim: any): void {
+function checkCmd(rep: Report, p: string, cmd: any, lang: any, lim: any, ctx: any = {}): void {
   const sens = pget(cmd, "cmdSensitivity");
   if (!(sens === null || sens === "low" || sens === "middle" || sens === "high")) {
     rep.warn("L2", "M0", p + ".cmd.cmdSensitivity", `灵敏度取值异常：${pyRepr(sens)}`);
@@ -679,8 +886,9 @@ function checkCmd(rep: Report, p: string, cmd: any, lang: any, lim: any): void {
       seen.add(a);
     }
     const trig = pget(item, "trigger");
-    if (!Array.isArray(trig) || !trig.length) {
-      rep.warn("L2", "M2", wp + ".trigger", "trigger 缺失，按命令词处理");
+    const mainTriggers = Array.isArray(trig) ? trig.filter((t: any) => t !== "condition") : [];
+    if (!mainTriggers.length) {
+      rep.error("L2", "M2", wp + ".trigger", `行为未选择主触发方式 [行为名：${pyStr(action)}]`);
     }
     const isCmd = pyTruthy(hasKey(item, "isCMD") ? item["isCMD"] : true);
     const w = pyStr(orDefault(pget(item, "word"), ""));
@@ -713,17 +921,22 @@ function checkCmd(rep: Report, p: string, cmd: any, lang: any, lim: any): void {
     rep.error("L2", "M4", p + ".cmd.cmdReply", "cmdReply 必须是数组");
     free = [];
   }
+  const wordSet: Set<string> = ctx.wordSet instanceof Set ? ctx.wordSet : new Set<string>();
   free.forEach((f: any, j: number) => {
-    if (!allWords.includes(pyStr(f))) {
-      rep.error(
-        "L2",
-        "M4",
-        `${p}.cmd.cmdReply[${j}]`,
-        `免唤醒词「${pyStr(f)}」不是任何命令词的子串`,
-        "免唤醒词必须出现在某条命令词的 word 里",
-      );
+    const w = pyStr(f).trim();
+    if (!wordSet.has(w)) {
+      rep.error("L2", "M4", `${p}.cmd.cmdReply[${j}]`, `免唤醒命令词未定义 [行为名：${pyStr(f)}]`);
     }
   });
+  const freeLimit = ctx.family === "yzs" ? 10 : 20;
+  if (pyIter(wake).length + free.length > freeLimit) {
+    rep.error(
+      "L2",
+      "M4",
+      p + ".cmd",
+      `唤醒词+免唤醒命令词的数量不要超过${freeLimit}个`,
+    );
+  }
   const wrong = orDefault(pget(orDefault(pget(cmd, "cmdWrong"), {}), "word"), "");
   for (const one of splitWords(wrong)) {
     if (allWords.includes(one)) {
@@ -745,6 +958,8 @@ function checkActions(
   pins: any,
   enumsDict: any,
   extraActionsIn: any = null,
+  timerNames: Set<string> = new Set<string>(),
+  ctx: any = {},
 ): void {
   if (!Array.isArray(acts)) {
     rep.error("L2", "M8", p + ".action_config", "action_config 必须是数组");
@@ -953,12 +1168,24 @@ function checkActions(
         }
       } else if (tt === "event_in") {
         const ei = orDefault(pget(prm, "event_in"), {});
+        const eventName = pget(ei, "event_name");
         for (const et of pyIter(orDefault(pget(ei, "event_trigger"), []))) {
+          if (eventName === "_TIMER_OUT_") {
+            if (!timerNames.has(pyStr(et))) {
+              rep.error(
+                "L2",
+                "M8",
+                tp + ".params.event_in.event_trigger",
+                `定时器 ${pyStr(et)} 未在 ext_config.timers 声明`,
+              );
+            }
+            continue;
+          }
           if (inList(et, enumsDict["event_triggers"])) continue;
-          if (TIMER_RE.test(pyStr(et))) continue; // 定时器名（ext_config.timers 中声明）
+          if (timerNames.has(pyStr(et))) continue;
+          if (TIMER_RE.test(pyStr(et))) continue; // 兼容历史数据里按计时器命名的事件触发
           rep.warn("L2", "M8", tp + ".params.event_in.event_trigger", `未知事件触发：${pyStr(et)}`);
         }
-        const eventName = pget(ei, "event_name");
         if (pyTruthy(eventName) && !inList(eventName, enumsDict["event_names"])) {
           rep.warn("L2", "M8", tp + ".params.event_in.event_name", `未知事件名：${pyStr(eventName)}`);
         }
@@ -1027,12 +1254,56 @@ function checkActions(
         }
       } else if (at === "sys_set") {
         const opr = pget(prm, "sys_opr");
+        // 平台「检查配置」只校验空值和特定组合，不做全局 sys_opr 白名单；
+        // 这里保留提示但不阻断（否则 SU 的 resetReboot / CI 的 vp_* 会被误拦）。
         if (pyTruthy(opr) && !inList(opr, enumsDict["sys_ops"])) {
-          rep.error("L2", "M11", cp + ".params.sys_opr", `系统动作不在白名单：${pyStr(opr)}`);
+          rep.warn("L2", "M11", cp + ".params.sys_opr", `系统动作不在常见清单：${pyStr(opr)}`);
         }
         const sysType = pget(prm, "sys_type");
         if (pyTruthy(sysType) && !inList(sysType, enumsDict["sys_types"])) {
           rep.warn("L2", "M11", cp + ".params.sys_type", `系统类型非常见值：${pyStr(sysType)}`);
+        }
+        // 平台编译脚本会按字典取 sys_args.arg1/arg2；这里必须拦住数组写法
+        // （生成器曾把 sys_args 默认成 []，固件编译直接 TypeError）。
+        const sysArgs = pget(prm, "sys_args");
+        if (sysArgs !== null && sysArgs !== undefined && !isDict(sysArgs)) {
+          rep.error("L2", "M11", cp + ".params.sys_args", "sys_args 必须是对象（不能是数组）");
+        }
+        const sysArgsDict = isDict(sysArgs) ? sysArgs : {};
+        if (sysType === "timer") {
+          const timerName = pyStr(pget(sysArgsDict, "arg1"));
+          if (!timerName) {
+            rep.error("L2", "M11", cp + ".params.sys_args.arg1", "定时器控制必须指定定时器名（arg1）");
+          } else if (!timerNames.has(timerName)) {
+            rep.error(
+              "L2",
+              "M11",
+              cp + ".params.sys_args.arg1",
+              `定时器 ${timerName} 未在 ext_config.timers 声明`,
+              "在 spec.timers 里声明定时器名，或让定时器控制引用已声明的名字",
+            );
+          }
+          if (opr === "timer_start") {
+            const duration = asInt(pget(sysArgsDict, "arg2"));
+            if (duration === null || duration <= 0) {
+              rep.error(
+                "L2",
+                "M11",
+                cp + ".params.sys_args.arg2",
+                "timer_start 必须填写超时时长 arg2（毫秒）",
+                "spec.timers[].time 填毫秒数；控制项也可用 time 覆盖",
+              );
+            }
+            const mode = pyStr(pget(sysArgsDict, "arg3"));
+            if (mode && !["0", "1", "2"].includes(mode)) {
+              rep.error(
+                "L2",
+                "M11",
+                cp + ".params.sys_args.arg3",
+                `timer_start 的工作模式必须是 0/1/2，当前 ${pyStr(mode)}`,
+              );
+            }
+          }
         }
       } else if (at === "var_set") {
         if (!pyTruthy(pget(prm, "var_name"))) {
@@ -1051,11 +1322,517 @@ function checkActions(
   });
 }
 
-function checkPins(rep: Report, p: string, pins: any, cap: any, enumsDict: any): void {
+function isEmptyValue(v: any): boolean {
+  if (v === null || v === undefined) return true;
+  if (typeof v === "string" && !v.trim()) return true;
+  if (Array.isArray(v) && v.length === 0) return true;
+  return false;
+}
+
+/** 平台「检查配置」里、生成器主校验未覆盖的高风险规则（SU/CI 通用，按 ctx.family 分支）。 */
+function checkYzsConditionGroup(
+  rep: Report,
+  prefix: string,
+  g: any,
+  params: any,
+  idx: number,
+  pinTable: Map<string, string>,
+  varNames: Set<string>,
+  action: string,
+): void {
+  const ap = `[行为名：${action}]`;
+  if (!Array.isArray(g) || g.length === 0) {
+    rep.error("L2", "M15", prefix, `${prefix}项为空 ${ap}`);
+    return;
+  }
+  const left = pyStr(g[0]);
+  const right = orDefault(pget(params, "cond_right"), []);
+  const row = Array.isArray(right) ? right[idx] : null;
+  const value = isDict(row) ? pget(row, left === "var" ? pyStr(g[1]) : left) : undefined;
+  if (left === "var") {
+    const key = pyStr(g[1]);
+    const exists = varNames.has(key);
+    const rightVarOk = pyStr(g[3]) === "var" ? varNames.has(pyStr(value)) : true;
+    if (!exists || !rightVarOk) {
+      rep.error("L2", "M15", prefix, `${prefix}变量不存在 ${ap}`);
+    }
+    if (isEmptyValue(value)) {
+      rep.error("L2", "M15", prefix, `${prefix}变量值为空 ${ap}`);
+    }
+    return;
+  }
+  const mode = pinTable.get(left);
+  const key = pyStr(g[1]);
+  if (key === "adc") {
+    if (mode !== "adc_in") rep.error("L2", "M15", prefix, `${prefix}ADC错误 ${ap}`);
+    if (isEmptyValue(value)) rep.error("L2", "M15", prefix, `${prefix}ADC值为空 ${ap}`);
+  } else if (key === "duty") {
+    if (mode === undefined || (mode !== "pwm_out" && !left.includes("PWM"))) {
+      rep.error("L2", "M15", prefix, `${prefix}PWM端口错误 ${ap}`);
+    }
+    if (isEmptyValue(value)) rep.error("L2", "M15", prefix, `${prefix}PWM值为空 ${ap}`);
+  } else {
+    if (mode === undefined) rep.error("L2", "M15", prefix, `${prefix}GPIO端口错误 ${ap}`);
+    if (mode === "adc_in") rep.error("L2", "M15", prefix, `${prefix}ADC端口错误 ${ap}`);
+  }
+}
+
+function checkPlatformActionRules(rep: Report, p: string, bl: any, ctx: any): void {
+  const acts = orDefault(pget(bl, "action_config"), []);
+  if (!Array.isArray(acts)) return;
+
+  const pinTable: Map<string, string> = ctx.pinTable instanceof Map ? ctx.pinTable : new Map();
+  const varNames: Set<string> = ctx.varNames instanceof Set ? ctx.varNames : new Set();
+  const wordSet: Set<string> = ctx.wordSet instanceof Set ? ctx.wordSet : new Set();
+  const mainTrig: Map<string, string> = ctx.mainTrig instanceof Map ? ctx.mainTrig : new Map();
+  const study = orDefault(ctx.study, {});
+  const studyOpen = isOpenFlag(pget(study, "open"));
+  const studyActions = pyIter(orDefault(pget(study, "actions"), []));
+  let startStuReplyCount = 0;
+  for (const a of studyActions) {
+    if (isDict(a) && pyStr(pget(a, "action")) === "startStuCmd") {
+      const replys = pget(a, "replys");
+      startStuReplyCount = Array.isArray(replys) ? replys.length : 0;
+    }
+  }
+  const help = orDefault(ctx.help, {});
+  const helpOpen = isOpenFlag(pget(help, "open"));
+  const helpCount = pyIter(orDefault(pget(help, "actions"), [])).length;
+
+  const actionMap = new Map<string, any>();
+  for (const a of acts) {
+    if (isDict(a)) actionMap.set(pyStr(pget(a, "action")), a);
+  }
+
+  acts.forEach((act: any, j: number) => {
+    if (!isDict(act)) return;
+    const action = pyStr(pget(act, "action"));
+    const ap = `${p}.action_config[${j}]`;
+    const trigs = orDefault(pget(act, "trigger_items"), []);
+    const ctrls = orDefault(pget(act, "ctrl_items"), []);
+    const main = mainTrig.get(action) ?? "";
+    let hasMain = main === "cmd";
+
+    const uartArgs = new Set<string>();
+    if (Array.isArray(trigs)) {
+      trigs.forEach((t: any, k: number) => {
+        if (!isDict(t)) return;
+        const tt = pyStr(pget(t, "triggerType"));
+        const prm = orDefault(pget(t, "params"), {});
+        const tp = `${ap}.trigger_items[${k}]`;
+        if (tt !== "condition" && tt !== "cmd" && tt !== main) {
+          rep.error("L2", "M15", tp, `行为控制详情触发方式配置错误 [行为名：${action}]`);
+        }
+        if (tt !== "condition" && tt === main) hasMain = true;
+
+        if (tt === "gpio_in") {
+          const gi = orDefault(pget(prm, "gpio_in"), []);
+          if (!Array.isArray(gi) || gi.length === 0 || !Array.isArray(gi[0]) || gi[0].length === 0) {
+            rep.error("L2", "M15", tp, `行为控制详情GPIO触发为空 [行为名：${action}]`);
+          } else if (pinTable.get(pyStr(gi[0][0])) !== "in") {
+            rep.error("L2", "M15", tp, `行为控制详情GPIO触发端口错误 [行为名：${action}]`);
+          }
+        } else if (tt === "uart_in") {
+          const ui = orDefault(pget(prm, "uart_in"), {});
+          const seen = new Set<string>();
+          for (const q of pyIter(orDefault(pget(ui, "param"), []))) {
+            if (!isDict(q)) continue;
+            const name = pyStr(pget(q, "name"));
+            if (!name || !CNAME_RE.test(name)) {
+              rep.error("L2", "M15", tp, `行为控制详情串口触发参数错误 [行为名：${action}]`);
+            }
+            if (!pyTruthy(pget(q, "type"))) {
+              rep.error("L2", "M15", tp, `行为控制详情串口触发参数类型为空 [行为名：${action}]`);
+            }
+            if (name) {
+              if (seen.has(name)) {
+                rep.error("L2", "M15", tp, `行为控制详情串口触发参数重复 [行为名：${action}]`);
+              }
+              seen.add(name);
+              uartArgs.add(name);
+            }
+          }
+        } else if (tt === "adc_in") {
+          for (const ad of pyIter(orDefault(pget(prm, "adc_in"), []))) {
+            if (!isDict(ad)) continue;
+            if (pinTable.get(pyStr(pget(ad, "function"))) !== "adc_in") {
+              rep.error("L2", "M15", tp, `行为控制详情ADC触发端口错误 [行为名：${action}]`);
+            }
+            if (isEmptyValue(pget(ad, "value"))) {
+              rep.error("L2", "M15", tp, `行为控制详情ADC触发值为空 [行为名：${action}]`);
+            }
+          }
+        } else if (tt === "pulse_in") {
+          const pi = orDefault(pget(prm, "pulse_in"), {});
+          if (pinTable.get(pyStr(pget(pi, "function"))) !== "pulse_in") {
+            rep.error("L2", "M15", tp, `行为控制详情脉冲触发端口错误 [行为名：${action}]`);
+          }
+          if (isEmptyValue(pget(pi, "period"))) {
+            rep.error("L2", "M15", tp, `行为控制详情脉冲触发周期为空 [行为名：${action}]`);
+          }
+          if (isEmptyValue(pget(pi, "times"))) {
+            rep.error("L2", "M15", tp, `行为控制详情脉冲触发次数为空 [行为名：${action}]`);
+          }
+        } else if (tt === "event_in") {
+          const ei = orDefault(pget(prm, "event_in"), {});
+          if (!pyTruthy(pget(ei, "event_name"))) {
+            rep.error("L2", "M15", tp, `行为控制详情事件触发为空 [行为名：${action}]`);
+          }
+        } else if (tt === "condition") {
+          const groups = orDefault(pget(prm, "condition"), []);
+          if (Array.isArray(groups)) {
+            groups.forEach((g: any, idx: number) => {
+              checkYzsConditionGroup(
+                rep,
+                "行为控制详情附加条件",
+                g,
+                prm,
+                idx,
+                pinTable,
+                varNames,
+                action,
+              );
+            });
+          }
+        }
+      });
+    }
+    if (!hasMain) {
+      rep.error("L2", "M15", ap, `行为控制详情没有添加主触发 [行为名：${action}]`);
+    }
+
+    if (!Array.isArray(ctrls)) return;
+    ctrls.forEach((c: any, k: number) => {
+      if (!isDict(c)) return;
+      const cp = `${ap}.ctrl_items[${k}]`;
+      const at = pyStr(pget(c, "actionType"));
+      const prm = orDefault(pget(c, "params"), {});
+      if (pyStr(pget(c, "is_condition")) === "1") {
+        const groups = orDefault(pget(prm, "condition"), []);
+        if (Array.isArray(groups)) {
+          groups.forEach((g: any, idx: number) => {
+            checkYzsConditionGroup(
+              rep,
+              "行为控制详情执行条件",
+              g,
+              prm,
+              idx,
+              pinTable,
+              varNames,
+              action,
+            );
+          });
+        }
+      }
+
+      if (at === "pin_out") {
+        const fn = pyStr(pget(c, "function"));
+        const cmdv = pyStr(pget(c, "command"));
+        if (!fn) return;
+        const mode = pinTable.get(fn);
+        if (ctx.pSystem === "yzs1" && fn.includes("A28")) {
+          rep.error("L2", "M15", cp, `行为控制详情中控制类型不要使用GPIO_A28 [行为名：${action}]`);
+        }
+        if (!(mode === "out" || mode === "pwm" || mode === "pwm_out" || mode === "tx")) {
+          rep.error("L2", "M15", cp, `行为控制详情执行条件控制类型错误 [行为名：${action}]`);
+        }
+        if (mode === "out" && cmdv === "set" && isEmptyValue(pget(prm, "voltage"))) {
+          rep.error("L2", "M15", cp, `行为控制详情中控制参数不能为空 [行为名：${action}]`);
+        }
+        if (ctx.family === "yzs" && mode === "tx" && cmdv !== "send") {
+          const data = pyStr(pget(prm, "data"));
+          if (!data || !isHexFrame(data)) {
+            rep.error("L2", "M15", cp, `行为控制详情中串口参数不是十六进制数格式 [行为名：${action}]`);
+          }
+        }
+      } else if (at === "play") {
+        const vc = pget(c, "voice_content");
+        if (!Array.isArray(vc) || vc.length === 0) {
+          rep.error("L2", "M15", cp, `行为控制详情中播放语音内容不能为空 [行为名：${action}]`);
+        } else {
+          vc.forEach((seg: any) => {
+            if (!isDict(seg)) return;
+            const value = pyStr(pget(seg, "value"));
+            if (!value.trim()) {
+              rep.error("L2", "M15", cp, `行为控制详情中播放语音内容不能为空 [行为名：${action}]`);
+              return;
+            }
+            const type = pyStr(pget(seg, "type"));
+            if (type === "text") {
+              if (value.includes("|")) {
+                rep.error("L2", "M15", cp, `行为控制详情中播放语音内容不能有| [行为名：${action}]`);
+              }
+              if (hasDigit(value) || badPipe(value)) {
+                rep.error("L2", "M15", cp, `行为控制详情中播放语音内容不能出现阿拉伯数字 [行为名：${action}]`);
+              }
+            } else if (type === "param" && !uartArgs.has(value)) {
+              rep.error("L2", "M15", cp, `行为控制详情中播放语音串口参数错误 [行为名：${action}]`);
+            } else if (type === "var" && !varNames.has(value)) {
+              rep.error("L2", "M15", cp, `行为控制详情中播放语音变量错误 [行为名：${action}]`);
+            }
+          });
+        }
+      } else if (at === "var_set") {
+        const name = pyStr(pget(prm, "var_name"));
+        if (!name) {
+          rep.error("L2", "M15", cp, `行为控制详情中变量设置的变量名为空 [行为名：${action}]`);
+        } else if (!varNames.has(name)) {
+          rep.error("L2", "M15", cp, `行为控制详情中变量设置的变量名错误 [行为名：${action}]`);
+        }
+        if (!pyTruthy(pget(prm, "var_opr"))) {
+          rep.error("L2", "M15", cp, `行为控制详情中变量设置的操作为空 [行为名：${action}]`);
+        }
+        const mode = pyStr(pget(prm, "var_mode"));
+        if (!mode) {
+          rep.error("L2", "M15", cp, `行为控制详情中变量设置的模式为空 [行为名：${action}]`);
+        } else if (mode === "param") {
+          const pv = pyStr(pget(prm, "var_param"));
+          if (!pv) {
+            rep.error("L2", "M15", cp, `行为控制详情中变量设置的串口参数为空 [行为名：${action}]`);
+          } else if (!uartArgs.has(pv)) {
+            rep.error("L2", "M15", cp, `行为控制详情中变量设置的串口参数错误 [行为名：${action}]`);
+          }
+        } else if (mode === "var") {
+          const vv = pyStr(pget(prm, "var_var"));
+          if (!vv) {
+            rep.error("L2", "M15", cp, `行为控制详情中变量设置的来源变量为空 [行为名：${action}]`);
+          } else if (!varNames.has(vv)) {
+            rep.error("L2", "M15", cp, `行为控制详情中变量设置的来源变量错误 [行为名：${action}]`);
+          }
+        }
+      } else if (at === "sys_set") {
+        const sysType = pyStr(pget(prm, "sys_type"));
+        const opr = pyStr(pget(prm, "sys_opr"));
+        const args = isDict(pget(prm, "sys_args")) ? pget(prm, "sys_args") : {};
+        if (!sysType) {
+          rep.error("L2", "M15", cp, `行为控制详情中系统设置的类型为空 [行为名：${action}]`);
+        }
+        if (!opr) {
+          rep.error("L2", "M15", cp, `行为控制详情中系统设置的操作为空 [行为名：${action}]`);
+        }
+        if (opr === "user_asr_word_enable" || opr === "user_asr_word_disable") {
+          const word = pyStr(pget(args, "arg1"));
+          if (!word) {
+            rep.error("L2", "M15", cp, `行为控制详情中系统设置的参数为空 [行为名：${action}]`);
+          } else if (!wordSet.has(word)) {
+            rep.error("L2", "M15", cp, `行为控制详情中系统设置的参数错误 [行为名：${action}]`);
+          }
+        }
+        if (ctx.family === "qytl") {
+          if (
+            [
+              "user_asr_vp_delete",
+              "user_asr_vp_total",
+              "user_asr_vp_rec_id",
+              "user_asr_vp_reg_id",
+              "user_asr_doa_get",
+              "user_get_voc_db_value",
+            ].includes(opr)
+          ) {
+            const v = pyStr(pget(args, "arg1"));
+            if (!v) {
+              rep.error("L2", "M15", cp, `行为控制详情中系统设置的变量为空 [行为名：${action}]`);
+            } else if (!varNames.has(v)) {
+              rep.error("L2", "M15", cp, `行为控制详情中系统设置的变量错误 [行为名：${action}]`);
+            }
+          }
+          if (
+            ["user_set_voc_db_enable", "user_set_voc_db_disable", "user_get_voc_db_value"].includes(opr)
+          ) {
+            const dnn = asInt(pget(orDefault(pget(bl, "signal"), {}), "dnn_level"));
+            if (dnn !== 2) {
+              rep.error("L2", "M15", cp, `行为控制详情中系统设置的操作不支持 [行为名：${action}]`);
+            }
+          }
+        }
+        if (sysType === "process" && opr === "goto_action") {
+          const target = pyStr(pget(args, "arg1"));
+          if (!target) {
+            rep.error("L2", "M15", cp, `行为控制详情中系统设置的参数为空 [行为名：${action}]`);
+          } else if (actionMap.has(target)) {
+            if (target === action) {
+              rep.error(
+                "L2",
+                "M15",
+                cp,
+                `行为控制详情中系统设置的跳转行为[${target}]不能为自身 [行为名：${action}]`,
+              );
+            } else {
+              const targetAct = actionMap.get(target);
+              const targetCtrls = pget(targetAct, "ctrl_items");
+              if (!Array.isArray(targetCtrls) || targetCtrls.length === 0) {
+                rep.error(
+                  "L2",
+                  "M15",
+                  cp,
+                  `行为控制详情的系统设置中，不能将无任何控制的行为[${target}]作为跳转行为 [行为名：${action}]`,
+                );
+              }
+            }
+          } else {
+            let ok = false;
+            if (target.startsWith("stuCmd_jx_")) {
+              const n = Number(target.slice("stuCmd_jx_".length));
+              ok = studyOpen && Number.isFinite(n) && n < startStuReplyCount;
+            } else if (target.startsWith("h_e_l_p_jx_")) {
+              const n = Number(target.slice("h_e_l_p_jx_".length));
+              ok = helpOpen && Number.isFinite(n) && n < helpCount;
+            } else {
+              ok = studyOpen && studyActions.some((a: any) => pyStr(pget(a, "action")) === target);
+            }
+            if (!ok) {
+              rep.error(
+                "L2",
+                "M15",
+                cp,
+                `行为控制详情中系统设置的跳转行为[${target}]不存在 [行为名：${action}]`,
+              );
+            }
+          }
+        }
+      } else if (at === "ir_control") {
+        if (ctx.family !== "qytl") {
+          rep.error("L2", "M15", cp, `行为控制详情控制方式错误 [行为名：${action}]`);
+        } else {
+          const command = pyStr(pget(c, "command"));
+          if (command === "ir_macth" && isEmptyValue(pget(prm, "device"))) {
+            rep.error("L2", "M15", cp, `行为控制详情的红外控制中，匹配的设备为空 [行为名：${action}]`);
+          }
+          if (command === "ir_send") {
+            const key = pget(prm, "send_ir_key");
+            if (key === null || key === undefined || pyStr(key) === "-1" || pyStr(key) === "") {
+              rep.error("L2", "M15", cp, `行为控制详情的红外控制中，发送的命令为空 [行为名：${action}]`);
+            }
+          }
+          if (command === "ir_one_study") {
+            const key = pget(prm, "study_key");
+            if (key === null || key === undefined || pyStr(key) === "-1" || pyStr(key) === "") {
+              rep.error("L2", "M15", cp, `行为控制详情的红外控制中，单学习的命令为空 [行为名：${action}]`);
+            }
+          }
+          if (command === "ir_more_study") {
+            const dev = pget(prm, "device_study");
+            if (dev === null || dev === undefined || pyStr(dev) === "-1" || pyStr(dev) === "") {
+              rep.error("L2", "M15", cp, `行为控制详情的红外控制中，连续学习的设备为空 [行为名：${action}]`);
+            }
+          }
+          if (command === "ir_nec_study") {
+            const nec = pget(prm, "nec");
+            if (!Array.isArray(nec) || nec.length !== 4) {
+              rep.error("L2", "M15", cp, `行为控制详情的红外控制中，nec学习的变量不是4个 [行为名：${action}]`);
+            }
+          }
+        }
+      }
+    });
+  });
+
+  // qytl：红外开关打开时的设备列表 / 引脚检查
+  if (ctx.family === "qytl" && ctx.irEnabled) {
+    const pins = orDefault(pget(bl, "pin_config"), []);
+    const funcs = new Set(pyIter(pins).filter(isDict).map((x: any) => pyStr(pget(x, "function"))));
+    if (!funcs.has("IR_TX")) {
+      rep.error("L2", "M15", p + ".pin_config", "IR_TX引脚未配置");
+    }
+    if (!funcs.has("IR_RX")) {
+      rep.error("L2", "M15", p + ".pin_config", "IR_RX引脚未配置");
+    }
+    const ir = orDefault(pget(orDefault(pget(bl, "cmd"), {}), "irControl"), {});
+    const learn = orDefault(pget(ir, "ir_macth_learn"), {});
+    const data = orDefault(pget(ir, "ir_data"), {});
+    const sendNames = pget(ir, "ir_send_name");
+    const empty =
+      pyIter(orDefault(pget(learn, "device_macth"), [])).length === 0 &&
+      pyIter(orDefault(pget(learn, "device_learn"), [])).length === 0 &&
+      pyIter(orDefault(pget(data, "air_device"), [])).length === 0 &&
+      !pyTruthy(pget(data, "others_device")) &&
+      pyIter(orDefault(sendNames, [])).length === 0;
+    if (empty) {
+      rep.error("L2", "M15", p + ".cmd.irControl", "红外控制开关已打开，但设备列表为空，请添加红外设备");
+    }
+  }
+
+  // 自学习 / 语音导航的文本规则（平台 Cmd*.validate 与主校验共用 check.js）
+  const lang = ctx.lang || "cn";
+  if (studyOpen) {
+    const cmdActions = new Set<string>();
+    for (const c of pyIter(orDefault(pget(orDefault(pget(bl, "cmd"), {}), "cmdWord"), []))) {
+      if (isDict(c)) cmdActions.add(pyStr(pget(c, "action")));
+    }
+    studyActions.forEach((a: any) => {
+      if (!isDict(a)) return;
+      const word = pyStr(pget(a, "word"));
+      if (!word.trim() || hasDigit(word) || badPipe(word)) {
+        rep.error("L2", "M15", p + ".study_config", `自学习命令词格式错误 [行为名：${word}]`);
+      }
+      for (const rs of pyIter(orDefault(pget(a, "replys"), []))) {
+        const reply = pyStr(pget(rs, "reply"));
+        if (!reply.trim() || hasDigit(reply) || reply.includes("|")) {
+          rep.error("L2", "M15", p + ".study_config", `自学习回复语格式错误 [行为名：${reply}]`);
+        }
+      }
+      if (pyStr(pget(a, "action")) === "startStuCmd") {
+        for (const rs of pyIter(orDefault(pget(a, "replys"), []))) {
+          const target = pyStr(pget(rs, "action"));
+          if (target && !cmdActions.has(target)) {
+            rep.error("L2", "M15", p + ".study_config", `自学习行为不存在 [行为名：${target}]`);
+          }
+          const rw = pyStr(pget(rs, "word"));
+          if (!rw.trim() || hasDigit(rw) || badPipe(rw)) {
+            rep.error("L2", "M15", p + ".study_config", `自学习命令词格式错误 [行为名：${rw}]`);
+          }
+        }
+      }
+      // qytl 用 (CWSL_REGISTRATION_CMD)，检查 cmds[].action 必须是命令词行为
+      if (pyStr(pget(a, "action")) === "(CWSL_REGISTRATION_CMD)") {
+        for (const c of pyIter(orDefault(pget(a, "cmds"), []))) {
+          const target = pyStr(pget(c, "action"));
+          const cmdItem = pyIter(orDefault(pget(orDefault(pget(bl, "cmd"), {}), "cmdWord"), []))
+            .filter(isDict)
+            .find((x: any) => pyStr(pget(x, "action")) === target);
+          if (!cmdItem || !pyIter(orDefault(pget(cmdItem, "trigger"), [])).includes("cmd")) {
+            rep.error(
+              "L2",
+              "M15",
+              p + ".study_config",
+              `自学习行为触发方式不正确必须是命令词[行为名：${target}]`,
+            );
+          }
+        }
+      }
+    });
+  }
+  if (helpOpen) {
+    for (const a of pyIter(orDefault(pget(help, "actions"), []))) {
+      if (!isDict(a)) continue;
+      const word = pyStr(pget(a, "word"));
+      if (!word.trim() || hasDigit(word) || badPipe(word)) {
+        rep.error("L2", "M15", p + ".help_config", `语音导航命令词格式错误 [行为名：${word}]`);
+      }
+      for (const key of ["head", "foot"]) {
+        const text = pyStr(pget(a, key));
+        if (!text.trim() || hasDigit(text) || badPipe(text)) {
+          rep.error("L2", "M15", p + ".help_config", `语音导航${key}格式错误 [行为名：${text}]`);
+        }
+      }
+      for (const c of pyIter(orDefault(pget(a, "cmds"), []))) {
+        const cw = pyStr(pget(c, "word"));
+        if (!cw.trim() || hasDigit(cw) || badPipe(cw)) {
+          rep.error("L2", "M15", p + ".help_config", `语音导航指令播报格式错误 [行为名：${cw}]`);
+        }
+      }
+    }
+  }
+}
+
+function checkPins(rep: Report, p: string, pins: any, cap: any, enumsDict: any, ctx: any = {}): void {
   if (!Array.isArray(pins) || !pins.length) {
     rep.error("L2", "M12", p + ".pin_config", "pin_config 不能为空");
     return;
   }
+  const rxFunctions: string[] = Array.isArray(ctx.rxFunctions)
+    ? ctx.rxFunctions
+    : ["UART0_RX", "UART1_RX", "UART2_RX"];
   const seenPin = new Map<string, boolean>();
   const seenFunc = new Map<string, string>();
   pins.forEach((pin: any, j: number) => {
@@ -1087,16 +1864,16 @@ function checkPins(rep: Report, p: string, pins: any, cap: any, enumsDict: any):
       return;
     }
     if (fn.endsWith("_RX")) {
-      for (const k of ["rx_mode", "rx_head", "rx_foot"]) {
-        if (!hasKey(prm, k)) {
-          rep.warn("L2", "M12", `${pp}.params.${k}`, `RX 缺少 ${k}`);
+      // 平台只在 rx_mode=="1"（配置格式）时校验帧头/帧尾，且不同模组只查各自的 RX 口
+      if (rxFunctions.includes(fn) && pyStr(pget(prm, "rx_mode")) === "1") {
+        const head = pyStr(pget(prm, "rx_head"));
+        const foot = pyStr(pget(prm, "rx_foot"));
+        if (!head || !isHexFrame(head)) {
+          rep.error("L2", "M12", pp + ".params.rx_head", `${fn}帧头不是十六进制：${pyRepr(head)}`);
         }
-      }
-      if (!isHexFrame(pget(prm, "rx_head"))) {
-        rep.error("L2", "M12", pp + ".params.rx_head", `帧头不是十六进制：${pyRepr(pget(prm, "rx_head"))}`);
-      }
-      if (!isHexFrame(pget(prm, "rx_foot"))) {
-        rep.error("L2", "M12", pp + ".params.rx_foot", `帧尾不是十六进制：${pyRepr(pget(prm, "rx_foot"))}`);
+        if (!foot || !isHexFrame(foot)) {
+          rep.warn("L2", "M12", pp + ".params.rx_foot", `${fn}帧尾不是十六进制：${pyRepr(foot)}`);
+        }
       }
     }
     if (fn.endsWith("_TX")) {
@@ -1216,11 +1993,11 @@ function checkSignal(
         }
         const mlang = pget(model, "lang");
         if (pyTruthy(mlang) && pyTruthy(lang) && mlang !== lang) {
-          rep.warn(
+          rep.error(
             "L2",
             "M18",
             `${p}.signal.ACmodel`,
-            `声学模型语言 ${pyStr(mlang)} 与产品语言 ${pyStr(lang)} 不一致`,
+            `应用场景模型${pyStr(pget(sig, "ACmodel"))}错误，请重新选择（模型语言 ${pyStr(mlang)} 与产品语言 ${pyStr(lang)} 不一致）`,
           );
         }
       }
@@ -1503,6 +2280,28 @@ function checkExt(rep: Report, p: string, ext: any): void {
   if ("timers" in ext && !Array.isArray(ext["timers"])) {
     rep.error("L2", "M13", p + ".ext_config.timers", "timers 必须是数组");
   }
+  if (Array.isArray(ext["timers"])) {
+    const seen = new Set<string>();
+    ext["timers"].forEach((t: any, i: number) => {
+      if (!isDict(t) || !pyTruthy(pget(t, "name"))) {
+        rep.error("L2", "M13", `${p}.ext_config.timers[${i}].name`, "定时器缺少 name");
+        return;
+      }
+      const name = pyStr(pget(t, "name"));
+      if (!CNAME_RE.test(name)) {
+        rep.error(
+          "L2",
+          "M13",
+          `${p}.ext_config.timers[${i}].name`,
+          `定时器名必须满足 C 变量名规则（字母/数字/下划线，首字符为字母）：${name}`,
+        );
+      }
+      if (seen.has(name)) {
+        rep.error("L2", "M13", `${p}.ext_config.timers[${i}].name`, `定时器名重复：${name}`);
+      }
+      seen.add(name);
+    });
+  }
 }
 
 // --------------------------------------------------------------------- L3
@@ -1570,13 +2369,23 @@ export function checkCompileContract(
     // FirmwareH::downModelFile 只在 comm_config.protocol_ids 存在时才写入该键。
     const rawComm = pget(ver, "comm_config");
     if (rawComm === null) {
-      rep.error(
-        "L3",
-        "L37",
-        p + ".comm_config",
-        "缺少 comm_config，编译期 model.json 会没有 _protocols_ 键",
-        '补上 "{\\"protocol_ids\\":[]}"',
-      );
+      // 平台「检查配置」不校验 comm_config；qytl 编译链会读 _protocols_，其它族旧版本没有也能构建。
+      if (fam === "qytl") {
+        rep.error(
+          "L3",
+          "L37",
+          p + ".comm_config",
+          "缺少 comm_config，编译期 model.json 会没有 _protocols_ 键",
+          '补上 "{\\"protocol_ids\\":[]}"',
+        );
+      } else {
+        rep.warn(
+          "L3",
+          "L37",
+          p + ".comm_config",
+          "缺少 comm_config（平台检查不要求；建议补 protocol_ids 空数组）",
+        );
+      }
     } else {
       let comm = pget(bl, "comm_config");
       if (comm === null) {

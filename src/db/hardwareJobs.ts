@@ -23,6 +23,8 @@ export interface HardwareJobRow {
   kind: HardwareJobKind;
   prompt: string | null;
   instruction: string | null;
+  /** 本次任务使用的模型标识；历史任务可能为空（回退硬件场景默认模型） */
+  model_name: string | null;
   status: HardwareJobStatus;
   phase: string | null;
   error: string | null;
@@ -42,6 +44,7 @@ export async function ensureHardwareJobsTable(): Promise<void> {
       kind ENUM('generate','revise','preview') NOT NULL DEFAULT 'generate' COMMENT '任务类型',
       prompt MEDIUMTEXT NULL COMMENT '生成提示词',
       instruction TEXT NULL COMMENT '修改指令（kind=revise）',
+      model_name VARCHAR(100) NULL COMMENT '本次任务使用的模型标识',
       status ENUM('queued','running','succeeded','failed','cancelled') NOT NULL DEFAULT 'queued' COMMENT '任务状态',
       phase VARCHAR(60) NULL COMMENT '当前阶段：spec/catalog/reference/generate/save',
       error VARCHAR(1000) NULL COMMENT '失败原因',
@@ -132,11 +135,13 @@ export async function createHardwareJob(input: {
   kind: HardwareJobKind;
   prompt: string;
   instruction?: string | null;
+  /** 用户为本次任务选择的模型标识；null/未传时执行阶段回退硬件场景默认模型 */
+  model?: string | null;
 }): Promise<HardwareJobRow> {
   const [result] = await getPool().execute<ResultSetHeader>(
     `INSERT INTO hardware_generation_jobs
-       (user_id, project_id, conversation_id, kind, prompt, instruction)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+       (user_id, project_id, conversation_id, kind, prompt, instruction, model_name)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
     [
       input.userId,
       input.projectId,
@@ -144,6 +149,7 @@ export async function createHardwareJob(input: {
       input.kind,
       input.prompt,
       input.instruction ?? null,
+      input.model?.trim() || null,
     ],
   );
   const job = await getHardwareJob(result.insertId);

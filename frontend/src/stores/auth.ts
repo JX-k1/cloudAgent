@@ -7,9 +7,12 @@ import {
   apiRegister,
   apiAdminLogin,
   apiUpdateProfile,
+  apiUploadAvatar,
+  apiRemoveAvatar,
   type UpdateProfileInput,
 } from "@/api/auth";
 import { IS_ADMIN_KEY, TOKEN_KEY } from "@/config";
+import { useModelStore } from "@/stores/models";
 import type { AuthUser } from "@/types";
 
 export const useAuthStore = defineStore("auth", () => {
@@ -42,6 +45,7 @@ export const useAuthStore = defineStore("auth", () => {
       username: res.username,
       phone: res.phone,
       isAdmin: res.isAdmin,
+      avatarUrl: res.avatarUrl ?? null,
     };
     return user.value;
   }
@@ -59,6 +63,7 @@ export const useAuthStore = defineStore("auth", () => {
       username: res.username,
       phone: res.phone,
       isAdmin: res.isAdmin,
+      avatarUrl: res.avatarUrl ?? null,
     };
     return user.value;
   }
@@ -71,6 +76,7 @@ export const useAuthStore = defineStore("auth", () => {
       username: res.username,
       phone: res.phone,
       isAdmin: true,
+      avatarUrl: res.avatarUrl ?? null,
     };
     return user.value;
   }
@@ -91,12 +97,26 @@ export const useAuthStore = defineStore("auth", () => {
     }
   }
 
+  /** 上传头像（前端已裁好 256×256），成功后立即更新局部状态，头部菜单同步刷新 */
+  async function uploadAvatar(dataUrl: string): Promise<string | null> {
+    const { avatarUrl } = await apiUploadAvatar(dataUrl);
+    if (user.value) user.value = { ...user.value, avatarUrl };
+    return avatarUrl ?? null;
+  }
+
+  async function removeAvatar(): Promise<void> {
+    await apiRemoveAvatar();
+    if (user.value) user.value = { ...user.value, avatarUrl: null };
+  }
+
   function clear() {
     token.value = null;
     user.value = null;
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(IS_ADMIN_KEY);
+    // 模型选择按用户保存在服务端：退出后清掉缓存，换账号不会沿用上一个人的选择
+    useModelStore().reset();
   }
 
-  return { token, user, isAuthed, isAdmin, username, loadMe, login, register, adminLogin, logout, updateProfile, clear, setToken };
+  return { token, user, isAuthed, isAdmin, username, loadMe, login, register, adminLogin, logout, updateProfile, uploadAvatar, removeAvatar, clear, setToken };
 });

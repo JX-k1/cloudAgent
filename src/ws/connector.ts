@@ -1,7 +1,8 @@
 // Outbound connector gateway: devices connect to us, we never dial them.
 //
-// One WebSocketServer per HTTP server path (/ws/connector). The executor
-// gateway keeps /ws/executor; both share the same listener.
+// One WebSocketServer per HTTP server path (/ws/connector). The old Studio
+// executor gateway (/ws/executor, port 3011) has been removed; only this
+// connector listener remains.
 
 import crypto from "node:crypto";
 import { createServer } from "node:http";
@@ -10,6 +11,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import { authenticateDevice, touchDevice } from "../db/edaDevices";
 import type { EdaDeviceRow } from "../db/edaDevices";
 import { logger } from "../logger";
+import { fatalListenHandler } from "../net/ports";
 
 export type ConnectorErrorCode =
   | "DEVICE_OFFLINE"
@@ -293,7 +295,14 @@ export function startConnectorGateway(port: number): Server {
     res.end(JSON.stringify({ error: "not found" }));
   });
 
-  attachConnectorGateway(httpServer);
+  const onListenError = fatalListenHandler({
+    port,
+    label: "KiCad 连接器网关",
+    env: "CONNECTOR_WS_PORT",
+  });
+  const connectorWss = attachConnectorGateway(httpServer);
+  connectorWss.on("error", onListenError);
+  httpServer.on("error", onListenError);
 
   httpServer.listen(port, () => {
     logger.info({ port }, "KiCad 连接器网关已启动");

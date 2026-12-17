@@ -152,3 +152,58 @@ export async function prepareImageUpload(file: File): Promise<PreparedImage> {
     decoded.release();
   }
 }
+
+/** 头像边长：256px 在 2 倍屏上也够清晰，单张约 20–40KB */
+const AVATAR_EDGE = 256;
+
+/**
+ * 头像上传前的本地处理：居中裁成正方形 → 缩到 256×256 → WebP（不支持时 JPEG）。
+ * 头像不需要原始分辨率，统一裁方也让列表/菜单里的圆形头像不变形。
+ */
+export async function prepareAvatarUpload(file: File): Promise<PreparedImage> {
+  if (!ACCEPTED_TYPES.has(file.type)) {
+    throw new Error("仅支持 PNG / JPEG / WebP 图片");
+  }
+  if (!file.size) {
+    throw new Error("图片文件为空，请重新选择");
+  }
+  if (file.size > MAX_SOURCE_BYTES) {
+    throw new Error("图片不能超过 20MB，请先压缩后再上传");
+  }
+
+  const decoded = await decodeImage(file);
+  try {
+    const side = Math.min(decoded.width, decoded.height);
+    if (!side) throw new Error("图片解码失败，请换一张图片");
+    const sourceX = Math.max(0, (decoded.width - side) / 2);
+    const sourceY = Math.max(0, (decoded.height - side) / 2);
+
+    const canvas = document.createElement("canvas");
+    canvas.width = AVATAR_EDGE;
+    canvas.height = AVATAR_EDGE;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("当前浏览器无法处理图片，请换一个浏览器再试");
+    context.imageSmoothingQuality = "high";
+    context.drawImage(
+      decoded.source,
+      sourceX,
+      sourceY,
+      side,
+      side,
+      0,
+      0,
+      AVATAR_EDGE,
+      AVATAR_EDGE,
+    );
+
+    let dataUrl = canvas.toDataURL("image/webp", 0.88);
+    let mime = "image/webp";
+    if (!dataUrl.startsWith("data:image/webp")) {
+      dataUrl = canvas.toDataURL("image/jpeg", 0.88);
+      mime = "image/jpeg";
+    }
+    return { dataUrl, mime, bytes: estimateDataUrlBytes(dataUrl) };
+  } finally {
+    decoded.release();
+  }
+}

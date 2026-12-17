@@ -1,3 +1,6 @@
+import { parseDesignJson, type DesignPartJson } from "./kicadDesignBuild";
+import { readCandidate } from "./kicadPartSearch";
+import { SELECTION_ONLY } from "./designStages";
 // 器件选型：让模型自己调工具（search_parts / get_part）——这是唯一的选型路径。
 //
 // 循环：模型 → tool_calls → 服务端执行（只读本机 KiCad 库）→ ToolMessage → 模型 …
@@ -11,8 +14,12 @@ import {
   type BaseMessage,
 } from "@langchain/core/messages";
 import type { AppConfig } from "../types";
-import { getModelConfigForScopeSync } from "../db/modelConfigs";
-import { createModel, isTransientModelError, tokenCallFromMessage } from "./model";
+import {
+  createModel,
+  isTransientModelError,
+  resolveHardwareModelName,
+  tokenCallFromMessage,
+} from "./model";
 import type { HardwareTokenCall } from "./modelUsage";
 import {
   createPartTools,
@@ -64,13 +71,13 @@ function agentPromptLines(domain: DesignDomain): string[] {
     "",
     "工作方式：",
     "0) 你的第一个动作必须是调用 search_parts——在至少完成一次检索之前，不要输出任何 JSON 或解释；",
-    "1) 把需求拆成需要具体器件的功能块，逐个用 search_parts 检索（每个块 1 次；不限制工具调用次数，但整段选型有时间上限，超时会被中断）；",
-    "2) 命中为空或明显不相关时，换更宽的类别词重搜（INMP441 → MEMS microphone；USB-C → usb receptacle；buck boost → regulator）；",
+    "1) 把需求拆成需要具体器件的功能块，逐个用 search_parts 检索（每个块 1 次；不限制工具调用次数，但整段选型有时间上限，超时会被中断）；提示词末尾给了功能块清单时，清单里每个块都必须落到 parts 里，缺一个都算不合格；",
+    "2) 命中为空或明显不相关时，把具体型号换成更宽的类别词重搜（USB-C → usb receptacle；buck boost → regulator；具体麦克风型号 → MEMS microphone）；",
     "3) 写 pins 前先看 search_parts 是否带了引脚表；没带（大器件）就必须 get_part 拿完整引脚表，不要凭记忆写引脚号；",
     "4) 只用工具返回或下面通用件列表里的 libId，禁止发明器件：模型凭记忆写出的料号（如 L7812CV、AMS1117-3.3）在 KiCad 库里通常不存在，服务端会直接判失败；",
     "5) 收敛后输出一个 JSON 对象（不要再调工具），不要 Markdown、不要解释。",
     "",
-    "输出 JSON 结构：",
+    "选型输出示例（暂不连线）：",
     mains
       ? '{"name":"board-name","board":{"width":50,"height":50,"layers":2,"thickness":1.6,"corner_radius":2,"ground_plane":"GND","margin":3,"mounting_holes":2.2},'
       : '{"name":"board-name","board":{"width":100,"height":80,"layers":2,"thickness":1.6,"corner_radius":2,"ground_plane":"GND","margin":3,"mounting_holes":2.2},',
@@ -78,24 +85,22 @@ function agentPromptLines(domain: DesignDomain): string[] {
       ? ' "power_nets":["+24V","GND","PE"],"net_classes":{"Power":{"nets":["+24V","GND"],"track_width":0.8}},'
       : ' "power_nets":["+5V","VCC","GND"],"net_classes":{"Power":{"nets":["+5V","VCC","+3V3"],"track_width":0.8}},',
     mains
-      ? ' "parts":[{"ref":"U2","libId":"Isolator:PC817","value":"PC817","pins":{"1":"SEC_A","2":"SEC_K","3":"PRI_E","4":"PRI_C"},"nc":[]}]}'
-      : ' "parts":[{"ref":"U1","libId":"RF_Module:ESP32-S3-WROOM-1","value":"ESP32-S3-WROOM-1","pins":{"1":"GND","2":"+3V3"},"nc":["5"]}]}',
+      ? ' "parts":[{"ref":"U2","libId":"Isolator:PC817","value":"PC817"}]}'
+      : ' "parts":[{"ref":"U1","libId":"RF_Module:ESP32-S3-WROOM-1","value":"ESP32-S3-WROOM-1"}]}',
     "",
     "硬性规则：",
-    "- parts 里每个器件只允许 ref / libId / value / pins / nc 五个键，不要写 symbol、footprint、position 等字段；",
-    "- pins 的键必须是该器件真实存在的引脚号，值是网络名；未连接的引脚放进 nc；",
-    "- 每条 net 至少 2 个引脚；",
+    "- 先核对所需信号的可用引脚数量和方向，不在选型阶段接线。",
     mains
       ? "- 电源网用 +24V / +12V / GND / PE 这类真实轨名，不要硬套 +5V/+3V3；"
-      : "- 电源网只用 +5V / VCC / +3V3 / GND；",
+      : "- 电源网按实际输入、稳压、隔离和电芯域分别命名，不得合并不同电源域；",
     mains
       ? "- 需求提到的输入端保护、整流滤波、隔离变压器、光耦反馈、输出整流滤波、L/N/PE 与 24V/GND 端子必须各自落到具体器件上；"
       : "- 需求提到的功能块必须落到具体器件上；电源输入按需求选 2P 端子/排针（Connector_Generic:Conn_01x02）或端子台，需求明确写了 USB 才用 usb receptacle；舵机接口用 servo 接口；",
     mains
       ? "- 板框严格按需求给的上限（如 50x50），不要自动放大；最多 48 个器件；"
-      : "- 器件 ≥28 个时板框用 100x80，否则 80x60；最多 48 个器件；",
+      : "- 用户指定板框优先，未指定时器件 ≥28 个用 100x80，否则 80x60；最多 48 个器件；",
     "- 安装孔不要放进 parts：四角孔写 board.mounting_holes（M2=2.2、M2.5=2.7、M3=3.2，单位 mm，不是孔数量；固定四角各 1 个）；Mechanical:MountingHole 是 0 脚符号，MountingHole:* 是封装不是 symbol，也不要用 Connector_Generic:Conn_01x01 / MK1..MK4 冒充定位孔。",
-    "- 咪头/喇叭/串口按需求走端子、排针、插座外接时（例如「咪头接口使用 PH2.0/2P 端子」），只用 Connector_Generic:Conn_01x02 等通用连接器引出，不要为它们再放麦克风/功放器件；麦克风只有需求明确要数字 MEMS 时才用 Sensor_Audio:*，而且 libId 必须是 search_parts / get_part 实际返回过的（凭记忆写的型号本机多半不存在，例如 Sensor_Audio:ICS-40618 就不在库）；",
+    "- 咪头/喇叭/串口按需求走端子、排针、插座外接时（含「预留…连接通路」「引出」「接口」这类写法，例如「咪头接口使用 PH2.0/2P 端子」），只用 Connector_Generic:Conn_01x02 等通用连接器引出，不要为它们再放麦克风/功放器件；目标模组需要模拟 ECM 时（见末尾模组资料）：板载就在 MIC±/M± 上放一颗带封装的 2 脚 ECM，不板载就用 2P 咪头座（Conn_01x02 接 MIC±/M± 与 GND）引出，两种都算落地；麦克风只有在需求明确写 I2S/MEMS/数字麦克风时才用 Sensor_Audio:*（本机库里的真实符号有 Sensor_Audio:ICS-43434、SPH0645LM4H，libId 必须是 search_parts / get_part 实际返回过的）；凭记忆写的料号本机多数不存在，写错会让整轮选型失败；",
     ...(mains
       ? [
           "- 市电板禁止出现 USB-C / 锂电 / ESP32 等无关器件；",
@@ -120,6 +125,8 @@ export function buildAgentSystemPrompt(
     huaqiuSearch?: boolean;
     /** 目标模组内部已集成的功能：放在提示词末尾，覆盖「麦克风→I2S MEMS」等默认规则 */
     moduleProfile?: ModulePeripheralProfile | null;
+    /** 预规划的功能块清单：逐块检索并落地的硬性检查表 */
+    blocks?: FunctionalBlock[];
   } = {},
 ): string {
   const lines = agentPromptLines(domain);
@@ -132,6 +139,7 @@ export function buildAgentSystemPrompt(
       "- 确定要用时调用 import_part(candidateId)：会下载 KiCad 符号/封装、重建索引并试跑校验，成功返回 libId 和引脚表；",
       "- 每次生成有下载配额（管理后台可配），优先用本机库与通用件，配额留给确实搜不到的器件；",
       "- import_part 返回 libId 后，写 parts 时直接用它，引脚号以返回的引脚表为准。",
+      "- parts 里的 libId 绝不能出现 `huaqiu:` 前缀（那是 networkResults 的 candidateId，不是器件名）；没导入的料要么先 import_part，要么换本机库/通用件。",
       "",
     ];
     lines.splice(anchor >= 0 ? anchor : lines.length, 0, ...extra);
@@ -139,6 +147,11 @@ export function buildAgentSystemPrompt(
   // 模组集成信息放最后：它必须覆盖前面「需求提到麦克风就放 I2S MEMS」的硬规则
   const moduleGuidance = renderModuleGuidance(options.moduleProfile);
   if (moduleGuidance.length) lines.push("", ...moduleGuidance);
+  // 功能块检查表放在最末尾：选型模型不看它就会漏块（真实翻车：规划出 microphone 块，
+  // 选型阶段一次都没检索麦克风，覆盖率校验才发现，修复轮又没有检索工具）。
+  const checklist = renderBlockChecklist(options.blocks);
+  if (checklist) lines.push("", checklist);
+  lines.push(SELECTION_ONLY);
   return lines.join("\n");
 }
 
@@ -298,6 +311,8 @@ export interface AgentOptions {
   domain?: DesignDomain;
   /** 目标模组内部已集成的功能：用于收敛功能块与提示词，避免外围重复设计 */
   moduleProfile?: ModulePeripheralProfile | null;
+  /** 用户选择的硬件设计模型标识；不传则用硬件场景默认模型 */
+  modelName?: string;
   /** 器件选型过程日志：同时打到服务端控制台和硬件任务日志（给用户看） */
   onLog?: (line: string) => void;
   /** 每步模型调用的用量回调：选型超时/失败时也靠它把已消耗的 token 记下来 */
@@ -326,7 +341,7 @@ export const MAX_SEARCH_NUDGES = 2;
 export const MAX_JSON_NUDGES = 2;
 export const JSON_NUDGE_MESSAGE = [
   "请只输出最终设计 JSON：必须以 { 开头、以 } 结尾，不要 Markdown、表格或解释。",
-  '结构示例：{"name":"x","board":{"width":80,"height":60},"power_nets":["+5V","GND"],"parts":[{"ref":"U1","libId":"Real:Part","value":"x","pins":{"1":"GND"},"nc":[]}]}',
+  '结构示例：{"name":"x","board":{"width":80,"height":60},"power_nets":["+5V","GND"],"parts":[{"ref":"U1","libId":"Real:Part","value":"x"}]}',
   "器件只能来自你检索到的候选或通用件；引脚号必须真实存在。",
 ].join("\n");
 
@@ -359,11 +374,10 @@ export async function runPartSelectionAgent(
   requirement: string,
   options: AgentOptions = {},
 ): Promise<AgentRunResult> {
-  const modelConfig = getModelConfigForScopeSync("hardware");
-  if (!modelConfig?.modelName) {
+  const modelName = resolveHardwareModelName(options.modelName);
+  if (!modelName) {
     throw new Error("没有可用的硬件模型，请先在管理后台启用模型");
   }
-  const modelName = modelConfig.modelName;
   // 墙钟上限来自管理后台「运行配置」；未显式传 deadlineMs 时用配置值（默认 600 秒）
   const settings = getHardwareSettingsSync();
   const configuredDeadlineMs = Math.max(
@@ -399,6 +413,7 @@ export async function runPartSelectionAgent(
       buildAgentSystemPrompt(options.domain ?? "low-voltage", {
         huaqiuSearch: settings.huaqiuSearchEnabled && settings.partDownloadQuota > 0,
         moduleProfile: options.moduleProfile,
+        blocks: options.blocks,
       }),
     ),
     new HumanMessage(`用户需求：\n${requirement}`),
@@ -410,6 +425,7 @@ export async function runPartSelectionAgent(
   let searchCalls = 0;
   let nudges = 0;
   let jsonNudges = 0;
+  let missingNudges = 0;
   let forceNext = true;
   const fetchState = {
     fetchCalls: 0,
@@ -477,7 +493,7 @@ export async function runPartSelectionAgent(
         continue;
       }
       if (searchCalls === 0) {
-        throw new Error("模型始终没有调用 search_parts，放弃工具循环");
+        throw new Error("器件检索始终没有有效命中，无法完成选型");
       }
       // 收尾输出不是 JSON（模型爱写方案/表格）时，先把格式掰回来再决定是否回退
       if (shouldNudgeForJson(textOf(response), jsonNudges)) {
@@ -485,6 +501,22 @@ export async function runPartSelectionAgent(
         emitLog(`器件选型：模型输出不是 JSON，已提醒第 ${jsonNudges} 次`, "warn");
         messages.push(new HumanMessage(JSON_NUDGE_MESSAGE));
         continue;
+      }
+      // Resolve the actual selection against the library before leaving the search loop.
+      const selection = parseDesignJson(textOf(response)).design;
+      if (selection && Array.isArray(selection.parts)) {
+        const missing = (selection.parts as DesignPartJson[]).flatMap(p => {
+          const id = String(p?.libId ?? p?.symbol ?? "");
+          const entry = readCandidate(id);
+          return entry?.pins.length && entry.footprint ? [] : [id || String(p?.ref ?? "?")];
+        });
+        if (missing.length && missingNudges < 2) {
+          missingNudges++;
+          emitLog("缺引脚表或可用封装，回到检索 · " + missing.slice(0, 8).join("、"), "warn");
+          messages.push(new HumanMessage("请检索或导入以下缺少有效引脚表或封装的器件，然后重交完整选型清单。" +
+            JSON.stringify(missing.slice(0, 8))));
+          continue;
+        }
       }
       return {
         content: textOf(response),
@@ -498,8 +530,11 @@ export async function runPartSelectionAgent(
 
     for (const call of calls) {
       toolCalls += 1;
-      if (call.name === "search_parts") searchCalls += 1;
       const { output, record } = await runTool(call.name, (call.args ?? {}) as Record<string, unknown>, fetchState);
+      if (call.name === "search_parts" && record.ok) {
+        const found = JSON.parse(output);
+        if (found.results?.length || found.networkResults?.length) searchCalls += 1;
+      }
       log.push(record);
       try {
         options.onTool?.(record);

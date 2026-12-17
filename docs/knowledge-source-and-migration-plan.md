@@ -73,7 +73,7 @@ docs-site-migration/
 
 共 32 页。该包已并入 `code-documentation`，并通过 `blume validate --strict`、`blume build`（52 页）和 `node scripts/smoke.mjs`；中文检索、模块筛选和示例页渲染均已验证。芯片文档已在现有文档站，本次不重复迁移，只做交叉链接。能力目录、硬件参考库详情、元件库和运行时数据仍按“分层迁移”保留在数据库，见第 3 节。
 
-迁移包说明：[docs-site-migration/README.md](docs-site-migration/README.md)；映射矩阵：[docs-site-migration/MIGRATION-MATRIX.md](docs-site-migration/MIGRATION-MATRIX.md)。
+迁移包说明：[docs-site-migration/README.md](archive/README.md)；映射矩阵：[docs-site-migration/MIGRATION-MATRIX.md](docs-site-migration/MIGRATION-MATRIX.md)。
 
 ---
 

@@ -147,7 +147,7 @@ npm run hardware:seed-references
 - 天气钟组合 DHT22 + OLED；若 OLED 模块自带上拉，外部 4.7k 可省略。
 - microSD 模块必须用 3.3V；部分模块自带 5V 稳压/电平转换，接线前确认；CS 10k 上拉。
 - WS2812B 5V 灯带电流可达数安培，长灯带分段注入电源并共地；数据线必须经 74AHCT125 电平转换（或等效 5V 缓冲）。
-- 产品模板见 [hardware-product-esp32-weather-clock.md](hardware-product-esp32-weather-clock.md)；含 BOM、结构、验收和量产缺口。
+- 产品模板见 [hardware-product-esp32-weather-clock.md](../hardware-product-esp32-weather-clock.md)；含 BOM、结构、验收和量产缺口。
 - 后续可补充：
   - USB-C CC/ESD + USB-UART 自动下载块；
   - WS2812/继电器等产品模板（需额外电源/隔离检查）；

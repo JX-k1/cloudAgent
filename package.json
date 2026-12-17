@@ -10,7 +10,9 @@
     "start": "tsx src/server.ts",
     "typecheck": "tsc --noEmit",
     "kicad:setup": "tsx scripts/setup-kicad-env.ts",
-    "test": "node --import tsx --test tests/paging.test.ts tests/product-image-data.test.ts tests/template-media.test.ts tests/hardware-model-text.test.ts tests/kicad-spec-summary.test.ts tests/kicad-spec-catalog.test.ts tests/kicad-spec-sanitize.test.ts tests/kicad-spec-autonomous.test.ts tests/kicad-part-tools.test.ts tests/kicad-elec-lint.test.ts tests/kicad-auto-board.test.ts tests/kicad-spec-verify.test.ts tests/kicad-library.test.ts tests/lcsc-fetch.test.ts tests/mcp-http-client.test.ts tests/chip-docs.test.ts tests/software-docs.test.ts tests/docs-settings.test.ts tests/hardware-prompt-scope.test.ts tests/software-task-scope.test.ts tests/hardware-job-resume.test.ts tests/kicad-env.test.ts tests/task-detector.test.ts tests/hardware-requirement-limit.test.ts tests/hardware-settings.test.ts tests/mysql-limit-placeholder.test.ts tests/cancellation.test.ts tests/kicad-part-auto-repair.test.ts tests/kicad-part-suggest.test.ts tests/hardware-domain.test.ts tests/kicad-compile-budget.test.ts tests/huaqiu-parts.test.ts tests/curated-cleanup.test.ts tests/capability-catalog.test.ts tests/hardware-usage-meter.test.ts tests/product-cover-presets.test.ts tests/requirement-brief-prompt.test.ts tests/productjson-branch.test.ts tests/design-note.test.ts",
+    "spread:regression": "tsx scripts/spread-regression.ts",
+    "kicad:check-lib": "node scripts/check-curated-lib.mjs",
+    "test": "node --import tsx --test \"tests/*.test.ts\"",
     "frontend:install": "npm --prefix frontend install",
     "frontend:dev": "npm --prefix frontend run dev",
     "frontend:build": "npm --prefix frontend run build",
@@ -25,7 +27,11 @@
     "kicad:catalog-ingest": "tsx scripts/kicad-catalog-ingest.ts",
     "kicad:spec-parts-export": "tsx scripts/export-spec-parts.ts",
     "kicad:spec-parts-seed": "tsx scripts/seed-spec-parts.ts",
-    "docs:smoke": "tsx scripts/chip-docs-smoke.ts"
+    "docs:smoke": "tsx scripts/chip-docs-smoke.ts",
+    "sf:probe": "tsx scripts/sf-probe.ts",
+    "sf:openapi": "tsx scripts/sf-openapi-fetch.ts",
+    "probe:task": "tsx scripts/probe-task.ts",
+    "probe:hydrate": "tsx scripts/probe-hydrate.ts"
   },
   "dependencies": {
     "@flatten-js/core": "1.6.14",
@@ -49,6 +55,7 @@
     "transformation-matrix": "3.1.0",
     "tsx": "^4.22.4",
     "ws": "^8.21.0",
+    "yaml": "^2.9.1",
     "zod": "3.25.76"
   },
   "devDependencies": {

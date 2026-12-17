@@ -21,6 +21,12 @@ import {
 } from "../../hardware/chatFlow";
 import { assertKicadQuota, kicadErrorStatus } from "../../hardware/kicadDesign";
 import { cancelHardwareJobRun } from "../../hardware/jobs";
+import {
+  getEnabledModelConfigByIdSync,
+  resolveModelConfigForUser,
+} from "../../db/modelConfigs";
+import { readArtifactFile } from "../../hardware/storage/artifacts";
+import type { FailedSpecArtifact } from "../../hardware/failedArtifact";
 import { logger } from "../../logger";
 
 // MySQL 的 JSON 列由 mysql2 直接返回对象/数组，只有历史行或手工写入的才是字符串，
@@ -47,10 +53,32 @@ function publicJob(job: HardwareJobRow | null) {
     phase: job.phase,
     error: job.error,
     designId: job.design_id,
+    model: job.model_name,
     result: parseJson(job.result_json),
     createdAt: job.created_at,
     updatedAt: job.updated_at,
   };
+}
+
+/**
+ * 本次硬件任务使用的模型：
+ * - 请求显式带了 modelConfigId：校验后使用（不存在/未启用返回 400）
+ * - 没带：用用户选择的硬件设计模型，最后回退管理员默认
+ */
+async function resolveJobModelName(
+  userId: number,
+  rawModelConfigId: unknown,
+): Promise<string | null> {
+  if (rawModelConfigId !== undefined && rawModelConfigId !== null && rawModelConfigId !== "") {
+    const id = Number(rawModelConfigId);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new HardwareChatError(400, "无效的模型 ID");
+    }
+    const config = getEnabledModelConfigByIdSync(id);
+    if (!config) throw new HardwareChatError(400, "模型不存在或未启用");
+    return config.modelName;
+  }
+  return (await resolveModelConfigForUser(userId, "hardware"))?.modelName ?? null;
 }
 
 function publicProject(project: {
@@ -95,11 +123,13 @@ export function createHardwareJobsRouter(): Router {
       return res.status(400).json({ error: "缺少会话或需求简报" });
     }
     try {
+      const model = await resolveJobModelName(session.userId, req.body?.modelConfigId);
       const result = await startHardwareDesignFromBrief({
         userId: session.userId,
         conversationId,
         briefId,
         force: Boolean(req.body?.force),
+        model,
       });
       res.status(201).json({
         project: publicProject(result.project),
@@ -145,6 +175,8 @@ export function createHardwareJobsRouter(): Router {
         return res.status(200).json({ job: publicJob(latest), reused: true });
       }
 
+      // 先校验模型参数：模型 ID 非法时直接 400，不消耗当日额度
+      const model = await resolveJobModelName(session.userId, req.body?.modelConfigId);
       await assertKicadQuota(session.userId);
 
       if (kind === "revise") {
@@ -153,6 +185,7 @@ export function createHardwareJobsRouter(): Router {
           project,
           instruction,
           conversationId: project.source_conversation_id ?? null,
+          model,
         });
         const job = await getHardwareJobForUser(jobId, session.userId);
         return res.status(201).json({ job: publicJob(job) });
@@ -170,6 +203,7 @@ export function createHardwareJobsRouter(): Router {
         conversationId: project.source_conversation_id ?? null,
         kind,
         prompt: prompt.slice(0, 20_000),
+        model,
       });
       res.status(201).json({ job: publicJob(job) });
     } catch (err) {
@@ -213,6 +247,39 @@ export function createHardwareJobsRouter(): Router {
     const job = await getHardwareJobForUser(id, session.userId);
     if (!job) return res.status(404).json({ error: "任务不存在" });
     res.json({ job: publicJob(job) });
+  });
+
+  /**
+   * 下载校验失败时留下的设计草稿（kind=design）与未解决清单（kind=issues）。
+   * 只存在于失败任务上：这类草稿没有通过器件/网络校验，不能作为设计版本下单。
+   */
+  router.get("/jobs/:id/attempt/:kind", async (req, res) => {
+    const session = (req as any)._session as Session;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: "无效的任务 ID" });
+    }
+    const kind = String(req.params.kind);
+    if (kind !== "design" && kind !== "issues") {
+      return res.status(400).json({ error: "不支持的附件类型" });
+    }
+    const job = await getHardwareJobForUser(id, session.userId);
+    if (!job) return res.status(404).json({ error: "任务不存在" });
+    const result = parseJson(job.result_json) as { failedArtifact?: FailedSpecArtifact } | null;
+    const entry = result?.failedArtifact?.[kind];
+    if (!entry) return res.status(404).json({ error: "该任务没有可下载的设计草稿" });
+    try {
+      const buffer = await readArtifactFile(entry.key);
+      res.setHeader(
+        "Content-Type",
+        kind === "design" ? "text/yaml; charset=utf-8" : "text/plain; charset=utf-8",
+      );
+      res.setHeader("Content-Disposition", `attachment; filename="${entry.filename}"`);
+      res.send(buffer);
+    } catch (err) {
+      logger.warn({ err, jobId: job.id, kind }, "读取失败任务的设计草稿失败");
+      res.status(404).json({ error: "附件已过期或被清理" });
+    }
   });
 
   router.post("/jobs/:id/cancel", async (req, res) => {

@@ -5,12 +5,16 @@ import { readSse } from "@/api/sse";
 import { deleteFeedback, getFeedbackBatch, putFeedback } from "@/api/feedback";
 import { useTasksStore } from "./tasks";
 import { normalizeBrief } from "@/utils/brief";
+import { dedupePhases, mergePhase } from "@/utils/taskPhases";
 import type {
+  ChatAttachment,
   ChatFrame,
   FeedbackEntry,
   RequirementBrief,
   TaskPhase,
   TaskStatus,
+  ThinkingEntry,
+  VoicePreference,
 } from "@/types";
 
 export interface ChatMessageItem {
@@ -18,6 +22,12 @@ export interface ChatMessageItem {
   role: "user" | "assistant";
   content: string;
   id?: number;
+  /** 用户消息的附件（图片 / 文件）；助手消息为空 */
+  attachments?: ChatAttachment[];
+  /** 思考过程（工具调用等），折叠面板展示；不进正文 */
+  thinking?: ThinkingEntry[];
+  /** 思考是否仍在进行：执行中默认展开，结束后收起 */
+  thinkingActive?: boolean;
 }
 
 export interface ChatTaskItem {
@@ -62,13 +72,63 @@ export const useChatStore = defineStore("chat", () => {
   const streamingMsg = ref<ChatMessageItem | null>(null);
   /** 本轮流式请求的服务端阶段提示（如 brief=正在生成需求简报） */
   const streamingStatus = ref("");
+  /**
+   * 本轮请求正在等的任务 ID（收到 {task} 帧时记录）。
+   * 任务可能先通过别的通道拿到终态（重连回来的任务流、服务端兜底判超时、
+   * SF 轮询器落库），这时要能立刻结束等待，否则输入框会一直锁着。
+   */
+  const streamingTaskId = ref<string | null>(null);
+  /** 本轮请求的取消句柄：任务已终态时用来停掉等待中的 SSE */
+  let activeController: AbortController | null = null;
+  /** 主动中止（任务已终态）时不要再往消息里写“请求失败” */
+  let abortedBySettle = false;
   const feedback = reactive<Record<number, FeedbackEntry>>({});
   const tasksStore = useTasksStore();
 
   function reset() {
+    // 切走会话后旧请求的结果已经没人看了：一并中止，避免 streaming 卡住新会话的输入框
+    activeController?.abort();
+    activeController = null;
+    abortedBySettle = false;
+    streaming.value = false;
+    streamingMsg.value = null;
+    streamingTaskId.value = null;
     items.value = [];
     streamingStatus.value = "";
     for (const k of Object.keys(feedback)) delete feedback[Number(k)];
+  }
+
+  /** 开始一轮请求：登记取消句柄，后续可被任务终态或会话切换中止 */
+  function beginStreaming(): AbortController {
+    const controller = new AbortController();
+    activeController = controller;
+    abortedBySettle = false;
+    streaming.value = true;
+    streamingStatus.value = "";
+    streamingTaskId.value = null;
+    return controller;
+  }
+
+  /** 请求自然结束（成功/失败/中止）后的状态复位 */
+  function clearStreaming(): void {
+    streaming.value = false;
+    streamingMsg.value = null;
+    streamingStatus.value = "";
+    streamingTaskId.value = null;
+    activeController = null;
+  }
+
+  /**
+   * 任务已在别处拿到终态：立刻停止等待这条流并解锁输入框。
+   * 返回 true 表示确实中止了本轮请求（调用方可以顺手刷新消息）。
+   */
+  function finishStreamingForTask(taskId: string): boolean {
+    if (!streaming.value || !taskId) return false;
+    if (streamingTaskId.value !== taskId) return false;
+    abortedBySettle = true;
+    activeController?.abort();
+    clearStreaming();
+    return true;
   }
 
   function findTask(taskId: string): ChatTaskItem | undefined {
@@ -96,12 +156,23 @@ export const useChatStore = defineStore("chat", () => {
       rawIndex: number;
     }[] = [];
     let rawIndex = 0;
+    /** 思考过程 system 消息：挂到紧随其后的助手消息上 */
+    let pendingThinking: ThinkingEntry[] | null = null;
 
     for (const m of msgs) {
       const index = rawIndex++;
       if (m.role === "system") {
         try {
           const data = JSON.parse(m.content);
+          if (data.type === "thinking" && Array.isArray(data.entries)) {
+            pendingThinking = data.entries.map((entry: any, i: number) => ({
+              kind: String(entry?.kind || "tool"),
+              detail: String(entry?.detail || ""),
+              names: Array.isArray(entry?.names) ? entry.names.map(String) : undefined,
+              at: Number(entry?.at) || index * 1000 + i,
+            }));
+            continue;
+          }
           if (data.type === "requirement_brief" && data.brief?.id) {
             const context = Number(data.contextMessageId);
             const contextMessageId =
@@ -129,7 +200,7 @@ export const useChatStore = defineStore("chat", () => {
               taskId,
               name: data.task.name || "任务",
               description: data.task.description || "",
-              phases: live?.phases?.length ? live.phases : data.phases || [],
+              phases: dedupePhases(live?.phases?.length ? live.phases : data.phases || []),
               status,
               result: resultText,
               firmwareLink,
@@ -171,13 +242,24 @@ export const useChatStore = defineStore("chat", () => {
           /* ignore malformed system message */
         }
       } else {
+        if (m.role === "human" && pendingThinking) pendingThinking = null;
+        const item: ChatMessageItem = {
+          kind: "message",
+          role: m.role === "human" ? "user" : "assistant",
+          content: m.content,
+          id: m.id,
+          attachments:
+            m.role === "human" && Array.isArray(m.attachments) && m.attachments.length
+              ? m.attachments
+              : undefined,
+        };
+        if (m.role === "ai" && pendingThinking && pendingThinking.length) {
+          item.thinking = pendingThinking;
+          item.thinkingActive = false;
+          pendingThinking = null;
+        }
         baseEntries.push({
-          item: {
-            kind: "message",
-            role: m.role === "human" ? "user" : "assistant",
-            content: m.content,
-            id: m.id,
-          },
+          item,
           position: m.id ?? 0,
           rawIndex: index,
         });
@@ -292,12 +374,20 @@ export const useChatStore = defineStore("chat", () => {
     }
   }
 
-  async function send(message: string, getConvId: () => number | null): Promise<void> {
+  async function send(
+    message: string,
+    getConvId: () => number | null,
+    attachments: ChatAttachment[] = [],
+  ): Promise<void> {
     if (streaming.value) return;
-    streaming.value = true;
-    streamingStatus.value = "";
+    const controller = beginStreaming();
 
-    items.value.push({ kind: "message", role: "user", content: message });
+    items.value.push({
+      kind: "message",
+      role: "user",
+      content: message,
+      attachments: attachments.length ? [...attachments] : undefined,
+    });
     const assistant = reactive<ChatMessageItem>({
       kind: "message",
       role: "assistant",
@@ -354,6 +444,8 @@ export const useChatStore = defineStore("chat", () => {
 
           if (frame.task) {
             currentTaskId = frame.task.taskId;
+            // 记下这轮请求在等哪个任务：任务终态可能在别的通道先到
+            streamingTaskId.value = frame.task.taskId;
             // 思考过程应出现在助手回复之前（与历史消息的 human → task → ai 顺序一致）
             const taskItem: ChatTaskItem = {
               kind: "task",
@@ -378,24 +470,67 @@ export const useChatStore = defineStore("chat", () => {
 
           if (frame.phase && currentTaskId) {
             const t = findTask(currentTaskId);
-            if (t) t.phases.push(frame.phase);
+            if (t) t.phases = mergePhase(t.phases, frame.phase);
             tasksStore.addPhase(currentTaskId, frame.phase);
+          }
+
+          // SF 的“等待人工”提示（可选帧）：后端已先推过同文案的阶段帧，这里只补差，避免重复一行
+          if (frame.action_required) {
+            const { taskId, kind, label } = frame.action_required;
+            const phase = {
+              phase_name: "等待人工",
+              step: `action_${kind}`,
+              detail: label || "需要你在平台确认",
+              ...(frame.action_required.review?.length
+                ? { review: frame.action_required.review }
+                : {}),
+              ...(frame.action_required.reviewGuide
+                ? { reviewGuide: frame.action_required.reviewGuide }
+                : {}),
+              ...(frame.action_required.questions?.length
+                ? { questions: frame.action_required.questions }
+                : {}),
+            };
+            const t = findTask(taskId);
+            const duplicated = Boolean(
+              t?.phases?.some(
+                (item) =>
+                  item.step === phase.step &&
+                  item.detail === phase.detail &&
+                  JSON.stringify(item.review ?? []) === JSON.stringify(phase.review ?? []) &&
+                  JSON.stringify(item.reviewGuide ?? null) === JSON.stringify(phase.reviewGuide ?? null) &&
+                  JSON.stringify(item.questions ?? []) === JSON.stringify(phase.questions ?? []),
+              ),
+            );
+            if (!duplicated) {
+              if (t) t.phases = mergePhase(t.phases, phase);
+              tasksStore.addPhase(taskId, phase);
+            }
           }
 
           if (frame.task_completed) {
             const { taskId, result, firmwareLink } = frame.task_completed;
+            streamingTaskId.value = null;
             patchTask(taskId, { status: "completed", result: result || "", firmwareLink: firmwareLink || "" });
             tasksStore.settle(taskId, "completed", result, firmwareLink);
           }
           if (frame.task_failed) {
             const { taskId, result } = frame.task_failed;
+            streamingTaskId.value = null;
             patchTask(taskId, { status: "failed", result: result || "未知错误" });
             tasksStore.settle(taskId, "failed", result);
           }
           if (frame.task_timeout) {
             const { taskId, result } = frame.task_timeout;
+            streamingTaskId.value = null;
             patchTask(taskId, { status: "timeout", result: result || "" });
             tasksStore.settle(taskId, "timeout", result);
+          }
+
+          if (frame.thinking) {
+            assistant.thinking = assistant.thinking ?? [];
+            assistant.thinking.push({ ...frame.thinking, at: Date.now() });
+            assistant.thinkingActive = true;
           }
 
           if (frame.text) {
@@ -403,14 +538,24 @@ export const useChatStore = defineStore("chat", () => {
             assistant.content += frame.text;
           }
         },
-        { method: "POST", body: { message } },
+        {
+          method: "POST",
+          body: {
+            message,
+            attachments: attachments.length ? attachments.map((item) => item.id) : undefined,
+          },
+          signal: controller.signal,
+        },
       );
     } catch (err) {
-      if (!failure) assistant.content += `请求失败: ${(err as Error).message}`;
+      // 任务已在别处终结（被主动中止）不算请求失败：任务卡会展示真正的结果
+      const aborted = abortedBySettle || (err as { name?: string })?.name === "AbortError";
+      if (!aborted && !failure) assistant.content += `请求失败: ${(err as Error).message}`;
     } finally {
-      streaming.value = false;
-      streamingMsg.value = null;
-      streamingStatus.value = "";
+      // 执行结束：思考面板自动收起（组件里监听这个标志）
+      assistant.thinkingActive = false;
+      clearStreaming();
+      abortedBySettle = false;
     }
   }
 
@@ -419,7 +564,7 @@ export const useChatStore = defineStore("chat", () => {
     convId?: number | null,
     mode?: "software" | "hardware",
     onTaskStarted?: () => void,
-    options?: { retry?: boolean },
+    options?: { retry?: boolean; voice?: VoicePreference },
   ): Promise<BriefActionResult> {
     if (streaming.value) {
       return {
@@ -430,7 +575,7 @@ export const useChatStore = defineStore("chat", () => {
         error: "当前已有请求在执行",
       };
     }
-    streaming.value = true;
+    const controller = beginStreaming();
 
     const assistant = reactive<ChatMessageItem>({
       kind: "message",
@@ -474,6 +619,7 @@ export const useChatStore = defineStore("chat", () => {
 
           if (frame.task) {
             currentTaskId = frame.task.taskId;
+            streamingTaskId.value = frame.task.taskId;
             const briefItem = items.value.find(
               (item): item is ChatBriefItem =>
                 item.kind === "brief" && item.brief.id === briefId,
@@ -507,22 +653,59 @@ export const useChatStore = defineStore("chat", () => {
 
           if (frame.phase && currentTaskId) {
             const t = findTask(currentTaskId);
-            if (t) t.phases.push(frame.phase);
+            if (t) t.phases = mergePhase(t.phases, frame.phase);
             tasksStore.addPhase(currentTaskId, frame.phase);
+          }
+
+          // SF 的“等待人工”提示（可选帧）：后端已先推过同文案的阶段帧，这里只补差，避免重复一行
+          if (frame.action_required) {
+            const { taskId, kind, label } = frame.action_required;
+            const phase = {
+              phase_name: "等待人工",
+              step: `action_${kind}`,
+              detail: label || "需要你在平台确认",
+              ...(frame.action_required.review?.length
+                ? { review: frame.action_required.review }
+                : {}),
+              ...(frame.action_required.reviewGuide
+                ? { reviewGuide: frame.action_required.reviewGuide }
+                : {}),
+              ...(frame.action_required.questions?.length
+                ? { questions: frame.action_required.questions }
+                : {}),
+            };
+            const t = findTask(taskId);
+            const duplicated = Boolean(
+              t?.phases?.some(
+                (item) =>
+                  item.step === phase.step &&
+                  item.detail === phase.detail &&
+                  JSON.stringify(item.review ?? []) === JSON.stringify(phase.review ?? []) &&
+                  JSON.stringify(item.reviewGuide ?? null) === JSON.stringify(phase.reviewGuide ?? null) &&
+                  JSON.stringify(item.questions ?? []) === JSON.stringify(phase.questions ?? []),
+              ),
+            );
+            if (!duplicated) {
+              if (t) t.phases = mergePhase(t.phases, phase);
+              tasksStore.addPhase(taskId, phase);
+            }
           }
 
           if (frame.task_completed) {
             const { taskId, result, firmwareLink } = frame.task_completed;
+            streamingTaskId.value = null;
             patchTask(taskId, { status: "completed", result: result || "", firmwareLink: firmwareLink || "" });
             tasksStore.settle(taskId, "completed", result, firmwareLink);
           }
           if (frame.task_failed) {
             const { taskId, result } = frame.task_failed;
+            streamingTaskId.value = null;
             patchTask(taskId, { status: "failed", result: result || "未知错误" });
             tasksStore.settle(taskId, "failed", result);
           }
           if (frame.task_timeout) {
             const { taskId, result } = frame.task_timeout;
+            streamingTaskId.value = null;
             patchTask(taskId, { status: "timeout", result: result || "" });
             tasksStore.settle(taskId, "timeout", result);
           }
@@ -532,14 +715,19 @@ export const useChatStore = defineStore("chat", () => {
             assistant.content += frame.text;
           }
         },
-        { method: "POST", body: { action: options?.retry ? "retry" : "confirm", briefId, mode } },
+        {
+          method: "POST",
+          body: { action: options?.retry ? "retry" : "confirm", briefId, mode, voice: options?.voice },
+          signal: controller.signal,
+        },
       );
     } catch (err) {
-      if (!failure) assistant.content += `请求失败: ${(err as Error).message}`;
+      // 任务已在别处终结（被主动中止）不算请求失败：任务卡会展示真正的结果
+      const aborted = abortedBySettle || (err as { name?: string })?.name === "AbortError";
+      if (!aborted && !failure) assistant.content += `请求失败: ${(err as Error).message}`;
     } finally {
-      streaming.value = false;
-      streamingMsg.value = null;
-      streamingStatus.value = "";
+      clearStreaming();
+      abortedBySettle = false;
     }
 
     const task = currentTaskId ? findTask(currentTaskId) : undefined;
@@ -561,8 +749,9 @@ export const useChatStore = defineStore("chat", () => {
   async function retrySoftware(
     briefId: string,
     convId?: number | null,
+    voice?: VoicePreference,
   ): Promise<BriefActionResult> {
-    return confirmBrief(briefId, convId, "software", undefined, { retry: true });
+    return confirmBrief(briefId, convId, "software", undefined, { retry: true, voice });
   }
 
   async function rate(messageId: number, rating: number, comment = ""): Promise<void> {
@@ -580,6 +769,8 @@ export const useChatStore = defineStore("chat", () => {
     streaming,
     streamingMsg,
     streamingStatus,
+    streamingTaskId,
+    finishStreamingForTask,
     feedback,
     reset,
     loadMessages,

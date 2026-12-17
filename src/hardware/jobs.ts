@@ -7,6 +7,7 @@ import type { AppConfig } from "../types";
 import { logger } from "../logger";
 import { autoGenerateKicad, type KicadAttempt, type KicadAutoResult } from "./kicadAuto";
 import { isHardwareCancelled } from "./cancellation";
+import { resolveHardwareModelName } from "./model";
 import {
   assertKicadQuota,
   kicadTokenUsage,
@@ -27,6 +28,7 @@ import {
   updateHardwareJob,
   type HardwareJobRow,
 } from "../db/hardwareJobs";
+import { captureFailedSpecArtifact, type FailedSpecArtifact } from "./failedArtifact";
 
 const WORKER_INTERVAL_MS = 1500;
 
@@ -35,7 +37,7 @@ const PHASE_LOG: Record<string, string> = {
   queued: "排队中，等待执行",
   spec: "解析需求，生成 design.yaml",
   compile: "编译 KiCad 工程，跑 ERC/DRC",
-  repair: "按 ERC/DRC 报告自动修复 design.yaml",
+  repair: "根据电气诊断修复指定器件引脚",
   save: "保存设计版本",
   done: "生成完成",
 };
@@ -92,8 +94,11 @@ async function finishFailedJob(
     usage: HardwareTokenUsage | null;
     durationMs: number | null;
     attempts: KicadAttempt[];
+    diagnosticPreviewId?: string;
     error: string;
     kind: "generate" | "repair";
+    /** 校验失败时留下的设计草稿附件（见 failedArtifact.ts） */
+    failedArtifact?: FailedSpecArtifact | null;
   },
 ): Promise<void> {
   await updateHardwareJob(job.id, {
@@ -103,6 +108,8 @@ async function finishFailedJob(
       durationMs: input.durationMs,
       error: input.error,
       status: "failed",
+      ...(input.diagnosticPreviewId ? { previewId: input.diagnosticPreviewId, degraded: true } : {}),
+      ...(input.failedArtifact ? { failedArtifact: input.failedArtifact } : {}),
     }),
   }).catch(() => {});
   await logKicadGeneration({
@@ -121,6 +128,8 @@ function describeAttempt(attempt: KicadAttempt): string {
   const action: Record<KicadAttempt["action"], string> = {
     initial: "初次编译",
     "enlarge-board": "扩板重试",
+    reroute: "局部重布线",
+    reposition: "间距修复",
     "ai-repair": "AI 修复",
     "compile-error": "编译失败",
   };
@@ -185,7 +194,16 @@ async function processJob(config: AppConfig, job: HardwareJobRow): Promise<void>
 
   let result: KicadAutoResult;
   try {
+    // 任务创建时记录了用户选择的模型（可能已被停用）：统一回退到硬件场景默认模型
+    const modelName = resolveHardwareModelName(job.model_name);
+    if (job.model_name && modelName !== job.model_name) {
+      await appendHardwareJobLog(
+        job.id,
+        `原模型 ${job.model_name} 已不可用，改用 ${modelName || "后台默认模型"}`,
+      ).catch(() => {});
+    }
     result = await autoGenerateKicad(config, prompt, undefined, {
+      modelName,
       signal: controller.signal,
       onPhase: async (phase) => {
         await updateHardwareJob(job.id, { phase }).catch(() => {});
@@ -207,6 +225,14 @@ async function processJob(config: AppConfig, job: HardwareJobRow): Promise<void>
     }
     // 生成过程中抛错（模型报错、选型超时…）：已消耗的 token 照样要记账
     const message = err instanceof Error ? err.message : String(err);
+    // 校验失败时把「最后一版设计 + 未解决清单」留成任务附件（不可下单，只供查看/接续）
+    const failedArtifact = await captureFailedSpecArtifact(job.id, err);
+    if (failedArtifact) {
+      await appendHardwareJobLog(
+        job.id,
+        "已保留失败前的设计草稿与未解决清单，可在任务卡片下载",
+      ).catch(() => {});
+    }
     const usage = meter.snapshot();
     await finishFailedJob(job, {
       model: usageModelName(usage),
@@ -215,6 +241,7 @@ async function processJob(config: AppConfig, job: HardwareJobRow): Promise<void>
       attempts,
       error: message,
       kind: "generate",
+      ...(failedArtifact ? { failedArtifact } : {}),
     });
     return;
   } finally {
@@ -232,18 +259,18 @@ async function processJob(config: AppConfig, job: HardwareJobRow): Promise<void>
   const durationMs = Date.now() - startedAt;
   // 采集器与终态使用同一份账；模型没回用量明细时退回 kicadAuto 的汇总值
   const usage = meter.snapshot() ?? kicadTokenUsage(result.usage, result.model);
-  // 降级成功：没有全部通过 ERC/DRC，但有一版完整预览可给用户（例如最后一轮编译超时）
+  // 诊断预览可以展示，工程通过率只统计通过全部检查的结果。
   const degraded = Boolean(result.degraded && result.preview);
-  const usable = Boolean(result.preview) && (result.ok || degraded);
-  const errorText = result.error || "KiCad 生成未通过 ERC/DRC 检查";
-  // 一次就通过算 generate，靠修复轮才拿到结果（含降级）算 repair
-  const logKind: "generate" | "repair" = result.ok ? "generate" : "repair";
+  const passed = Boolean(result.ok && result.preview?.ok && !degraded);
+  const errorText = result.error || "KiCad 生成未通过工程检查";
+  const logKind = result.attempts.length > 1 ? "repair" : "generate";
   const failResult = (): Promise<void> =>
     finishFailedJob(job, {
       model: result.model,
       usage,
       durationMs,
       attempts: result.attempts,
+      diagnosticPreviewId: degraded ? result.preview?.id : undefined,
       error: errorText,
       kind: logKind,
     });
@@ -251,7 +278,7 @@ async function processJob(config: AppConfig, job: HardwareJobRow): Promise<void>
   // 工作台「生成预览」：只产出 preview，等用户点「保存版本」再落成设计版本。
   // 任务行本身就是生成状态的持久化载体，切页面回来还能接着看进度。
   if (job.kind === "preview") {
-    if (!usable || !result.preview) {
+    if ((!passed && !degraded) || !result.preview) {
       await failResult();
       return;
     }
@@ -272,6 +299,8 @@ async function processJob(config: AppConfig, job: HardwareJobRow): Promise<void>
       usage,
       kind: logKind,
       durationMs,
+      status: passed ? "success" : "failed",
+      error: passed ? null : errorText,
     });
     await updateHardwareJob(job.id, {
       status: "succeeded",
@@ -289,7 +318,7 @@ async function processJob(config: AppConfig, job: HardwareJobRow): Promise<void>
     return;
   }
 
-  if (!usable || !result.preview) {
+  if (!passed || !result.preview) {
     await failResult();
     return;
   }
@@ -305,11 +334,9 @@ async function processJob(config: AppConfig, job: HardwareJobRow): Promise<void>
       preview,
       model: result.model,
       usage,
-      description: `${
-        job.kind === "revise"
-          ? `对话修改：${(job.instruction || "").slice(0, 60)}`
-          : "对话生成 · KiCad"
-      }${degraded ? "（未通过 DRC）" : ""}`,
+      description: job.kind === "revise"
+        ? `对话修改 · ${(job.instruction || "").slice(0, 60)}`
+        : "对话生成 · KiCad",
     });
   } catch (err) {
     if (isHardwareCancelled(err)) {
@@ -338,12 +365,6 @@ async function processJob(config: AppConfig, job: HardwareJobRow): Promise<void>
     durationMs,
   });
 
-  if (degraded) {
-    await appendHardwareJobLog(
-      job.id,
-      `⚠️ ${result.warning ?? "未通过 ERC/DRC，仅保存最佳一版"}`,
-    );
-  }
   await appendHardwareJobLog(
     job.id,
     `生成完成并保存为 v${design.revision}（${Math.round(durationMs / 1000)}s）：${preview.metrics.parts} 器件 · 板框 ${preview.metrics.board.width}×${preview.metrics.board.height}`,
@@ -359,7 +380,6 @@ async function processJob(config: AppConfig, job: HardwareJobRow): Promise<void>
       attempts: result.attempts,
       metrics: preview.metrics,
       previewId: preview.id,
-      ...(degraded ? { degraded: true, warning: result.warning ?? null } : {}),
     }),
   });
 }

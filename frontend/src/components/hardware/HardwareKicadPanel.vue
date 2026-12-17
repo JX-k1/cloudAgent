@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HardwareQualityReport from "@/components/hardware/HardwareQualityReport.vue";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   getKicadEnv,
@@ -11,16 +12,19 @@ import {
 import {
   cancelHardwareJob,
   createHardwareJob,
+  downloadJobAttemptArtifact,
   getHardwareCard,
   getHardwareJobLogs,
-  getHardwareModel,
   getHardwareUsage,
   getHardwareProject,
+  type HardwareJobAttemptKind,
   type HardwareJobLog,
   type HardwareJobView,
   type HardwareUsage,
 } from "@/api/hardware";
 import { errMsg } from "@/api/client";
+import ModelSwitcher from "@/components/ModelSwitcher.vue";
+import { useModelStore } from "@/stores/models";
 import {
   formatLogTime,
   isJobRunning,
@@ -52,7 +56,8 @@ const localPrompt = ref("");
 const promptText = ref("");
 const savedPreviewId = ref<string | null>(null);
 const usage = ref<HardwareUsage | null>(null);
-const activeModel = ref("");
+/** 用户选择的硬件设计模型（与对话页共用同一份服务端偏好） */
+const modelStore = useModelStore();
 /** 生成任务：状态落库，切换页面/刷新后可以恢复进度 */
 const job = ref<HardwareJobView | null>(null);
 /** 生成过程日志（阶段切换、每轮 ERC/DRC、Traceforge / kicad-cli 输出） */
@@ -60,6 +65,8 @@ const logs = ref<HardwareJobLog[]>([]);
 const logCursor = ref(0);
 const logOpen = ref(true);
 const logBox = ref<HTMLElement | null>(null);
+/** 「KiCad 设计」结果区：生成成功后把视野带到这里 */
+const designSection = ref<HTMLElement | null>(null);
 
 const POLL_MS = 2000;
 const PHASE_LABELS: Record<string, string> = {
@@ -74,6 +81,23 @@ const PHASE_LABELS: Record<string, string> = {
   cancelled: "已停止",
 };
 const running = computed(() => isJobRunning(job.value));
+/** 校验失败时服务端留下的设计草稿/未解决清单（不可下单，只供查看/接续） */
+const failedArtifact = computed(() => job.value?.result?.failedArtifact ?? null);
+const downloadingAttempt = ref<"" | HardwareJobAttemptKind>("");
+
+async function downloadAttempt(kind: HardwareJobAttemptKind) {
+  const item = job.value;
+  if (!item || downloadingAttempt.value) return;
+  downloadingAttempt.value = kind;
+  try {
+    await downloadJobAttemptArtifact(item.id, kind);
+  } catch (err) {
+    error.value = errMsg(err);
+  } finally {
+    downloadingAttempt.value = "";
+  }
+}
+
 const phaseText = computed(() => {
   const item = job.value;
   if (!item) return "正在生成…";
@@ -108,6 +132,16 @@ function scrollLogsToEnd() {
   });
 }
 
+/**
+ * 生成成功后把滚动条定位到「KiCad 设计」：需求输入在上、结果在下，
+ * 长日志展开时结果会被推到视野外，用户还得自己往下找。
+ */
+function scrollToDesign() {
+  void nextTick(() => {
+    designSection.value?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+}
+
 function appendLogs(list: HardwareJobLog[]) {
   if (!list.length) return;
   // 去重 + 只保留最近 300 行，避免长时间停留页面把内存堆满
@@ -117,7 +151,10 @@ function appendLogs(list: HardwareJobLog[]) {
   scrollLogsToEnd();
 }
 
-async function applyFinishedJob(next: HardwareJobView) {
+async function applyFinishedJob(
+  next: HardwareJobView,
+  options: { scroll?: boolean } = {},
+) {
   if (next.status === "succeeded") {
     if (next.kind !== "preview") {
       // 对话卡片发起的正式生成/修改会自己保存版本，这里刷新到最新版本
@@ -130,6 +167,7 @@ async function applyFinishedJob(next: HardwareJobView) {
       }
       tab.value = "schematic";
       void loadUsage();
+      if (preview.value && options.scroll !== false) scrollToDesign();
       return;
     }
     const previewId = next.result?.previewId;
@@ -152,8 +190,14 @@ async function applyFinishedJob(next: HardwareJobView) {
       error.value = "生成完成但没有拿到预览结果，请重试";
     }
     savedRevision.value = null;
+    // 没有预览就没有可看的设计，别把用户滚到一个空区块
+    if (preview.value && options.scroll !== false) scrollToDesign();
   } else if (next.status === "failed") {
     error.value = next.error || next.result?.error || "生成失败，请重试";
+    if (next.result?.degraded && next.result.previewId) {
+      await loadPreview(next.result.previewId, { attempts: next.result.attempts, degraded: true });
+      tab.value = "schematic";
+    }
   } else if (next.status === "cancelled") {
     // 取消后保留已有预览，不报错
   }
@@ -177,7 +221,7 @@ async function poll() {
       schedule();
       return;
     }
-    await applyFinishedJob(next);
+    await applyFinishedJob(next, { scroll: true });
   } catch (err) {
     pollFailures += 1;
     error.value = errMsg(err);
@@ -216,7 +260,8 @@ async function resumeJob() {
       schedule();
       return;
     }
-    if (latest.status === "succeeded") await applyFinishedJob(latest);
+    // 进页面时回放「已经完成」的任务不再自动滚动：用户刚打开页面，位置交给他自己
+    if (latest.status === "succeeded") await applyFinishedJob(latest, { scroll: false });
     else if (latest.status === "failed") {
       error.value = latest.error || "上一次生成失败，可以重新生成";
     }
@@ -231,14 +276,9 @@ function formatTokens(value: number | null | undefined): string {
 
 async function loadUsage(): Promise<void> {
   try {
-    const [nextUsage, model] = await Promise.all([
-      getHardwareUsage(),
-      getHardwareModel(),
-    ]);
-    usage.value = nextUsage;
-    activeModel.value = model || "";
+    usage.value = await getHardwareUsage();
   } catch {
-    // 用量/模型读取失败不影响生成
+    // 用量读取失败不影响生成
   }
 }
 
@@ -255,7 +295,7 @@ const files = computed(() => {
     { label: "ERC 报告", note: "KiCad 电气规则检查", ext: "RPT", href: item.files.erc, primary: false },
     { label: "原理图", note: "矢量 SVG", ext: "SVG", href: item.files.schematic, primary: false },
     { label: "PCB 图片", note: "PNG 渲染图", ext: "PNG", href: item.files.pcb, primary: false },
-  ];
+  ].filter(file => file.href);
 });
 const defaultPrompt = computed(() =>
   (props.prompt || localPrompt.value || "").trim(),
@@ -283,6 +323,8 @@ const metrics = computed(() => {
 const actionLabel: Record<KicadAttempt["action"], string> = {
   initial: "初次编译",
   "enlarge-board": "扩板重试",
+  reroute: "局部重布线",
+  reposition: "间距修复",
   "ai-repair": "AI 修复 Spec",
   "compile-error": "编译失败",
 };
@@ -300,7 +342,7 @@ async function loadPreview(
   try {
     const preview = await getKicadPreview(id);
     result.value = {
-      ok: true,
+      ok: preview.ok,
       preview,
       yaml: "",
       model: meta?.model || "saved",
@@ -377,9 +419,12 @@ async function run() {
       localPrompt.value.trim() ||
       "做一块 ESP32-S3 的 WS2812B 灯带控制器：60×40mm，2 层，USB-C 供电，3.3V LDO，74AHCT1G125 电平转换，5V/GND/DATA 输出端子，RESET/BOOT 按键，状态 LED，JLCPCB 可采购。";
     // 生成走任务队列：任务状态落库，离开页面再回来还能接着看进度
+    // 显式带上当前选择的模型 ID：即使偏好保存还没完成，也不会用错模型
     const created = await createHardwareJob(props.projectId, {
       kind: "preview",
       prompt,
+      modelConfigId:
+        modelStore.optionsFor("hardware")?.selectedModelConfigId ?? undefined,
     });
     job.value = created;
     result.value = null;
@@ -503,11 +548,13 @@ function closeSaveDialog() {
         </div>
       </div>
 
-      <div v-if="activeModel || usage" class="hw-kicad-usage">
-        <span v-if="activeModel" :title="'模型来自 管理后台 → 平台配置 → 模型配置'">
-          <small>模型</small>
-          <strong>{{ activeModel }}</strong>
-        </span>
+      <div class="hw-kicad-usage">
+        <ModelSwitcher
+          scope="hardware"
+          label="硬件设计模型"
+          compact
+          :disabled="running || loading"
+        />
         <template v-if="usage">
           <span :title="'按 AI 生成任务计次：生成失败也会占用次数（模型调用已经发生）'">
             <small>今日次数</small>
@@ -585,21 +632,51 @@ function closeSaveDialog() {
       </details>
 
       <div v-if="error" class="hw-kicad-error">{{ error }}</div>
+      <div
+        v-if="failedArtifact && (failedArtifact.design || failedArtifact.issues)"
+        class="hw-kicad-attachment"
+      >
+        <p>已保留失败前的设计草稿（未通过器件/网络校验，不可直接下单）：</p>
+        <div class="hw-kicad-attachment-actions">
+          <button
+            v-if="failedArtifact.design"
+            type="button"
+            class="hw-kicad-link-btn"
+            :disabled="Boolean(downloadingAttempt)"
+            @click="downloadAttempt('design')"
+          >
+            {{
+              downloadingAttempt === "design"
+                ? "下载中…"
+                : `下载 ${failedArtifact.design.filename}`
+            }}
+          </button>
+          <button
+            v-if="failedArtifact.issues"
+            type="button"
+            class="hw-kicad-link-btn"
+            :disabled="Boolean(downloadingAttempt)"
+            @click="downloadAttempt('issues')"
+          >
+            {{ downloadingAttempt === "issues" ? "下载中…" : "下载未解决清单" }}
+          </button>
+        </div>
+      </div>
     </section>
 
-    <section class="hw-kicad-design">
+    <section ref="designSection" class="hw-kicad-design">
       <div class="hw-kicad-toolbar">
         <div class="hw-kicad-toolbar-title">
           <div class="hw-kicad-toolbar-heading">
             <strong>KiCad 设计</strong>
-            <span v-if="preview && !alreadySaved" class="hw-kicad-unsaved">未保存</span>
+            <span v-if="preview?.ok && !alreadySaved" class="hw-kicad-unsaved">未保存</span>
           </div>
           <span>自动编译 · 扩板 · AI 修复</span>
         </div>
       </div>
 
       <!-- 生成成功后最该点的动作：保存版本。放在预览正上方，主色大按钮 + 未保存提示 -->
-      <div v-if="preview && !alreadySaved" class="hw-kicad-save-cta">
+      <div v-if="preview?.ok && !alreadySaved" class="hw-kicad-save-cta">
         <div class="hw-kicad-save-cta-copy">
           <strong>预览已生成，还没有保存成版本</strong>
           <span>保存后才会写入版本历史，可导出制造文件、对比历史版本、发送到本地 KiCad 继续细化。</span>
@@ -624,9 +701,9 @@ function closeSaveDialog() {
       </div>
 
     <template v-if="preview">
-      <div v-if="result?.degraded" class="hw-kicad-degraded" role="alert">
-        <strong>本次未通过 ERC/DRC，展示的是最佳一版</strong>
-        <span>{{ result?.warning || "请工程师复核后再投产。" }}</span>
+      <div v-if="!preview.ok || result?.degraded" class="hw-kicad-degraded" role="alert">
+        <strong>工程检查未通过，仅供诊断</strong>
+        <span>{{ result?.warning || preview.warnings[0] || "禁止投板，请根据报告修正设计。" }}</span>
       </div>
 
       <div class="hw-kicad-chips">
@@ -636,6 +713,7 @@ function closeSaveDialog() {
         </span>
       </div>
 
+      <HardwareQualityReport v-if="preview.quality" :quality="preview.quality" :href="preview.files.quality" />
       <div class="hw-kicad-attempts">
         <span
           v-for="attempt in result?.attempts || []"
@@ -644,6 +722,8 @@ function closeSaveDialog() {
           :class="{ ok: attempt.ok, bad: attempt.ok === false }"
         >
           第 {{ attempt.round }} 轮 · {{ actionLabel[attempt.action] }}
+          <template v-if="attempt.previewId === preview.id"> · 当前版本</template>
+          <template v-if="attempt.score != null"> · {{ attempt.score }} 分</template>
           <template v-if="attempt.board"> · {{ attempt.board }}</template>
           <template v-if="attempt.drcErrors !== undefined">
             · DRC {{ attempt.drcErrors }}
@@ -1048,6 +1128,49 @@ function closeSaveDialog() {
   background: var(--danger-light);
   font-size: 12px;
   white-space: pre-wrap;
+}
+
+.hw-kicad-attachment {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: none;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.hw-kicad-attachment p {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.hw-kicad-attachment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.hw-kicad-link-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.hw-kicad-link-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.hw-kicad-link-btn:disabled {
+  opacity: 0.6;
+  cursor: progress;
 }
 
 .hw-kicad-env-warning {
@@ -1703,6 +1826,8 @@ function closeSaveDialog() {
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
+  /* 生成成功滚动定位时留一点上边距，标题不要贴着容器顶边 */
+  scroll-margin-top: 8px;
   padding: 14px 15px 12px;
   border: 1px solid var(--border);
   border-radius: 12px;

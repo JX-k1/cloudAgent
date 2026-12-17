@@ -16,6 +16,7 @@
 
 import * as data from "./data.ts";
 import { DataError, SpecError } from "./errors.ts";
+import { bindIotTemplate } from "./iotBinding.ts";
 import type { ProductJson } from "./types.ts";
 
 // 版本元素里必须是 JSON 字符串的配置块
@@ -24,6 +25,146 @@ export const STRING_BLOCKS: string[] = [
   "custom_voice", "other_config", "var_config", "optimize_config",
   "study_config", "help_config", "ext_config", "audio_config",
 ];
+
+/**
+ * 平台支持「小程序（IOT）」的 p_system —— 与 `FirmwareH::upIotConfig()` 的判断一致。
+ * 只有这些模组开小程序后，发布固件时才会把 IOT 配置上传到店铺后台；其它模组写了也不生效。
+ */
+const IOT_P_SYSTEMS = new Set([
+  "yzs_hb_b", "yzs_hb_b_bt",
+  "bl_602", "jx_1001", "jx_1001x",
+  "jl_ac695n", "jl_ac791n", "qytl_ci23162",
+]);
+
+/** 小程序页面里的设备类型 id（平台 `CmdYzsB.setBleId()` 的约定）。 */
+const IOT_DEVICE_IDS: Record<string, string> = {
+  yzs_hb_b: "SU_61T",
+  yzs_hb_b_bt: "SU_63T",
+  // JL-17T 的小程序机型 id 是 `JL_17T`（CmdJlAc791n.vue 的 setBleId()，平台真实导出也是它）
+  jl_ac791n: "JL_17T",
+};
+
+/**
+ * 杰理 AC791N（JL-17T / JX-17T，平台 `p_system=jl_ac791n`）。
+ *
+ * 平台侧（SdkH::generateSdkCommon → SdkYzs）把 JL 当「云知声算法族」处理，
+ * 版本配置块与 yzs 同构；但版本详情页是独立的 `JlAc791n.vue`，它对
+ * `comm_config` / `cmd` 的读取比 yzs 页面更严格（见下面两个默认常量）。
+ */
+const JL_P_SYSTEM = "jl_ac791n";
+
+/**
+ * `CommJlAc791n.vue` data() 的默认通讯配置（JL 新版本保存后平台落库的就是它）。
+ *
+ * 为什么不能只写 `{protocol_ids:[]}`：版本详情页 `assignComm()` 会直接读
+ * `comm.wifi.timezone`、模板读 `comm.wifi/ble.*`，`cmd.commConfigChange()` 还会
+ * 无条件遍历 `comm.links/trans_rules`、调 `protocol_ids.toString()` —— 缺任何一个都
+ * 是 TypeError，页面打不开。所以这里给全量默认对象。
+ */
+const JL_COMM_DEFAULT: Record<string, any> = {
+  wifi: {
+    name: "JL-17T",
+    country: "CN",
+    timezone: 8,
+    reconnect: "1",
+    ap_passwd: "",
+    ap_ssid_hidden: "0",
+    ap_channel: "6",
+    ap_max_conn: 10,
+    ap_ip: "192.168.169.1",
+  },
+  ble: {
+    name: "JL-17T",
+    srv_uuid: "AE30",
+    adv_int_min: "",
+    adv_int_max: "",
+    adv_data: "",
+    scan_rsp_data: "",
+    srv_def_open: "1",
+    scan_interval: "",
+    scan_window: "",
+  },
+  links: [],
+  trans_rules: [],
+  // 平台前端 data() 里 topics 用的是单个对象（topic_init），且没有读取点；照抄保持一致
+  topics: { name: "", topic: "", remark: "", default_send: "0" },
+  protocol_ids: [],
+};
+
+/**
+ * JL 版本页 `CmdJlAc791n.vue` 里平台**无条件读取**的 cmd 字段。
+ *
+ * - `cmdOnlineDisable` / `cmdPlayingDo`：`freshCmdWords()` 直接 `.forEach`，缺了崩；
+ * - `cmd.iot`：`assignCmd()` / `updVerCmdCfg()` 都无条件读它（`iot.ui_data.forEach`），
+ *   缺了崩；`ui_data` 既不能缺、也不能是 `[]`/`null`（`assignCmd` 会取 `data[0].pageId`），
+ *   所以关闭态也要给一个「空页面 + 空控件」的合法结构（见 `_build_jl_disabled_iot()`）；
+ * - `mcp` / `agent`：FirmwareH 对 `jl_ac791n` 读 `cmd.mcp.is_publish`、页面读
+ *   `cmd.agent.tools`，给默认关闭态避免 PHP/JS 空对象告警。
+ */
+const JL_CMD_DEFAULT: Record<string, any> = {
+  cmdOnlineDisable: [],
+  cmdPlayingDo: [],
+  agent: { agentserver: "disable", tools: [] },
+  mcp: { is_publish: false, mcp_name: "", mcp_items: [] },
+  // 屏幕（LVGL）、4G（LTE）、OTA 分区：生成器先默认关闭，与平台版本页默认值一致；
+  // 需要时在平台版本页手工开启（生成器不自动生成这些能力）。
+  lvgl: {
+    lvglserver: "disable",
+    lvglData: {
+      id: "",
+      name: "测试",
+      description: "",
+      version: "1.0.0",
+      versionCode: 1,
+      author: "",
+      components: {},
+      animations: { timelines: [], sequences: [] },
+      assets: { images: [], fonts: [], themes: [] },
+      settings: {
+        screen: { width: 480, height: 320 },
+        lvgl: { version: "8.3.0", colorDepth: 16 },
+        output: { format: "python", path: "" },
+      },
+    },
+  },
+  lte: { enable: "disable", cqi_bad_threshold: 20, cqi_bad_duration: 20, ws_tx_fail_max: 20 },
+  ota: {
+    enable: false,
+    otaData: {
+      AU: { start: "0x009FE000", size: "0x00180000" },
+      UI: { start: "0x00B7E000", size: "0x00280000" },
+    },
+  },
+};
+
+function deepClone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value));
+}
+
+/**
+ * 需求文本 → 小程序产品模板。顺序即优先级；模板目录见 `data/iot_templates.json`
+ * （由 `scripts/productjson-iot-templates.ts` 从平台前端 catalog.js 抽取）。
+ */
+const IOT_TEMPLATE_KEYWORDS: Array<[string, string[]]> = [
+  ["aircon", ["空调"]],
+  ["fan", ["风扇", "电扇"]],
+  ["curtain", ["窗帘"]],
+  ["heater", ["取暖器", "取暖", "暖风机"]],
+  ["ricecooker", ["电饭煲", "饭煲"]],
+  ["induction", ["电磁炉"]],
+  ["airfryer", ["空气炸锅", "炸锅"]],
+  ["waterpurifier", ["净水器", "净水机"]],
+  ["waterheater", ["热水器"]],
+  ["robotvacuum", ["扫地机", "扫地机器人", "扫地"]],
+  ["doorlock", ["门锁", "智能锁"]],
+  ["teabar", ["茶吧机", "茶吧"]],
+  ["sofa", ["沙发"]],
+  // 放在最后：避免「台灯」「灯带」等被更具体的品类抢走
+  ["ceilinglight", ["吸顶灯", "灯", "照明"]],
+];
+
+/** 没有品类命中时的兜底模板（SU-63T 常见是灯类产品）。 */
+const IOT_TEMPLATE_FALLBACK = "ceilinglight";
 
 /**
  * 自学习（CWSL）的固定回复模板 —— 与平台前端 `CmdQytl.vue` 的 `const studyConfig`
@@ -81,9 +222,36 @@ const STUDY_ACTIONS: any[] = [
 ];
 
 /** 深拷贝：调用方可能就地改 actions 里的字段，别让模板被污染。 */
-function cloneStudyActions(): any[] {
-  return JSON.parse(JSON.stringify(STUDY_ACTIONS));
+function cloneStudyActions(family: any = "qytl"): any[] {
+  const template = family === "yzs" ? STUDY_ACTIONS_YZS : STUDY_ACTIONS;
+  return JSON.parse(JSON.stringify(template));
 }
+
+/**
+ * 云知声（yzs）族的自学习回复模板 —— 与平台 `CmdYzsT/B/L.vue` 的 `const studyConfig`
+ * 逐字段一致。qytl 族用上面的 `STUDY_ACTIONS`，两族模板的动作名完全不同：
+ * qytl 是 `(CWSL_*)`，yzs 是 `startStudy / clearStudy / clearStuCmd / …`。
+ * 平台版本详情页按族渲染，混用会让页面读不到预期动作。
+ */
+const STUDY_ACTIONS_YZS: any[] = [
+  {
+    action: "startStudy",
+    word: "开始学习",
+    replys: [
+      { reply: "开始学习唤醒词，请在安静环境下说话" },
+      { reply: "已有学习数据，请说重置学习进行重置" },
+      { reply: "学习成功请再说一次" },
+      { reply: "学习失败，请重试一次" },
+      { reply: "学习完成" },
+      { reply: "学习中止，已退出" },
+    ],
+  },
+  { action: "clearStudy", word: "重置学习", replys: [{ reply: "学习数据已重置" }] },
+  { action: "clearStuCmd", word: "清除学习命令词", replys: [{ reply: "命令词学习数据已清除" }] },
+  { action: "clearStuWakeup", word: "清除学习唤醒词", replys: [{ reply: "唤醒词学习数据已清除" }] },
+  { action: "startStuWakeup", word: "开始学习唤醒词", replys: [] },
+  { action: "startStuCmd", word: "开始学习命令词", replys: [] },
+];
 
 /** 与平台一致的紧凑序列化（UTF-8 原文，不做 unicode 转义）。 */
 export function dumps(obj: unknown): string {
@@ -291,7 +459,7 @@ function _ctrl(actionType: any = "", fn: any = "", command: any = ""): any {
       period: 10, times: 1,
       var_name: "", var_opr: "", var_mode: "", var_data: "",
       var_param: "", var_var: "",
-      sys_type: "", sys_opr: "", sys_args: [],
+      sys_type: "", sys_opr: "", sys_args: {},
     },
     is_delayed: "0", delayed_time: 0,
     is_flip: "0", flip_time: 0,
@@ -589,6 +757,148 @@ export class Builder {
     };
   }
 
+  /**
+   * 小程序（IOT）配置块。
+   *
+   * SU-63T 这类蓝牙模组默认要开小程序：`cmd.iot.iotserver = "enable"` 同时决定
+   * 平台 SDK 的 appType（`HB_B_BT_SDK_Generator_thirdparty`，不开就是无蓝牙的 HB_B），
+   * 并把小程序页面/物模型/动作一起写进版本，产品导入后「小程序」页签就是可用状态。
+   *
+   * 控件来自平台「产品模板」目录（`data/iot_templates.json`），按需求品类匹配；
+   * 匹配不到用兜底模板——不手写控件，保证和前端设计器的控件结构一致。
+   *
+   * 开关来源：spec.iot.enable 优先，其次能力字典的 defaults.iot.enable。
+   * 平台不支持的 p_system 一律不写（写了也不会生效，反而让版本变脏）。
+   */
+  /** 读能力字典 `defaults.<group>.<key>`，没有就用平台代码里的兜底值（不同环境机型 id/设备名不同） */
+  private _defaultValue(group: string, key: string, fallback: string): string {
+    const defaults = pyOr(pyGet(this.cap, "defaults"), {});
+    const section = pyOr(pyGet(defaults, group), {});
+    const value = pyGet(section, key);
+    return pyTruthy(value) ? pyStr(value) : fallback;
+  }
+
+  private _build_iot(): any | null {
+    const pSystem = pyStr(pyGet(this.cap, "p_system"));
+    if (!IOT_P_SYSTEMS.has(pSystem)) return null;
+
+    const iotSpec = pyGet(this.spec, "iot");
+    const iotDefaults = pyGet(pyOr(pyGet(this.cap, "defaults"), {}), "iot");
+    const explicit = pyGet(iotSpec, "enable");
+    const enabled = explicit === undefined || explicit === null
+      ? pyGet(iotDefaults, "enable", false)
+      : explicit;
+    // 模型偶尔把布尔写成字符串（"false"）；pyTruthy("false") 会当成真，这里单独兜一下。
+    const enabledBool = typeof enabled === "string"
+      ? !["false", "0", "no", "off", "disable"].includes(enabled.trim().toLowerCase())
+      : pyTruthy(enabled);
+    if (!enabledBool) return null;
+
+    const templates = data.iotTemplates();
+    const keys = Object.keys(templates);
+    if (keys.length === 0) return null;
+
+    const want = pyStr(pyGet(iotSpec, "template")).trim();
+    const templateKey = want && templates[want] ? want : this._pickIotTemplate(templates);
+
+    const tpl = templates[templateKey];
+    const page = JSON.parse(JSON.stringify(tpl.page));
+    const product = pyOr(pyGet(this.spec, "product"), {});
+    const productName = pyStr(pyGet(product, "name")).trim();
+    if (productName) page.params.name = productName.slice(0, 20);
+    const deviceId = this._defaultValue("iot", "profileId", IOT_DEVICE_IDS[pSystem] ?? "");
+    if (deviceId) page.params.id = deviceId;
+
+    const profile = JSON.parse(JSON.stringify(tpl.profile));
+    profile.name = page.params.name;
+    profile.id = page.params.id;
+    // JL-17T 的小程序是 WiFi + BLE + 大模型三通道（CmdJlAc791n.vue 的 iot_profile 默认
+    // ble/wifi/ai 全是 enable）；yzs 模板只有蓝牙，这里按平台真实导出补齐。
+    if (pSystem === JL_P_SYSTEM) {
+      for (const key of ["ble", "wifi", "ai"]) {
+        page.params[key] = "enable";
+        profile[key] = "enable";
+      }
+    }
+
+    const block = {
+      iotserver: "enable",
+      iotserverJson: {
+        properties: JSON.parse(JSON.stringify(tpl.properties)),
+        services: [],
+        events: [],
+      },
+      iot_act_items: JSON.parse(JSON.stringify(tpl.act_items)),
+      iot_profile: profile,
+      ui_data: [{ page, items: JSON.parse(JSON.stringify(tpl.items)) }],
+    };
+    // 模板只摆控件，不绑行为；小程序按钮要能触发已生成的语音行为，必须在这里补上
+    // do_items[].doAction + iot_act_items 的「关联行为」条目（与平台设计器一致）。
+    bindIotTemplate(
+      block,
+      this._behaviors(),
+      pyOr(pyGet(this.spec, "variables"), []),
+    );
+    return block;
+  }
+
+  /** 按产品名/品类/命令词匹配产品模板；都不中就用兜底模板。 */
+  private _pickIotTemplate(templates: Record<string, data.IotTemplateDef>): string {
+    const product = pyOr(pyGet(this.spec, "product"), {});
+    const parts: string[] = [
+      pyStr(pyGet(product, "name")),
+      pyStr(pyGet(product, "goods_name")),
+    ];
+    for (const b of this._behaviors()) {
+      for (const x of pyOr(pyGet(b, "words"), [])) parts.push(pyStr(x));
+      parts.push(pyStr(pyGet(b, "reply")));
+    }
+    const text = parts.join(" ");
+    for (const [key, words] of IOT_TEMPLATE_KEYWORDS) {
+      if (!templates[key]) continue;
+      if (words.some((word) => text.includes(word))) return key;
+    }
+    if (templates[IOT_TEMPLATE_FALLBACK]) return IOT_TEMPLATE_FALLBACK;
+    return Object.keys(templates)[0];
+  }
+
+  /**
+   * JL 版本页的「小程序关闭态」iot 对象。
+   *
+   * 为什么不能写 `ui_data: []` 或 `null`：
+   *   * `assignCmd()` 里 `if (obj.iot.ui_data != null)` 命中后会取 `data[0].pageId`，空数组崩溃；
+   *   * `updVerCmdCfg()` 又无条件 `cmd.iot.ui_data.forEach(...)`，null 崩溃。
+   * 所以给一个结构完整、但页面为空、没有控件的小程序数据（平台设计师打开时是空白页）。
+   */
+  private _build_jl_disabled_iot(): any {
+    const product = pyOr(pyGet(this.spec, "product"), {});
+    const name = (pyStr(pyGet(product, "name")).trim() || "设备").slice(0, 20);
+    const profileId = this._defaultValue("iot", "profileId", "JL_17T");
+    return {
+      iotserver: "disable",
+      iotserverJson: { properties: [], services: [], events: [] },
+      iot_act_items: [],
+      iot_profile: {},
+      ui_data: [
+        {
+          page: {
+            name: "设备页",
+            type: "page",
+            params: {
+              name,
+              id: profileId,
+              remark: "",
+              ble: "enable",
+              wifi: "enable",
+              ai: "enable",
+            },
+          },
+          items: [],
+        },
+      ],
+    };
+  }
+
   private _build_cmd(): [any, any[]] {
     const voice = pyOr(pyGet(this.spec, "voice"), {});
     const cmds: any[] = [];
@@ -655,10 +965,58 @@ export class Builder {
       }
 
       for (const c of pyOr(pyGet(b, "controls"), [])) {
-        act["ctrl_items"].push(this._build_control(c, action));
+        for (const ctrl of this._build_control_list(c, action)) {
+          act["ctrl_items"].push(ctrl);
+        }
       }
 
       acts.push(act);
+    }
+
+    // 定时器超时行为：spec.timers[].action 指定的行为在定时器超时后执行。
+    // 平台约定是独立行为（trigger=event_in、event_name=_TIMER_OUT_），
+    // 这里复制目标行为的控制项，并把超时回复作为播报控制追加。
+    const timerTaken = behaviors.map((b: any) => pyStr(pyGet(b, "action")));
+    for (const t of this._timer_defs()) {
+      const timerName = pyStr(pyGet(t, "name"));
+      const target = pyStr(pyGet(t, "action", ""));
+      if (!timerName || !target) continue;
+      const targetBehavior = behaviors.find((b: any) => pyStr(pyGet(b, "action")) === target);
+      if (!targetBehavior) {
+        throw new SpecError(`定时器 ${timerName} 指定的行为 ${target} 不存在`);
+      }
+      const eventAction = this._timer_event_action(timerName, timerTaken);
+      timerTaken.push(eventAction);
+
+      const ctrlItems: any[] = [];
+      for (const c of pyOr(pyGet(targetBehavior, "controls"), [])) {
+        for (const ctrl of this._build_control_list(c, target)) {
+          ctrlItems.push(ctrl);
+        }
+      }
+      const reply = pyStr(pyGet(t, "reply", ""));
+      if (reply) {
+        const play = _ctrl("play");
+        play["voice_content"] = [{ type: "text", value: reply }];
+        ctrlItems.push(play);
+      }
+
+      acts.push({
+        action: eventAction,
+        word: "",
+        trigger_items: [this._build_timer_trigger(timerName)],
+        ctrl_items: ctrlItems,
+      });
+      cmds.push({
+        num: pyStr(cmds.length + 1),
+        tips: "", wordTips: "",
+        action: eventAction,
+        trigger: ["event_in"],
+        word: "",
+        reply: "",
+        remark: "",
+        isCMD: false,
+      });
     }
 
     // 新格式约定：action_config[0] 是 wakeup_uni 占位（与当前前端一致）
@@ -674,13 +1032,132 @@ export class Builder {
       const s = pyStr(x);
       if (s) cmdReply.push(s);
     }
-    const cmd_obj = {
+    const cmd_obj: any = {
       cmdSensitivity: pyGet(voice, "sensitive", "middle"),
       cmdWord: cmds,
       cmdReply: cmdReply,
       cmdWrong: { word: pyOr(pyGet(voice, "wrong"), ""), wordTips: "" },
     };
+    const iot = this._build_iot();
+    if (iot) cmd_obj.iot = iot;
+    // JL-17T 的版本页是独立实现：这几个字段它会在 `assignCmd()`/`freshCmdWords()`
+    // 里无条件读取，缺失会让页面打不开（yzs/qytl 页面没有这个要求，别扩散到其它模组）。
+    if (pyStr(pyGet(this.cap, "p_system")) === JL_P_SYSTEM) {
+      for (const [key, value] of Object.entries(JL_CMD_DEFAULT)) {
+        if (cmd_obj[key] === undefined) cmd_obj[key] = deepClone(value);
+      }
+      if (cmd_obj.iot === undefined) cmd_obj.iot = this._build_jl_disabled_iot();
+    }
     return [cmd_obj, [wakeup_uni].concat(acts)];
+  }
+
+  /** spec.timers 定义列表 */
+  private _timer_defs(): any[] {
+    return pyOr(pyGet(this.spec, "timers"), []);
+  }
+
+  /** 按名字查 spec.timers[].time（毫秒） */
+  private _timer_time(name: any): any {
+    const target = pyStr(name);
+    if (!target) return null;
+    for (const t of this._timer_defs()) {
+      if (pyStr(pyGet(t, "name")) === target) {
+        return pyGet(t, "time", pyGet(t, "duration", null));
+      }
+    }
+    return null;
+  }
+
+  /** 生成定时器超时触发项 */
+  private _build_timer_trigger(timerName: string): any {
+    const trig = _trigger("event_in");
+    trig["params"]["event_in"] = { event_trigger: [timerName], event_name: "_TIMER_OUT_" };
+    return trig;
+  }
+
+  /** 定时器超时行为的 action 名：t_<timerName>，去非法字符并保证 2-15 字符且不重复 */
+  private _timer_event_action(timerName: string, taken: string[]): string {
+    const clean = pyStr(timerName).replace(/[^A-Za-z0-9_]/g, "_");
+    let base = `t_${clean}`;
+    if (!/^[A-Za-z_$]/.test(base)) base = `t_${base}`;
+    base = base.slice(0, 15);
+    let name = base;
+    let n = 2;
+    while (taken.includes(name) || name.length < 2) {
+      const suffix = `_${n}`;
+      name = base.slice(0, Math.max(1, 15 - suffix.length)) + suffix;
+      n += 1;
+    }
+    return name;
+  }
+
+  /** 一个 spec 控制项可能展开成多个平台控制项（未指定名字的 timer_stop 展开为停止所有定时器） */
+  private _build_control_list(c: any, action: any): any[] {
+    if (
+      pyGet(c, "type") === "sys" &&
+      pyGet(c, "sys_type") === "timer" &&
+      pyGet(c, "sys_opr") === "timer_stop"
+    ) {
+      const explicit = this._sys_arg1_source(c);
+      if (!pyTruthy(explicit)) {
+        const names = this._timer_defs()
+          .map((t: any) => pyStr(pyGet(t, "name")))
+          .filter(Boolean);
+        if (names.length > 0) {
+          return names.map((name) => this._build_sys_control(c, action, name));
+        }
+      }
+    }
+    return [this._build_control(c, action)];
+  }
+
+  /** 从 spec 控制项的 data/name/timer/arg1 字段取 arg1（定时器名、变量名、跳转行为等） */
+  private _sys_arg1_source(c: any): string {
+    return pyStr(
+      pyGet(c, "data", pyGet(c, "arg1", pyGet(c, "name", pyGet(c, "timer", "")))),
+    );
+  }
+
+  /** 构建系统设置控制项（定时器类必须带 sys_args.arg1，timer_start 还要 arg2/arg3） */
+  private _build_sys_control(c: any, action: any, timerNameOverride: string | null = null): any {
+    const sysType = pyStr(pyGet(c, "sys_type", ""));
+    const sysOpr = pyStr(pyGet(c, "sys_opr", ""));
+    const ctrl = _ctrl("sys_set");
+    ctrl["params"]["sys_type"] = sysType;
+    ctrl["params"]["sys_opr"] = sysOpr;
+
+    const args: Record<string, any> = {};
+    let arg1 = timerNameOverride !== null ? timerNameOverride : this._sys_arg1_source(c);
+    if (pyTruthy(arg1)) {
+      args["arg1"] = arg1;
+    } else if (sysType === "timer" && sysOpr === "timer_start") {
+      // 只定义了一个定时器时允许省略 data，直接用它
+      const names = this._timer_defs()
+        .map((t: any) => pyStr(pyGet(t, "name")))
+        .filter(Boolean);
+      if (names.length === 1) {
+        arg1 = names[0];
+        args["arg1"] = arg1;
+      }
+    }
+
+    if (sysType === "timer" && sysOpr === "timer_start") {
+      let duration = pyGet(
+        c,
+        "time",
+        pyGet(c, "duration", pyGet(c, "arg2", null)),
+      );
+      if (!pyTruthy(duration)) duration = this._timer_time(arg1);
+      if (pyTruthy(duration)) {
+        args["arg2"] = pyInt(duration);
+      }
+      args["arg3"] = pyStr(pyGet(c, "mode", pyGet(c, "arg3", "1")));
+    }
+
+    if (Object.keys(args).length > 0) {
+      ctrl["params"]["sys_args"] = args;
+    }
+    return ctrl;
   }
 
   private _build_control(c: any, action: any): any {
@@ -714,10 +1191,7 @@ export class Builder {
       return ctrl;
     }
     if (ctype === "sys") {
-      const ctrl = _ctrl("sys_set");
-      ctrl["params"]["sys_type"] = pyGet(c, "sys_type", "");
-      ctrl["params"]["sys_opr"] = pyGet(c, "sys_opr", "");
-      return ctrl;
+      return this._build_sys_control(c, action);
     }
     if (ctype === "var") {
       if (!pyTruthy(pyGet(c, "name"))) {
@@ -817,7 +1291,7 @@ export class Builder {
         throw new SpecError(`voice.${pyStr(name)} 必须在 0-100，当前 ${pyStr(val)}`);
       }
     }
-    return {
+    const out: any = {
       voiceType: "speaker",
       speaker: {
         id: hit["id"], name: hit["name"],
@@ -830,6 +1304,16 @@ export class Builder {
       speed: speed,
       brightness: brightness,
     };
+    // SU-23T（yzs_hb_lpro2）平台的 CustomVoiceYzsL 会校验 pitch；
+    // 其它 yzs 页面没有这个字段，写进去会被忽略，这里只给 L2 补整数默认值。
+    if (pyStr(pyGet(this.cap, "p_system")) === "yzs_hb_lpro2") {
+      const pitch = pyInt(pyGet(voice, "pitch", pyGet(dv, "pitch", 50)));
+      if (!(0 <= pitch && pitch <= 100)) {
+        throw new SpecError(`voice.pitch 必须在 0-100，当前 ${pyStr(pitch)}`);
+      }
+      out.pitch = pitch;
+    }
+    return out;
   }
 
   private _build_other(): any {
@@ -875,17 +1359,21 @@ export class Builder {
 
   private _build_study(): any {
     const st = pyOr(pyGet(this.spec, "study"), {});
+    const family = pyGet(this.cap, "family");
     if (!pyTruthy(pyGet(st, "enable"))) {
-      // 关闭时也要带全 STUDY_ACTIONS：平台版本详情页假定
-      // (CWSL_REGISTRATION_WAKE) 一定存在，空数组会让页面初始化崩掉。
+      // 关闭时也要带全模板：平台版本详情页会按族读取固定动作名，
+      // 空数组会让页面初始化崩掉（qytl 族缺 (CWSL_REGISTRATION_WAKE) 必崩）。
       return {
         open: "0", success_count: "1", fail_count: "5",
-        one_mode: "1", actions: cloneStudyActions(),
+        one_mode: "1", actions: cloneStudyActions(family),
       };
     }
     throw new SpecError(
-      "study.enable=true 暂未支持：自学习要改 signal.alg_use（asr+cwsl*）并影响固件体积，" +
-        "请在平台上手工开启；study_config 的 9 条 (CWSL_*) 回复模板生成器已自带，不用另配",
+      family === "yzs"
+        ? "study.enable=true 暂未支持：自学习会改信号处理/固件体积，请在平台版本页手工开启；" +
+            "study_config 的 6 条 yzs 自学习回复模板（startStudy/clearStudy…）生成器已自带"
+        : "study.enable=true 暂未支持：自学习要改 signal.alg_use（asr+cwsl*）并影响固件体积，" +
+            "请在平台上手工开启；study_config 的 9 条 (CWSL_*) 回复模板生成器已自带，不用另配",
     );
   }
 
@@ -922,6 +1410,39 @@ export class Builder {
       });
     }
     return { timers: timers };
+  }
+
+  /**
+   * 通讯配置（`comm_config`）。
+   *
+   * yzs/qytl 的版本详情页只读 `protocol_ids`（`FirmwareH::downModelFile` 也只用它拼
+   * `_protocols_`），所以其它模组保持原来的 `{protocol_ids:[]}` 不变。
+   * JL-17T 的版本页是独立的 `CommJlAc791n.vue`：wifi/ble/links/trans_rules/topics 都是
+   * 硬读取，缺了页面直接报错 —— 必须输出完整默认对象（平台新建 JL 版本保存后也是这份）。
+   */
+  private _build_comm(): any {
+    const pSystem = pyStr(pyGet(this.cap, "p_system"));
+    if (pSystem !== JL_P_SYSTEM) return { protocol_ids: [] };
+
+    const comm = deepClone(JL_COMM_DEFAULT);
+    // 设备名前缀随环境/产品走能力字典（正式服默认 JX-17T，测试服 JL-17T）
+    for (const [key, defaultValue] of [
+      ["wifi", "wifiName"],
+      ["ble", "bleName"],
+    ] as const) {
+      comm[key].name = this._defaultValue("comm", defaultValue, comm[key].name);
+    }
+    const over = pyOr(pyGet(this.spec, "comm"), {});
+    // 允许 spec 覆盖设备名前缀与协议引用（host 侧一般不用，手写 spec / 单测可用）
+    for (const key of ["wifi", "ble"]) {
+      const patch = pyGet(over, key);
+      if (patch && typeof patch === "object" && !Array.isArray(patch)) {
+        Object.assign(comm[key], patch);
+      }
+    }
+    const protocolIds = pyGet(over, "protocol_ids");
+    if (Array.isArray(protocolIds)) comm.protocol_ids = protocolIds.slice();
+    return comm;
   }
 
   // -------------------------------------------------------------- 组装
@@ -965,8 +1486,22 @@ export class Builder {
       audio_config: pyOr(pyGet(this.spec, "audio"), []),
     };
 
+    // 版本 mode：
+    //   * 蜂鸟M（yzs1）与启英泰伦用 2（平台「无阈值/快速生成」那套，线上 CI-03T、SU-03T 都是 2）；
+    //   * 蜂鸟B / LPro 等其他 yzs 模组**必须用 1**：SdkYzs::hdlSecDevModelData 末尾有一条
+    //     `if (!isset(_app_type_) && mode == 2) _app_type_ = 'HB_M_nothresh_SDK_Generator_thirdparty'`，
+    //     会把 B/LPro 的 appType 覆盖成蜂鸟M 的生成器，云端 SDK 构建必然失败
+    //     （2026-12-08 实测：SU-63T mode=2 三次全失败、mode=1 一次成功；SU-23T 同因）。
+    const family = pyGet(this.cap, "family");
+    const pSystem = pyStr(pyGet(this.cap, "p_system"));
+    // 杰理 AC791N 虽然走云知声算法（family=yzs），但平台按自己的 appType 表处理 mode：
+    // SdkYzs 对 jl_ac791n 的 mode=1 用 HB_US726_lib500k_ssp、mode=2 用 nothresh 版，
+    // 两者都合法，版本页对中文产品默认 mode=2（快速发布版），所以不要套蜂鸟B/LPro 的强制 1。
+    const forcedYzsMode =
+      family === "yzs" && pSystem !== "yzs1" && pSystem !== JL_P_SYSTEM ? 1 : null;
+
     const ver: any = {
-      mode: pyInt(pyGet(version, "mode", 2)),
+      mode: forcedYzsMode ?? pyInt(pyGet(version, "mode", 2)),
       version: date + "001",
       version_describe: pyGet(version, "describe", ""),
       status: 1,
@@ -979,7 +1514,7 @@ export class Builder {
     // comm_config 即使没协议也必须给：FirmwareH::downModelFile 只有在
     // comm_config.protocol_ids 存在时才往 model.json 里塞 _protocols_，
     // 少了这一段编译脚本会拿到一份没有 _protocols_ 的 model.json。
-    ver["comm_config"] = dumps({ protocol_ids: [] });
+    ver["comm_config"] = dumps(this._build_comm());
 
     const out: any = {
       goods_id: ids["goods_id"],

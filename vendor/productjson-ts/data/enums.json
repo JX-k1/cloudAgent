@@ -1,11 +1,48 @@
 {
   "_comment": "枚举字典：来自 13 份线上 model.json 样本统计 + 后端/前端代码，作为生成器与校验器的唯一枚举来源。修改此处即同时影响两者。",
-  "languages": ["cn", "en", "jp", "kr"],
-  "sensitivities": ["low", "middle", "high"],
-  "action_types": ["pin_out", "play", "sys_set", "var_set"],
-  "trigger_types": ["gpio_in", "uart_in", "adc_in", "pulse_in", "event_in", "condition"],
-  "commands": ["set", "pulse", "increase", "decrease", "send", "baudrate_sync_ack"],
-  "sys_types": ["play", "asr", "timer", "timers", "process", "doa", "boot"],
+  "languages": [
+    "cn",
+    "en",
+    "jp",
+    "kr"
+  ],
+  "sensitivities": [
+    "low",
+    "middle",
+    "high"
+  ],
+  "action_types": [
+    "pin_out",
+    "play",
+    "sys_set",
+    "var_set",
+    "ir_control"
+  ],
+  "trigger_types": [
+    "gpio_in",
+    "uart_in",
+    "adc_in",
+    "pulse_in",
+    "event_in",
+    "condition"
+  ],
+  "commands": [
+    "set",
+    "pulse",
+    "increase",
+    "decrease",
+    "send",
+    "baudrate_sync_ack"
+  ],
+  "sys_types": [
+    "play",
+    "asr",
+    "timer",
+    "timers",
+    "process",
+    "doa",
+    "boot"
+  ],
   "sys_ops": [
     "user_player_stop",
     "user_player_set_volume_min",
@@ -35,10 +72,26 @@
     "timer_stop",
     "goto_action"
   ],
-  "var_ops": ["set", "increase", "decrease"],
-  "var_modes": ["data", "param", "var"],
-  "var_types": ["int", "char", "unsigned char", "double", "string"],
-  "voice_types": ["speaker"],
+  "var_ops": [
+    "set",
+    "increase",
+    "decrease"
+  ],
+  "var_modes": [
+    "data",
+    "param",
+    "var"
+  ],
+  "var_types": [
+    "int",
+    "char",
+    "unsigned char",
+    "double",
+    "string"
+  ],
+  "voice_types": [
+    "speaker"
+  ],
   "event_names": [
     "USER_GOTO_SLEEPING",
     "_SYS_BOOT_",
@@ -82,19 +135,77 @@
     "versions_max": 100
   },
   "c_keywords": [
-    "auto", "enum", "restrict", "unsigned", "break", "extern", "return",
-    "void", "case", "float", "short", "volatile", "char", "for", "signed", "while",
-    "const", "goto", "sizeof", "_Bool", "continue", "if", "static", "_Complex",
-    "default", "inline", "struct", "_Imaginary", "do", "int", "switch",
-    "double", "long", "typedef", "else", "register", "union"
+    "auto",
+    "enum",
+    "restrict",
+    "unsigned",
+    "break",
+    "extern",
+    "return",
+    "void",
+    "case",
+    "float",
+    "short",
+    "volatile",
+    "char",
+    "for",
+    "signed",
+    "while",
+    "const",
+    "goto",
+    "sizeof",
+    "_Bool",
+    "continue",
+    "if",
+    "static",
+    "_Complex",
+    "default",
+    "inline",
+    "struct",
+    "_Imaginary",
+    "do",
+    "int",
+    "switch",
+    "double",
+    "long",
+    "typedef",
+    "else",
+    "register",
+    "union"
   ],
   "punctuation_chars": "`~!@#$^&*\"+_()={}':;,[]<>.?~!@#￥……&*（）——{}【】‘’；：”“'。，、？",
   "voice_pinyin": {
-    "cn": ["chengzi", "xiaomei", "xiaoxiao", "lele", "fangfang", "adong", "chengcheng",
-           "xiaoying_gaoxing", "xiaoying_richang", "xiaoying_wenhe", "xiaoying_renzhen",
-           "keke_v1", "keke_v2", "xiaomeng_v1"],
-    "en": ["Dora", "Rebecca", "Ana", "Dane", "Allen", "Ava"],
-    "jp": ["yingzi"],
-    "kr": ["zhien", "youjin", "junhao"]
+    "cn": [
+      "chengzi",
+      "xiaomei",
+      "xiaoxiao",
+      "lele",
+      "fangfang",
+      "adong",
+      "chengcheng",
+      "xiaoying_gaoxing",
+      "xiaoying_richang",
+      "xiaoying_wenhe",
+      "xiaoying_renzhen",
+      "keke_v1",
+      "keke_v2",
+      "xiaomeng_v1"
+    ],
+    "en": [
+      "Dora",
+      "Rebecca",
+      "Ana",
+      "Dane",
+      "Allen",
+      "Ava"
+    ],
+    "jp": [
+      "yingzi"
+    ],
+    "kr": [
+      "zhien",
+      "youjin",
+      "junhao"
+    ]
   }
 }

@@ -32,6 +32,18 @@ for f in vendor/productjson-ts/src/index.ts \
     missing=1
   fi
 done
+# 可选：扩展模组字典（SU-03T / SU-23T / SU-63T / CI-95Cx / CI-73Tx）；缺失时只剩 CI-03T
+if [ -f src/software/productjson/modules/productjson-modules.json ]; then
+  echo "  ok src/software/productjson/modules/productjson-modules.json"
+else
+  echo "  WARN 缺少 src/software/productjson/modules/productjson-modules.json（只支持 CI-03T）"
+fi
+# 可选：小程序产品模板快照（SU-63T 默认开小程序用）；缺失时 SU-63T 不写 iot 配置
+if [ -f vendor/productjson-ts/data/iot_templates.json ]; then
+  echo "  ok vendor/productjson-ts/data/iot_templates.json"
+else
+  echo "  WARN 缺少 vendor/productjson-ts/data/iot_templates.json（SU-63T 不会带小程序控件）"
+fi
 exit $missing
 EOS
 

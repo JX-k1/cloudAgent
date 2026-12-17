@@ -30,7 +30,109 @@ export interface DesignBuildDeps {
   suggest: (libId: string) => string[];
 }
 
+/** 修复轮附带的设计 JSON 上限：只有极端超长才兜底截断（48 器件上限的设计约 20k 字符） */
+const MAX_REPAIR_DESIGN_JSON_CHARS = 120_000;
+
+/**
+ * 修复轮要附带的「当前设计 JSON」。
+ *
+ * 之前这里按 16k 字符硬截断：设计稍大一点就是半截 JSON，模型没法照着改，
+ * 只能整份重写——真实翻车是重写后顺手删掉了没被点名的按键。
+ * 修复轮必须看到完整、合法的 JSON，否则它给不出「只改被指出地方」的结果。
+ */
+export function repairPromptDesignJson(design: DesignJson): string {
+  const text = JSON.stringify(design);
+  return text.length > MAX_REPAIR_DESIGN_JSON_CHARS
+    ? text.slice(0, MAX_REPAIR_DESIGN_JSON_CHARS)
+    : text;
+}
+
+/** 修复轮返回的「补丁」：只带要改的器件与要删的 ref，不重写整份设计 */
+export interface DesignPatch {
+  /** 要新增/覆盖的器件（按 ref 匹配，字段级合并到原器件上） */
+  parts: DesignPartJson[];
+  /** 要删掉的 ref */
+  remove: string[];
+}
+
+/**
+ * 解析修复轮输出。
+ *
+ * 优先当**补丁**处理：模型只回被点名的器件（`{"parts":{"U4":{...}},"remove":["U9"]}`），
+ * 这样输出小、便宜，也不会像整份重写那样顺手删掉无关器件（真实翻车：修复轮把按键删了）。
+ * 整份设计仍然接受：模型不听话、直接回整份时不能判失败。
+ *
+ * 判定顺序：
+ *  1) parts 是对象 → 补丁；
+ *  2) parts 是数组且带 name/board → 整份设计；
+ *  3) parts 是数组但没有 name/board → 当补丁（否则会把整块板覆盖成只剩这几个器件）。
+ */
+export function parseRepairResponse(
+  text: string,
+): { design?: DesignJson; patch?: DesignPatch } | null {
+  const parsed = parseDesignJson(text);
+  if (!parsed.design) return null;
+  const value = parsed.design as Record<string, unknown>;
+  const parts = value.parts;
+  const remove = Array.isArray(value.remove)
+    ? value.remove.map((ref) => asString(ref)).filter(Boolean)
+    : [];
+  if (parts && typeof parts === "object" && !Array.isArray(parts)) {
+    const list = Object.entries(parts as Record<string, unknown>)
+      .filter(([, item]) => item && typeof item === "object" && !Array.isArray(item))
+      .map(([ref, item]) => ({
+        ...(item as Record<string, unknown>),
+        ref: asString((item as Record<string, unknown>).ref) || ref,
+      })) as DesignPartJson[];
+    return list.length || remove.length ? { patch: { parts: list, remove } } : null;
+  }
+  if (Array.isArray(parts)) {
+    const hasIdentity = Boolean(asString(value.name)) || Boolean(value.board && typeof value.board === "object");
+    if (hasIdentity) return { design: parsed.design };
+    const list = parts as DesignPartJson[];
+    return list.length || remove.length ? { patch: { parts: list, remove } } : null;
+  }
+  if (remove.length) return { patch: { parts: [], remove } };
+  return null;
+}
+
+/**
+ * 把补丁应用到设计上：同名 ref 覆盖（字段级合并，补丁里没写的字段保留原值），
+ * 新 ref 追加，remove 里的删掉。返回给用户看的变化清单。
+ */
+export function applyDesignPatch(
+  design: DesignJson,
+  patch: DesignPatch,
+): { design: DesignJson; changes: string[] } {
+  const changes: string[] = [];
+  const removed = new Set(patch.remove.map((ref) => String(ref ?? "").trim()).filter(Boolean));
+  let parts = Array.isArray(design.parts) ? [...(design.parts as DesignPartJson[])] : [];
+  if (removed.size) {
+    parts = parts.filter((part) => {
+      const ref = asString(part?.ref);
+      if (!ref || !removed.has(ref)) return true;
+      changes.push(`修复：删除 ${ref}`);
+      return false;
+    });
+  }
+  for (const update of patch.parts) {
+    const ref = asString(update?.ref);
+    if (!ref) continue;
+    const index = parts.findIndex((part) => asString(part?.ref) === ref);
+    if (index >= 0) {
+      parts = [...parts];
+      parts[index] = { ...parts[index], ...update };
+      changes.push(`修复：更新 ${ref}`);
+    } else {
+      parts = [...parts, update];
+      changes.push(`修复：新增 ${ref}`);
+    }
+  }
+  return { design: { ...design, parts }, changes };
+}
+
 export interface BuiltDesignPin {
+  type?: string;
   number: string;
   name: string;
   net: string;
@@ -40,6 +142,8 @@ export interface BuiltDesignPart {
   ref: string;
   libId: string;
   value: string;
+  /** 最终实际使用的封装（由符号库或通配封装映射回填，不信任模型手写值） */
+  footprint?: string;
   pins: BuiltDesignPin[];
   nc: string[];
 }
@@ -296,7 +400,8 @@ interface NormalizedPart {
   ref: string;
   candidate: PartCandidate;
   value: string;
-  pins: Array<{ number: string; name: string; net: string }>;
+  footprint?: string;
+  pins: BuiltDesignPin[];
   nc: string[];
 }
 
@@ -307,7 +412,7 @@ function normalizePins(
   ref: string,
   errors: string[],
   warnings: string[],
-): { pins: Array<{ number: string; name: string; net: string }>; nc: string[] } {
+): { pins: BuiltDesignPin[]; nc: string[] } {
   const byNumber = new Map(candidate.pins.map((pin) => [pin.number, pin]));
   const source = (rawPins ?? {}) as Record<string, unknown>;
   if (rawPins !== undefined && (typeof rawPins !== "object" || rawPins === null)) {
@@ -362,6 +467,7 @@ function normalizePins(
     .map((pin) => ({
       number: pin.number,
       name: pin.name,
+      ...(pin.type ? { type: pin.type } : {}),
       net: assigned.get(pin.number) as string,
     }));
   return { pins, nc: [...nc].filter((number) => !assigned.has(number)) };
@@ -421,24 +527,189 @@ function candidateCoversPins(candidate: PartCandidate, numbers: string[]): boole
   return numbers.every((number) => available.has(number));
 }
 
+/** 引脚号重映射：替换成「功能相同、编号不同」的器件时用（旧引脚号 → 新引脚号） */
+export type PinNumberMap = Record<string, string>;
+
+/**
+ * 知名 I2S MEMS 料号 → 库里真实符号的「功能角色」表。
+ *
+ * 模型常把凭记忆的料号当 libId 写（真实翻车：`Sensor_Audio:INMP441`），而本机 KiCad
+ * 官方库只有同系列的其它型号。这类料的引脚号来自数据手册，和库里符号的编号**并不一致**
+ * （INMP441 是 1=SCK，库里 ICS-43434 是 4=SCK），所以不能按引脚号硬换，
+ * 必须按「功能角色」重新接线；表里没有的料号不做替换，交给修复轮按候选改。
+ */
+const MEMS_MIC_ROLES: Record<string, string[]> = {
+  // INMP441（LGA-6）：1=SCK 2=WS 3=SD 4=VDD 5=GND 6=L/R
+  INMP441: ["CLOCK", "WS", "DATA", "VDD", "GND", "SELECT"],
+};
+
+/** 符号引脚名 → 功能角色（同一角色在不同库里叫法不同：SCK/BCLK/CLOCK、SD/DOUT/DATA…） */
+const MIC_ROLE_PATTERNS: Array<[string, RegExp]> = [
+  ["CLOCK", /^(SCK|BCLK|CLOCK|CLK|BITCLK|SCL)$/i],
+  ["WS", /^(WS|LRCLK|WCLK|LRCK)$/i],
+  ["DATA", /^(SD|DOUT|DATA|DO|SDATA)$/i],
+  ["SELECT", /^(LR|L\/R|SEL|SELECT|LRSEL)$/i],
+  ["VDD", /^(VDD|VCC|3V3|VDD3V3|AVDD|DVDD)$/i],
+  ["GND", /^(GND|VSS|AGND|DGND)$/i],
+];
+
+const MIC_ROLE_LABELS: Record<string, string> = {
+  CLOCK: "SCK",
+  WS: "WS",
+  DATA: "SD",
+  SELECT: "L/R",
+  VDD: "VDD",
+  GND: "GND",
+};
+
+/** 6 脚 I2S MEMS 麦里本机库确实有、且能落封装的符号（角色布局一致，可互换） */
+const MEMS_MIC_CANDIDATES = ["Sensor_Audio:ICS-43434", "Sensor_Audio:SPH0645LM4H"];
+
+function roleOfPinName(name: string): string | null {
+  const text = String(name ?? "").trim();
+  for (const [role, pattern] of MIC_ROLE_PATTERNS) {
+    if (pattern.test(text)) return role;
+  }
+  return null;
+}
+
+/**
+ * 知名 I2S MEMS 料号（INMP441）→ 库里真实符号 + 引脚号重映射。
+ * 只认数据手册的 1..N 连续引脚号；模型写的引脚号对不上时宁可不猜，交给修复轮。
+ */
+function resolveMemsMicPart(
+  libId: string,
+  raw: DesignPartJson,
+  deps: DesignBuildDeps,
+): {
+  libId: string;
+  candidate: PartCandidate;
+  pinMap?: PinNumberMap;
+  note?: string;
+} | null {
+  const name = (libId.includes(":") ? libId.slice(libId.indexOf(":") + 1) : libId).trim().toUpperCase();
+  const roles = MEMS_MIC_ROLES[name];
+  if (!roles) return null;
+  const requested = requestedPinNumbers(raw).sort(
+    (left, right) => Number(left) - Number(right) || left.localeCompare(right),
+  );
+  if (requested.length < 3 || requested.length > roles.length) return null;
+  // 引脚号必须落在数据手册的 1..N 里（否则模型写的不是这颗料的引脚表）
+  if (!requested.every((number) => /^\d+$/.test(number) && Number(number) >= 1 && Number(number) <= roles.length)) {
+    return null;
+  }
+  for (const target of MEMS_MIC_CANDIDATES) {
+    const candidate = deps.read(target);
+    if (!candidate?.footprint) continue;
+    const numberByRole = new Map<string, string>();
+    for (const pin of candidate.pins) {
+      const role = roleOfPinName(pin.name);
+      if (role && !numberByRole.has(role)) numberByRole.set(role, String(pin.number));
+    }
+    const pinMap: PinNumberMap = {};
+    let complete = true;
+    for (let index = 0; index < roles.length; index += 1) {
+      const number = numberByRole.get(roles[index]);
+      if (!number) {
+        complete = false;
+        break;
+      }
+      pinMap[String(index + 1)] = number;
+    }
+    if (!complete) continue;
+    // 角色映射必须是一一对应，否则换成这颗符号会短接两个脚
+    if (new Set(Object.values(pinMap)).size !== roles.length) continue;
+    const order = roles.map(
+      (role, index) => `${MIC_ROLE_LABELS[role] ?? role}=${pinMap[String(index + 1)]}`,
+    );
+    return {
+      libId: target,
+      candidate,
+      pinMap,
+      note: `引脚号按功能重映射（${order.join("、")}）`,
+    };
+  }
+  return null;
+}
+
+/** 按 PinNumberMap 改写 pins 的键与 nc（替换成编号不同的同功能器件后必须走这一步） */
+function remapPartPins(raw: DesignPartJson, pinMap: PinNumberMap): DesignPartJson {
+  const pinsRaw = raw?.pins;
+  const pins: Record<string, unknown> = {};
+  if (pinsRaw && typeof pinsRaw === "object" && !Array.isArray(pinsRaw)) {
+    for (const [number, net] of Object.entries(pinsRaw as Record<string, unknown>)) {
+      pins[pinMap[String(number)] ?? String(number)] = net;
+    }
+  }
+  const ncRaw = Array.isArray(raw?.nc) ? (raw.nc as unknown[]) : [];
+  const nc = ncRaw.map((value) => pinMap[String(value)] ?? value);
+  return { ...raw, pins, nc };
+}
+
+/**
+ * 连接器/端子的兜底：模型经常把网络料号（`huaqiu:C2337`、`KF301-5.0-2P`、`C2337`）当成
+ * libId 写进 parts，而这类料不在通用件表里，整轮生成会因为一个 2P 端子直接失败。
+ * 这里按「ref 以 J 开头 / 文案含端子关键词 + 引脚数」映射到官方通用连接器。
+ */
+const CONNECTOR_TEXT_RE =
+  /(screw.?terminal|pluggable|plug.?in|terminal.?block|bornier|kf\s?30[01]|kf\s?128|kf\s?2edg[rv]|2edg|5\.08|ph2\.0|xh2\.54|pin.?header|header|connector|jack|端子|排针|连接器|接线|插座)/i;
+
+/** 需求/器件文案是否明确要求可插拔接线端子（区别于螺钉端子、排针） */
+const PLUGGABLE_TERMINAL_RE =
+  /(pluggable|plug[\s_-]?in|可插拔|插拔式|拔插式|kf\s?2edg[rv]|2edg|mcv?[\s_-]?1[,.]?5)/i;
+
+/** 端子/排针的通用替代候选（引脚数 → 01xNN） */
+export function connectorTargets(pinCount: number, screw: boolean, pluggable = false): string[] {
+  if (pinCount < 1 || pinCount > 9) return [];
+  const suffix = String(pinCount).padStart(2, "0");
+  // 可插拔端子只能换成真实的可插拔板端针座：不能悄悄降级成螺钉端子或 2.54mm 排针，
+  // 否则会生成一块与需求不符、但电气检查完全通过的板子。
+  if (pluggable) return [`Connector_Pluggable:Pluggable_Terminal_01x${suffix}`];
+  const targets: string[] = [];
+  if (screw) targets.push(`Connector:Screw_Terminal_01x${suffix}`);
+  targets.push(`Connector_Generic:Conn_01x${suffix}`);
+  return targets;
+}
+
 /**
  * 库里没有的 libId → 找一个真实可用的替代件：
  * 1) 先按器件类型映射到通用件（MOV → Device:Varistor、保险丝 → Device:Fuse…）；
  * 2) 78xx 稳压器按家族换成带封装的 TO-220 符号（L7812CV → LM7812_TO220）；
- * 3) 都换不到就返回 null，让调用方报错并交给模型修复。
+ * 3) 连接器/端子按 ref（J*）或文案关键词 + 引脚数换成官方通用连接器；
+ * 4) 知名 I2S MEMS 料号（INMP441）按「功能角色」换成库里的真符号，并重映射引脚号；
+ * 5) 都换不到就返回 null，让调用方报错并交给模型修复。
  */
 export function resolveUnknownPart(
   libId: string,
   raw: DesignPartJson,
   deps: DesignBuildDeps,
-): { libId: string; candidate: PartCandidate } | null {
+): {
+  libId: string;
+  candidate: PartCandidate;
+  /** 换成「功能相同、引脚号不同」的器件时的重映射表 */
+  pinMap?: PinNumberMap;
+  /** 给用户看的替换说明（例如「引脚号按功能重映射（SCK=4、WS=1…）」） */
+  note?: string;
+} | null {
   const value = asString(raw?.value);
+  const ref = asString(raw?.ref);
   const requested = requestedPinNumbers(raw);
   const text = `${libId} ${value}`;
   for (const [pattern, targets] of GENERIC_PART_FALLBACKS) {
     if (!pattern.test(text)) continue;
     // 不同 KiCad 版本的通用件命名可能不同（L7805 / LM7805），按候选顺序试
     for (const target of Array.isArray(targets) ? targets : [targets]) {
+      const candidate = deps.read(target);
+      if (candidate && candidateCoversPins(candidate, requested)) {
+        return { libId: target, candidate };
+      }
+    }
+  }
+  // 连接器/端子：J1/J2… 开头或文案含端子/排针关键词 → 通用连接器
+  if (requested.length > 0 && (CONNECTOR_TEXT_RE.test(text) || /^J\d/i.test(ref))) {
+    const pluggable = PLUGGABLE_TERMINAL_RE.test(text);
+    const screw = /(screw|terminal|bornier|kf\s?30[01]|kf\s?128|5\.08|端子|接线)/i.test(text);
+    for (const target of connectorTargets(requested.length, screw, pluggable)) {
       const candidate = deps.read(target);
       if (candidate && candidateCoversPins(candidate, requested)) {
         return { libId: target, candidate };
@@ -456,9 +727,13 @@ export function resolveUnknownPart(
       }
     }
   }
+  // 知名 I2S MEMS 料号（INMP441）：库里没有这颗，但同系列的符号可以按「功能角色」接，
+  // 引脚号会重映射（1=SCK→4 …）。表里没有的料号不猜。
+  const memsMic = resolveMemsMicPart(libId, raw, deps);
+  if (memsMic) return memsMic;
   // 注意：不做「按相似名字随便替换」。编造的 MCU/模块料号如果换成名字相近的
   // 另一颗芯片，引脚定义大概率对不上，比直接报错更危险。这类交给模型修复，
-  // 错误信息里会带真实候选（suggestParts）。
+  // 错误信息里会带真实候选（suggestParts / 修复轮按类别给候选）。
   return null;
 }
 
@@ -489,7 +764,11 @@ export function salvageUnknownParts(
     if (!libId || deps.read(libId)) continue;
     const requested = requestedPinNumbers(raw);
     if (!requested.length || requested.length > SALVAGE_MAX_PINS) continue;
-    for (const candidateId of deps.suggest(libId)) {
+    // 网络候选编号（huaqiu:C2337）先去掉前缀再查：库里可能就是按 LCSC 料号命名的
+    const suggestionSources = /^huaqiu:/i.test(libId)
+      ? [...deps.suggest(libId), ...deps.suggest(libId.replace(/^huaqiu:/i, ""))]
+      : deps.suggest(libId);
+    for (const candidateId of suggestionSources) {
       if (candidateId === libId) continue;
       const candidate = deps.read(candidateId);
       if (!candidate || candidate.pinCount > SALVAGE_MAX_PINS) continue;
@@ -510,7 +789,7 @@ export function salvageUnknownParts(
  * 两类真实坑（都来自生成出来的 design.yaml）：
  *  1. 看起来像电源、但又不在 power_nets 里的中间节点（VCC_F、VCC_A…）：
  *     Traceforge 会按名字给它一个电源符号，而这条网上只有保险丝/电感这类 passive 脚，
- *     ERC 报 `power_pin_not_driven` → 需要把它加进 power_nets（补 PWR_FLAG）。
+ *     只允许经已知串联器件追溯到声明电源或 power_out 的节点补 PWR_FLAG。
  *  2. 已经有 power_out 驱动源的网络（模组 3V3 输出、LDO 输出）如果也在 power_nets 里：
  *     PWR_FLAG 与被驱动的 power_out 会成两个输出，ERC 报 `pin_to_pin`（power output 冲突）
  *     → 需要把它从 power_nets 里去掉。
@@ -530,8 +809,18 @@ export function normalizePowerNets(
   const supplyLike = (net: string) =>
     /^(VCC|VDD|VBUS|VIN|VOUT|VBAT|3V3|5V|12V|24V|\+\d)/i.test(net) && !/GND|VSS/i.test(net);
 
-  /** net -> { pins, types } */
+  const links = new Map<string, Set<string>>();
+  const railLinks = new Map<string, Set<string>>();
+  const link = (graph: Map<string, Set<string>>, from: string, to: string) => {
+    if (!graph.has(from)) graph.set(from, new Set());
+    graph.get(from)!.add(to);
+  };
+  /** net -> { pins, types }。types 来自真实库引脚，不能按网络名猜。 */
   const nets = new Map<string, { pins: number; types: Set<string> }>();
+  /** 外部连接器落到的网络：电源从板上连接器进入时，Traceforge 需要 PWR_FLAG 才能通过 ERC。 */
+  const terminalNets = new Set<string>();
+  const conductiveSeries = /^Device:(?:Polyfuse|Fuse|FerriteBead|Ferrite_Bead|Ferrite|L|L_Small|R|R_Small)$/;
+  const nonResistiveSeries = /^Device:(?:Polyfuse|Fuse|FerriteBead|Ferrite_Bead|Ferrite|L|L_Small)$/;
   for (const raw of rawParts) {
     const libId = asString(raw?.libId) || asString(raw?.symbol);
     if (!libId) continue;
@@ -540,6 +829,23 @@ export function normalizePowerNets(
     const types = new Map(candidate.pins.map((pin) => [pin.number, pin.type ?? ""]));
     const pins = (raw?.pins ?? {}) as Record<string, unknown>;
     if (!pins || typeof pins !== "object") continue;
+    const endpoints = Object.values(pins).map(asString).filter(Boolean);
+    if (conductiveSeries.test(libId) && endpoints.length === 2 && endpoints[0] !== endpoints[1]) {
+      // 供电可经保险丝/磁珠/电感/限流电阻从已驱动轨到达。只用于确认
+      // 一个功率输入网确实有被动供电路径；不用于猜测信号或器件功能。
+      link(links, endpoints[0], endpoints[1]);
+      link(links, endpoints[1], endpoints[0]);
+      if (nonResistiveSeries.test(libId)) {
+        link(railLinks, endpoints[0], endpoints[1]);
+        link(railLinks, endpoints[1], endpoints[0]);
+      }
+    }
+    if (
+      /^(?:Connector(?:_Generic)?:|TerminalBlock:|Connector_Hirose:|Connector_JST:|Connector_PinHeader|Connector_PinSocket)/.test(libId) &&
+      !/TestPoint/i.test(libId)
+    ) {
+      for (const net of endpoints) terminalNets.add(net);
+    }
     for (const [number, rawNet] of Object.entries(pins)) {
       const net = asString(rawNet);
       if (!net) continue;
@@ -551,6 +857,28 @@ export function normalizePowerNets(
     }
   }
 
+  const sources = new Set(powerNets);
+  for (const [net, info] of nets) if (info.types.has("power_out")) sources.add(net);
+  // 连接器端子属于外部能源入口；仅当同一网络还带功率输入脚或本来就像电源/地时才把它当供电入口，
+  // 避免把普通信号端子误升级成电源（普通信号连接器仍不会满足下面的 needsFlag）。
+  for (const net of terminalNets) {
+    const info = nets.get(net);
+    if (!info) continue;
+    if (info.types.has("power_in") || supplyLike(net) || /^(?:GND|VSS|PGND|AGND|DGND|BAT_NEG|BAT_N|B-)$/i.test(net)) {
+      sources.add(net);
+    }
+  }
+  // Set iteration visits newly reached rails too. Never infer a source through a capacitor or MCU input.
+  // `railed` 只经过保险丝/磁珠/电感等滤波串联件，供“网名像电源”的中间轨使用；
+  // `reachable` 还允许电阻，仅用于本身真实标注为 power_in 的引脚（如 DW01 的 VCC 经 100Ω 取样）。
+  // 这样不会把一个命名为 VOUT_FB 的电阻分压中点仅因名字像电源就加 PWR_FLAG。
+  const expandGraph = (graph: Map<string, Set<string>>) => {
+    const reached = new Set(sources);
+    for (const net of reached) for (const next of graph.get(net) ?? []) reached.add(next);
+    return reached;
+  };
+  const railed = expandGraph(railLinks);
+  const reachable = expandGraph(links);
   const changed = { added: [] as string[], removed: [] as string[] };
   for (const [net, info] of nets) {
     const hasDriver = info.types.has("power_out");
@@ -559,14 +887,22 @@ export function normalizePowerNets(
       changed.removed.push(net);
       continue;
     }
-    if (!powerNets.has(net) && !hasDriver && info.pins >= 2 && supplyLike(net)) {
+    // KiCad ERC 的 power_pin_not_driven 对两类网络都会报：
+    //   1) VCC_F 这类 Traceforge 会生成电源符号、但没有 power_out 的中间轨；
+    //   2) 电池域 PROT_VDD / BAT_NEG 这类名字不像常见电源名、但引脚类型确实是 power_in 的网。
+    // 只有从已声明轨、真实 power_out 或外部连接器可经串联无源件到达的网络才补 PWR_FLAG；
+    // 孤立节点/两枚负载脚不会仅凭名字被标记为“有电源”。
+    const needsFlag = info.types.has("power_in")
+      ? reachable.has(net)
+      : supplyLike(net) && info.pins >= 2 && railed.has(net);
+    if (!powerNets.has(net) && !hasDriver && info.pins >= 2 && needsFlag) {
       powerNets.add(net);
       changed.added.push(net);
     }
   }
   if (!changed.added.length && !changed.removed.length) return { design, notes: [] };
   if (changed.added.length) {
-    notes.push(`power_nets 补上 ${changed.added.join("、")}（这些网像电源且没有 power_out，ERC 会报 power_pin_not_driven）`);
+    notes.push(`power_nets 补上 ${changed.added.join("、")}（已从声明电源、真实输出或外部连接器沿供电/无源路径核实）`);
   }
   if (changed.removed.length) {
     notes.push(`power_nets 去掉 ${changed.removed.join("、")}（已有 power_out 驱动，PWR_FLAG 会冲突报 pin_to_pin）`);
@@ -616,6 +952,10 @@ export function buildDesignYaml(
     }
     let candidate = deps.read(libId);
     let effectiveLibId = libId;
+    /** 替换成「编号不同」的器件后，引脚数据要按重映射表改写后再校验 */
+    let partRaw = raw;
+    /** 器件身份整个换掉时（INMP441 → ICS-43434），value 也要跟着换，否则 BOM 里还是旧料号 */
+    let valueOverride: string | null = null;
     if (!candidate) {
       // 模型偶尔会编造库里不存在的料号（例如 Littelfuse:MOV10D471K）。
       // 先按「器件类型 + 引脚是否兼容」自动换成库里的真实通用件，
@@ -624,13 +964,23 @@ export function buildDesignYaml(
       if (replacement) {
         candidate = replacement.candidate;
         effectiveLibId = replacement.libId;
+        if (replacement.pinMap) {
+          partRaw = remapPartPins(raw, replacement.pinMap);
+          valueOverride = replacement.candidate.name;
+        }
         substitutions.push(
-          `${ref}: 库里没有 ${libId}，已自动替换为 ${effectiveLibId}`,
+          `${ref}: 库里没有 ${libId}，已自动替换为 ${effectiveLibId}${
+            replacement.note ? `（${replacement.note}，请复核）` : ""
+          }`,
         );
       } else {
         const suggestions = deps.suggest(libId);
+        // huaqiu:C2337 这类是「网络候选编号」，不是本地库器件，必须 import_part 才有 libId
+        const networkHint = /^huaqiu:/i.test(libId)
+          ? "（网络候选编号不能直接写进 parts：先 import_part(candidateId) 入库，或换成通用件）"
+          : "";
         errors.push(
-          `${ref}: KiCad 库里没有 ${libId}${suggestions.length ? `；可能是：${suggestions.join(" / ")}` : ""}`,
+          `${ref}: KiCad 库里没有 ${libId}${networkHint}${suggestions.length ? `；可能是：${suggestions.join(" / ")}` : ""}`,
         );
         continue;
       }
@@ -639,7 +989,7 @@ export function buildDesignYaml(
       errors.push(`${ref}: ${effectiveLibId} 没有可用封装（KiCad 库未提供，也没有映射规则）`);
       continue;
     }
-    const { pins, nc } = normalizePins(candidate, raw.pins, raw.nc, ref, errors, warnings);
+    const { pins, nc } = normalizePins(candidate, partRaw.pins, partRaw.nc, ref, errors, warnings);
     if (!pins.length) {
       errors.push(
         `${ref}: ${effectiveLibId} 没有连接任何引脚（安装孔不要放进 parts，改用 board.mounting_holes；其他器件至少接一个网络）`,
@@ -649,7 +999,8 @@ export function buildDesignYaml(
     parts.push({
       ref,
       candidate,
-      value: asString(raw.value) || candidate.name,
+      value: valueOverride || asString(partRaw.value) || candidate.name,
+      footprint: candidate.footprint,
       pins,
       nc,
     });
@@ -669,6 +1020,10 @@ export function buildDesignYaml(
       const count = netPins.get(pin.net) ?? 0;
       if (count >= 2) {
         kept.push(pin);
+        continue;
+      }
+      if (/I2S|BCLK|LRCLK|SDA|SCL|^USB|^BAT|^DW_|_GATE$|^SPK|^MIC|^BOOT|^ESP_EN/i.test(pin.net)) {
+        errors.push(part.ref + "." + pin.number + " 关键网络 " + pin.net + " 只有一个端点，禁止自动转 NC");
         continue;
       }
       if (isPowerNet(pin.net) || pin.net === "BAT+") {
@@ -803,7 +1158,9 @@ export function buildDesignYaml(
       ref: part.ref,
       libId: part.candidate.libId,
       value: part.value,
-      pins: part.pins.map((pin) => ({ number: pin.number, name: pin.name, net: pin.net })),
+      // 需求级校验（例如可插拔端子）需要看到实际回填的封装，不能只看 YAML 文本。
+      footprint: part.candidate.footprint ?? undefined,
+      pins: part.pins.map((pin) => ({ ...pin })),
       nc: part.nc,
     })),
     substitutions,

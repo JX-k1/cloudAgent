@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 
 import { getProductJsonSettings, type ProductJsonSettings } from "./config";
 import { loadProductJsonLib } from "./lib";
+import { analyzeVoiceBudget, voiceBudgetItems } from "./voiceBudget";
 
 export interface ReportItem {
   severity: string;
@@ -40,6 +41,12 @@ export interface ProductJsonSummary {
   commands: number;
   pins: number;
   wakeupWords: string[];
+  /** 去重后的播报词条数（平台按词条合成音频） */
+  voiceEntries: number;
+  /** 播报音频估算占用（KB） */
+  voiceEstimatedKb: number;
+  /** 该配置可用的音频预算（KB）；无法估算时为 0 */
+  voiceBudgetKb: number;
 }
 
 export class ProductJsonCompileError extends Error {
@@ -109,12 +116,18 @@ export function summarizeProductJson(doc: any): ProductJsonSummary {
     commands: commands.length,
     pins: pins.length,
     wakeupWords,
+    voiceEntries: 0,
+    voiceEstimatedKb: 0,
+    voiceBudgetKb: 0,
   };
 }
 
 /**
  * spec → 产品版本 JSON + 校验。
  * build() 抛错（spec 结构问题 / 未知模组）转成带原因的错误，交给调用方决定是否修。
+ *
+ * 除了平台校验，还会把「播报音频体积」算进来：平台按词条合成音频，
+ * 条数/字数一多固件就超 Flash，而平台只会回一句「固件超大」。
  */
 export async function compileProductJson(spec: any): Promise<CompiledProductJson> {
   const lib = await loadProductJsonLib();
@@ -125,13 +138,30 @@ export async function compileProductJson(spec: any): Promise<CompiledProductJson
     throw new ProductJsonCompileError(err instanceof Error ? err.message : String(err));
   }
   const report = await validateProductJsonDoc(doc);
+  const items: ReportItem[] = [...report.items];
+  let budget: ReturnType<typeof analyzeVoiceBudget> = null;
+  try {
+    budget = analyzeVoiceBudget(doc, lib);
+    if (budget) items.push(...voiceBudgetItems(budget));
+  } catch {
+    // 体积估算失败不该挡住生成：平台构建时还有一次真实验证
+    budget = null;
+  }
+  const errors = items.filter((item) => item.severity === "error").map(formatReportItem);
+  const warnings = items.filter((item) => item.severity !== "error").map(formatReportItem);
+  const summary = summarizeProductJson(doc);
+  if (budget) {
+    summary.voiceEntries = budget.entries;
+    summary.voiceEstimatedKb = budget.estimatedKb;
+    summary.voiceBudgetKb = budget.budgetKb;
+  }
   return {
     doc,
-    ok: report.ok,
-    errors: report.errors,
-    warnings: report.warnings,
-    items: report.items,
-    summary: summarizeProductJson(doc),
+    ok: report.ok && errors.length === 0,
+    errors,
+    warnings,
+    items,
+    summary,
   };
 }
 

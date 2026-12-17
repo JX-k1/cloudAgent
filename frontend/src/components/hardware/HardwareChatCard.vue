@@ -1,10 +1,13 @@
 <script setup lang="ts">
+import HardwareQualityReport from "@/components/hardware/HardwareQualityReport.vue";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   cancelHardwareJob,
+  downloadJobAttemptArtifact,
   getHardwareCard,
   getHardwareJobLogs,
   type HardwareCardData,
+  type HardwareJobAttemptKind,
   type HardwareJobLog,
   type HardwareJobView,
 } from "@/api/hardware";
@@ -65,6 +68,10 @@ const phaseText = computed(() => {
   const key = item.phase || item.status;
   return PHASE_LABELS[key] || key;
 });
+
+const quality = computed(() =>
+  (design.value?.spec as { quality?: import("@/api/kicadPreview").KicadPreviewResult["quality"] } | null)?.quality,
+);
 
 const metrics = computed(() => {
   const spec = design.value?.spec as
@@ -244,6 +251,23 @@ async function cancel() {
   }
 }
 
+/** 校验失败时服务端留下的设计草稿（不可下单，只供查看/接续） */
+const failedArtifact = computed(() => job.value?.result?.failedArtifact ?? null);
+const downloadingAttempt = ref<"" | HardwareJobAttemptKind>("");
+
+async function downloadAttempt(kind: HardwareJobAttemptKind) {
+  const item = job.value;
+  if (!item || downloadingAttempt.value) return;
+  downloadingAttempt.value = kind;
+  try {
+    await downloadJobAttemptArtifact(item.id, kind);
+  } catch (err) {
+    error.value = errMsg(err);
+  } finally {
+    downloadingAttempt.value = "";
+  }
+}
+
 onMounted(() => {
   void load(true);
 });
@@ -310,6 +334,37 @@ onBeforeUnmount(() => {
     </p>
     <p v-else-if="job?.status === 'cancelled'" class="hw-chat-card-muted">已停止生成。</p>
 
+    <div
+      v-if="failedArtifact && (failedArtifact.design || failedArtifact.issues)"
+      class="hw-chat-card-attachment"
+    >
+      <p>已保留失败前的设计草稿（未通过器件/网络校验，不可直接下单）：</p>
+      <div class="hw-chat-card-attachment-actions">
+        <button
+          v-if="failedArtifact.design"
+          type="button"
+          class="hw-chat-card-btn is-ghost"
+          :disabled="Boolean(downloadingAttempt)"
+          @click="downloadAttempt('design')"
+        >
+          {{
+            downloadingAttempt === "design"
+              ? "下载中…"
+              : `下载 ${failedArtifact.design.filename}`
+          }}
+        </button>
+        <button
+          v-if="failedArtifact.issues"
+          type="button"
+          class="hw-chat-card-btn is-ghost"
+          :disabled="Boolean(downloadingAttempt)"
+          @click="downloadAttempt('issues')"
+        >
+          {{ downloadingAttempt === "issues" ? "下载中…" : "下载未解决清单" }}
+        </button>
+      </div>
+    </div>
+
     <template v-if="design">
       <div class="hw-chat-card-done">
         <span class="hw-chat-card-done-icon" aria-hidden="true">✓</span>
@@ -335,6 +390,7 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
+      <HardwareQualityReport v-if="quality" :quality="quality" />
       <template v-if="hasPreview">
         <div v-if="attempts.length" class="hw-chat-card-attempts">
           <span v-for="attempt in attempts" :key="attempt.round" class="hw-chat-card-attempt">
@@ -605,6 +661,28 @@ onBeforeUnmount(() => {
   background: var(--danger-light);
   font-size: 12px;
   white-space: pre-wrap;
+}
+
+.hw-chat-card-attachment {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: var(--surface-2, transparent);
+}
+
+.hw-chat-card-attachment p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.hw-chat-card-attachment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .hw-chat-card-muted {

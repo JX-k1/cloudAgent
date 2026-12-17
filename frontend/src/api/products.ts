@@ -3,6 +3,7 @@ import type {
   Product,
   ProductBriefGroups,
   ProductDetail,
+  ProductFirmwareArtifact,
   ProductImage,
   ProductImageUploadInput,
   ProductOverview,
@@ -63,6 +64,21 @@ export async function getProduct(productId: number): Promise<ProductDetail> {
 export async function getProductOverview(productId: number): Promise<ProductOverview> {
   const { data } = await http.get<ProductOverview>(`/products/${productId}/overview`);
   return data;
+}
+
+/**
+ * 平台（SF）交付产物：需要外部平台往返，所以从详情接口拆出来按需拉。
+ * `refresh` 为真时跳过服务端 60s 缓存。
+ */
+export async function getProductSfArtifacts(
+  productId: number,
+  options: { refresh?: boolean } = {},
+): Promise<ProductFirmwareArtifact[]> {
+  const { data } = await http.get<{ artifacts: ProductFirmwareArtifact[] }>(
+    `/products/${productId}/sf-artifacts`,
+    { params: options.refresh ? { refresh: "1" } : undefined },
+  );
+  return data.artifacts ?? [];
 }
 
 /** 产品的需求简报分组：主需求 / 变更 / 待确认 / 历史 */

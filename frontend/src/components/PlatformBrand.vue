@@ -111,7 +111,6 @@ const branding = useBrandingStore();
 
 .platform-brand-copy em {
   overflow: hidden;
-  color: color-mix(in srgb, currentColor 58%, transparent);
   font-size: 10.5px;
   font-style: normal;
   line-height: 1.4;

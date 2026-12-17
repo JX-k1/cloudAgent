@@ -25,7 +25,6 @@ export {
   getLatestMessageId,
   listConversations,
   listConversationsByProduct,
-  updateConversationChip,
   updateConversationProduct,
   updateConversationTitle,
   updateConversationCategory,
@@ -39,7 +38,6 @@ export {
   deleteFeedback,
   listAllFeedback,
 } from "./db/feedback";
-export { listSites, getSite, getSiteCount, createSite, updateSite, deleteSite, ensureDefaultSite } from "./db/sites";
 export {
   listAllUsers,
   adminDeleteUser,
@@ -54,11 +52,13 @@ export {
   updateTaskFirmwareLink,
   updateTaskPhases,
   getTask,
+  getTaskByExternalId,
   getTasksByConversation,
   listAllCodingTasks,
   countRunningTasksByUser,
+  listRunningTasksByConversation,
+  updateTaskExternalId,
   timeoutStaleTasks,
-  timeoutOrphanTasks,
 } from "./db/tasks";
 export { insertInteractionLog, listInteractionLogs, pruneInteractionLogs } from "./db/interactions";
 export type { InteractionLogEntry, InteractionLogRow, InteractionChannel, InteractionDirection } from "./db/interactions";
@@ -145,7 +145,10 @@ export {
   getPublicPlatformSettings,
   updatePlatformIdentity,
   updatePlatformLogo,
-  updatePlatformExecution,
 } from "./db/platformSettings";
+// 执行后端 / SF 绑定 / SF 任务映射：统一从 db/index 的新模块转出，避免两处维护导出清单
+export * from "./db/executorBackends";
+export * from "./db/sfBindings";
+export * from "./db/sfTaskLinks";
 // Type re-exports for backwards compatibility
-export type { MySQLConfig, UserRow, UserSummary, ConversationRow, ConversationSummary, MessageRow, FeedbackRow, FeedbackSummary, SiteRow, TaskRow, ConversationCategory } from "./types";
+export type { MySQLConfig, UserRow, UserSummary, ConversationRow, ConversationSummary, MessageRow, FeedbackRow, FeedbackSummary, TaskRow, ConversationCategory } from "./types";

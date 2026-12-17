@@ -70,13 +70,20 @@ const nextStep = computed(() => {
   };
 });
 const firmwareArtifacts = computed(() => detail.value?.firmwareArtifacts || []);
+/** 平台固件产物已不在详情里同步返回，用这个廉价标记参与阶段判断 */
+const sfFirmwareReady = computed(() => Boolean(detail.value?.sfFirmwareReady));
 const briefs = computed(() => detail.value?.briefs || null);
 
 const stageLabel = computed(() => {
   if (!product.value) return "";
   if (product.value.status === "archived") return "已归档";
   // 固件与产品版本 JSON 都算软件交付物，但阶段文案要区分（JSON ≠ 可烧录固件）
-  if (firmwareArtifacts.value.some((item) => item.kind === "firmware")) return "已产出固件";
+  if (
+    firmwareArtifacts.value.some((item) => item.kind === "firmware") ||
+    sfFirmwareReady.value
+  ) {
+    return "已产出固件";
+  }
   if (firmwareArtifacts.value.length) return "已产出软件配置";
   if (
     hardwareProjects.value.some(
@@ -160,7 +167,7 @@ async function startChat() {
   }
   creatingChat.value = true;
   try {
-    const conversation = await createConversation(undefined, product.value.id);
+    const conversation = await createConversation(product.value.id);
     await selectConversation(conversation.id);
     await router.push({
       name: "product-chat",

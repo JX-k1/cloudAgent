@@ -70,6 +70,21 @@ export function trimHistory(messages: BaseMessage[], maxTokens: number): BaseMes
   return result;
 }
 
+/**
+ * 用一条模型配置构建 ChatOpenAI。
+ * 对话接口按用户当前选择的模型即时构建，不依赖共享实例，避免同一用户多标签页互相串模型。
+ */
+export function createChatModel(config: ModelConfig): ChatOpenAI {
+  return new ChatOpenAI(config.modelName, {
+    apiKey: config.apiKey || "not-configured",
+    temperature: config.temperature,
+    timeout: 120_000,
+    ...(config.baseURL
+      ? { configuration: { baseURL: config.baseURL } }
+      : {}),
+  });
+}
+
 export class ChatAgent {
   model!: ChatOpenAI;
   private activeConfig!: ModelConfig;
@@ -115,14 +130,7 @@ export class ChatAgent {
     this.activeConfig = modelConfig;
     this.modelConfigVersion = getModelConfigVersion();
 
-    this.model = new ChatOpenAI(modelConfig.modelName, {
-      apiKey: modelConfig.apiKey || "not-configured",
-      temperature: modelConfig.temperature,
-      timeout: 120_000,
-      ...(modelConfig.baseURL
-        ? { configuration: { baseURL: modelConfig.baseURL } }
-        : {}),
-    });
+    this.model = createChatModel(modelConfig);
 
     const prompt = ChatPromptTemplate.fromMessages([
       ["system", modelConfig.systemPrompt],
@@ -142,6 +150,11 @@ export class ChatAgent {
   getModel(): ChatOpenAI {
     this.ensureModelCurrent();
     return this.model;
+  }
+
+  /** 按调用方传入的模型配置构建实例（不改变默认模型），用于用户自选对话模型 */
+  getModelFor(config: ModelConfig): ChatOpenAI {
+    return createChatModel(config);
   }
 
   get lastTokenUsage(): TokenUsage | null {

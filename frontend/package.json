@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test:chat": "node --test tests/chat.test.mjs",
     "build": "vue-tsc --noEmit && node scripts/check-sfc.mjs && vite build",
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit && node scripts/check-sfc.mjs",

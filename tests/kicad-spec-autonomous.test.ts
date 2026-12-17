@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  applyDesignPatch,
   buildDesignYaml,
   normalizeDesignName,
   parseDesignJson,
+  parseRepairResponse,
+  repairPromptDesignJson,
   type DesignBuildDeps,
 } from "../src/hardware/kicadDesignBuild";
 
@@ -138,4 +141,74 @@ test("设计 JSON 解析：容忍 Markdown 代码块与前后解释", () => {
 test("工程名归一化", () => {
   assert.equal(normalizeDesignName("桌宠狗 Desk Pup v1"), "Desk-Pup-v1");
   assert.equal(normalizeDesignName(""), "design");
+});
+
+test("修复轮拿到完整设计 JSON（40 个器件也不会被截成半截）", () => {
+  // 真实翻车：修复轮按 16k 字符硬截断，设计稍大就是半截 JSON，
+  // 模型没法照着改只能整份重写，顺手删掉了没被点名的按键。
+  const parts = Array.from({ length: 40 }, (_, index) => ({
+    ref: `R${index + 1}`,
+    libId: "Device:R",
+    value: `10k-${"x".repeat(400)}`,
+    pins: { "1": "+5V", "2": "GND" },
+  }));
+  const text = repairPromptDesignJson(designWith(parts));
+  assert.ok(text.length > 16_000, `设计 JSON 应该超过旧上限，实际 ${text.length} 字符`);
+  assert.doesNotThrow(() => JSON.parse(text));
+  assert.ok(text.endsWith("}"));
+});
+
+test("修复轮补丁：只改被点名的器件，没点名的按键不会丢", () => {
+  const design = designWith([
+    { ref: "U1", libId: "RF_Module:ESP32-S3-WROOM-1", pins: { 1: "GND", 2: "+3V3" } },
+    { ref: "SW1", libId: "Switch:SW_Push", pins: { 1: "KEY", 2: "GND" } },
+  ]);
+  const parsed = parseRepairResponse(
+    JSON.stringify({
+      parts: { U1: { libId: "Device:R", value: "10k", pins: { 1: "GND", 2: "+3V3" } } },
+    }),
+  );
+  assert.ok(parsed?.patch);
+  const applied = applyDesignPatch(design, parsed.patch);
+  assert.deepEqual(applied.changes, ["修复：更新 U1"]);
+  const parts = applied.design.parts as Array<{ ref: string; libId: string }>;
+  // 整块板还是两个器件：补丁只动了 U1
+  assert.deepEqual(parts.map((part) => part.ref), ["U1", "SW1"]);
+  assert.equal(parts[0]?.libId, "Device:R");
+  // 补丁里没写的字段按原值保留（ref 由键补齐）
+  assert.equal(parts[1]?.libId, "Switch:SW_Push");
+});
+
+test("修复轮输出兼容：整份设计照收，器件数组（无 name/board）按补丁处理", () => {
+  const full = parseRepairResponse(
+    JSON.stringify({ name: "x", board: { width: 60, height: 40 }, parts: [] }),
+  );
+  assert.ok(full?.design);
+  assert.equal(full?.patch, undefined);
+
+  // 只回了一个器件数组、没有 name/board：当补丁，绝不会把整块板覆盖成这一个器件
+  const arrayPatch = parseRepairResponse(
+    JSON.stringify({ parts: [{ ref: "U1", libId: "Device:R", pins: { 1: "GND" } }] }),
+  );
+  assert.ok(arrayPatch?.patch);
+  assert.equal(arrayPatch?.patch?.parts.length, 1);
+
+  assert.equal(parseRepairResponse("抱歉我无法修复"), null);
+});
+
+test("补丁可以新增与删除器件（多余的外围件走 remove）", () => {
+  const design = designWith([
+    { ref: "U1", libId: "RF_Module:ESP32-S3-WROOM-1", pins: { 1: "GND" } },
+    { ref: "MK1", libId: "Sensor_Audio:INMP441", pins: { 1: "GND" } },
+  ]);
+  const applied = applyDesignPatch(design, {
+    parts: [{ ref: "U2", libId: "Device:R", pins: { 1: "+5V", 2: "GND" } }],
+    remove: ["MK1"],
+  });
+  assert.deepEqual(
+    (applied.design.parts as Array<{ ref: string }>).map((part) => part.ref),
+    ["U1", "U2"],
+  );
+  assert.match(applied.changes.join("\n"), /删除 MK1/);
+  assert.match(applied.changes.join("\n"), /新增 U2/);
 });

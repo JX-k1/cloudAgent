@@ -10,9 +10,12 @@ const SCHEMA = `
     phone VARCHAR(20) NULL,
     password_hash VARCHAR(255) NOT NULL,
     is_admin TINYINT(1) NOT NULL DEFAULT 0,
+    avatar_key CHAR(32) NULL,
+    avatar_mime VARCHAR(32) NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE INDEX uq_users_phone (phone),
-    INDEX idx_username (username)
+    INDEX idx_username (username),
+    INDEX idx_users_avatar_key (avatar_key)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
   CREATE TABLE IF NOT EXISTS sms_verification_codes (
@@ -33,25 +36,12 @@ const SCHEMA = `
     id INT AUTO_INCREMENT PRIMARY KEY,
     user_id INT NOT NULL,
     title VARCHAR(255) NOT NULL DEFAULT '新对话',
-    module_chip_id INT NULL,
     category ENUM('none','chat','code') NOT NULL DEFAULT 'none',
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     INDEX idx_user_id (user_id),
     INDEX idx_updated_at (updated_at),
-    INDEX idx_module_chip_id (module_chip_id),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
-  CREATE TABLE IF NOT EXISTS module_chips (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    name VARCHAR(100) NOT NULL,
-    type ENUM('module','chip') NOT NULL DEFAULT 'module',
-    environment_id VARCHAR(100) NULL COMMENT 'OmniHIL 执行环境标识',
-    description VARCHAR(500) NULL,
-    sort_order INT NOT NULL DEFAULT 0,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE INDEX idx_name (name)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
   CREATE TABLE IF NOT EXISTS messages (
@@ -75,25 +65,33 @@ const SCHEMA = `
     FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+  CREATE TABLE IF NOT EXISTS chat_attachments (
+    id CHAR(32) PRIMARY KEY,
+    user_id INT NOT NULL,
+    conversation_id INT NULL,
+    message_id INT NULL,
+    kind ENUM('image','file') NOT NULL,
+    file_name VARCHAR(255) NOT NULL,
+    mime VARCHAR(120) NOT NULL,
+    size_bytes INT NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_chat_attachments_user (user_id, created_at),
+    INDEX idx_chat_attachments_message (message_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 `;
 
 const MIGRATIONS = [
-  `CREATE TABLE IF NOT EXISTS sites (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    name VARCHAR(200) NOT NULL,
-    omnihil_url VARCHAR(500) NOT NULL,
-    omnihil_apikey VARCHAR(200) NOT NULL,
-    status ENUM('connected','disconnected','error') NOT NULL DEFAULT 'disconnected',
-    last_check_at DATETIME NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `ALTER TABLE conversations ADD COLUMN user_id INT NULL`,
   `ALTER TABLE conversations ADD INDEX idx_user_id (user_id)`,
   `ALTER TABLE messages MODIFY COLUMN role ENUM('human','ai','system') NOT NULL`,
   `ALTER TABLE users ADD COLUMN is_admin TINYINT(1) NOT NULL DEFAULT 0`,
   `ALTER TABLE users ADD COLUMN phone VARCHAR(20) NULL AFTER username`,
   `ALTER TABLE users ADD UNIQUE INDEX uq_users_phone (phone)`,
+  `ALTER TABLE users ADD COLUMN avatar_key CHAR(32) NULL`,
+  `ALTER TABLE users ADD COLUMN avatar_mime VARCHAR(32) NULL`,
+  `ALTER TABLE users ADD INDEX idx_users_avatar_key (avatar_key)`,
+  `ALTER TABLE messages ADD COLUMN attachments JSON NULL COMMENT '用户消息附件快照（图片/文件）'`,
   `CREATE TABLE IF NOT EXISTS feedback (
     id INT AUTO_INCREMENT PRIMARY KEY,
     message_id INT NOT NULL,
@@ -291,6 +289,8 @@ const MIGRATIONS = [
     part_download_quota INT NOT NULL DEFAULT 3 COMMENT '每次生成最多从网络库下载导入的器件数（0 禁止下载）',
     part_gate_mode VARCHAR(16) NOT NULL DEFAULT 'warn' COMMENT '下载件的试跑门禁：strict/warn/off',
     conversation_hardware_enabled TINYINT(1) NOT NULL DEFAULT 1 COMMENT '是否允许在对话里自动生成硬件设计（0 关闭，只跑软件）',
+    spread_cost INT NOT NULL DEFAULT 0 COMMENT 'PCB 布局分散代价权重（0 关闭，20 推荐）',
+    spread_min_slack INT NOT NULL DEFAULT 175 COMMENT '分散代价启用阈值：板面积/器件数（mm²/器件）',
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `ALTER TABLE hardware_settings ADD COLUMN spec_agent_deadline_seconds INT NOT NULL DEFAULT 600 AFTER daily_generate_limit`,
@@ -299,66 +299,8 @@ const MIGRATIONS = [
   `ALTER TABLE hardware_settings ADD COLUMN part_download_quota INT NOT NULL DEFAULT 3 AFTER huaqiu_search_enabled`,
   `ALTER TABLE hardware_settings ADD COLUMN part_gate_mode VARCHAR(16) NOT NULL DEFAULT 'warn' AFTER part_download_quota`,
   `ALTER TABLE hardware_settings ADD COLUMN conversation_hardware_enabled TINYINT(1) NOT NULL DEFAULT 1 AFTER part_gate_mode`,
-  `CREATE TABLE IF NOT EXISTS module_chips (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    name VARCHAR(100) NOT NULL,
-    type ENUM('module','chip') NOT NULL DEFAULT 'module',
-    environment_id VARCHAR(100) NULL COMMENT 'OmniHIL 执行环境标识',
-    description VARCHAR(500) NULL,
-    sort_order INT NOT NULL DEFAULT 0,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE INDEX idx_name (name)
-  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-  `ALTER TABLE module_chips ADD COLUMN environment_id VARCHAR(100) NULL COMMENT 'OmniHIL 执行环境标识' AFTER type`,
-  `ALTER TABLE module_chips ADD COLUMN capabilities_json JSON NULL AFTER description`,
-  `ALTER TABLE module_chips ADD COLUMN constraints_json JSON NULL AFTER capabilities_json`,
-  `ALTER TABLE module_chips ADD COLUMN keywords VARCHAR(500) NULL AFTER constraints_json`,
-  `ALTER TABLE module_chips ADD COLUMN priority INT NOT NULL DEFAULT 100 AFTER keywords`,
-  `ALTER TABLE module_chips ADD COLUMN enabled TINYINT(1) NOT NULL DEFAULT 1 AFTER priority`,
-  `ALTER TABLE module_chips ADD COLUMN cost_level VARCHAR(30) NULL AFTER enabled`,
-  `ALTER TABLE module_chips ADD COLUMN lifecycle VARCHAR(30) NULL AFTER cost_level`,
-  `CREATE TABLE IF NOT EXISTS cloud_services (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    code VARCHAR(64) NOT NULL,
-    name VARCHAR(120) NOT NULL,
-    description VARCHAR(500) NULL,
-    capabilities_json JSON NULL,
-    constraints_json JSON NULL,
-    keywords VARCHAR(500) NULL,
-    priority INT NOT NULL DEFAULT 100,
-    enabled TINYINT(1) NOT NULL DEFAULT 1,
-    docs_url VARCHAR(500) NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    UNIQUE INDEX uq_cloud_service_code (code),
-    INDEX idx_cloud_service_enabled (enabled, priority)
-  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-  `CREATE TABLE IF NOT EXISTS capability_gaps (
-    id BIGINT AUTO_INCREMENT PRIMARY KEY,
-    source VARCHAR(32) NOT NULL,
-    user_id INT NULL,
-    product_id INT NULL,
-    conversation_id INT NULL,
-    brief_id VARCHAR(36) NULL,
-    hardware_project_id INT NULL,
-    capability VARCHAR(120) NOT NULL,
-    capability_key VARCHAR(160) NOT NULL,
-    requested_text TEXT NULL,
-    reason TEXT NULL,
-    impact VARCHAR(1000) NULL,
-    fallback VARCHAR(1000) NULL,
-    severity VARCHAR(20) NOT NULL DEFAULT 'degraded',
-    status VARCHAR(20) NOT NULL DEFAULT 'open',
-    admin_note TEXT NULL,
-    occurrences INT NOT NULL DEFAULT 1,
-    first_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    last_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    resolved_at DATETIME NULL,
-    UNIQUE INDEX uq_gap_brief_capability (brief_id, capability_key),
-    INDEX idx_gap_key (capability_key, status),
-    INDEX idx_gap_created (first_seen_at),
-    INDEX idx_gap_product (product_id)
-  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `ALTER TABLE hardware_settings ADD COLUMN spread_cost INT NOT NULL DEFAULT 0 AFTER conversation_hardware_enabled`,
+  `ALTER TABLE hardware_settings ADD COLUMN spread_min_slack INT NOT NULL DEFAULT 175 AFTER spread_cost`,
   `ALTER TABLE product_templates ADD COLUMN category VARCHAR(60) NULL AFTER tag`,
   `ALTER TABLE product_templates ADD COLUMN scope VARCHAR(20) NOT NULL DEFAULT 'both' AFTER category`,
   `ALTER TABLE product_templates ADD COLUMN product_family VARCHAR(80) NULL AFTER scope`,
@@ -427,15 +369,13 @@ const MIGRATIONS = [
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `INSERT IGNORE INTO embedding_settings (id, enabled, model, base_url, api_key) VALUES (1, 0, '', '', '')`,
-  `ALTER TABLE conversations ADD COLUMN module_chip_id INT NULL AFTER title`,
-  `ALTER TABLE conversations ADD INDEX idx_module_chip_id (module_chip_id)`,
-  `ALTER TABLE conversations ADD COLUMN category ENUM('none','chat','code') NOT NULL DEFAULT 'none' AFTER module_chip_id`,
+  `ALTER TABLE conversations ADD COLUMN category ENUM('none','chat','code') NOT NULL DEFAULT 'none' AFTER title`,
   `CREATE TABLE IF NOT EXISTS interaction_logs (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     conversation_id INT NULL,
     user_id INT NULL,
     task_id VARCHAR(64) NULL,
-    channel ENUM('omnihil','ws') NOT NULL,
+    channel ENUM('sf') NOT NULL,
     direction ENUM('out','in') NOT NULL,
     event_type VARCHAR(100) NOT NULL,
     method VARCHAR(10) NULL,
@@ -446,7 +386,8 @@ const MIGRATIONS = [
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_il_conv (conversation_id),
     INDEX idx_il_created (created_at),
-    INDEX idx_il_task (task_id)
+    INDEX idx_il_task (task_id),
+    INDEX idx_il_kw (event_type, path)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS version_updates (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -484,7 +425,7 @@ const MIGRATIONS = [
     INDEX idx_products_user (user_id, updated_at),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-  `ALTER TABLE conversations ADD COLUMN product_id INT NULL AFTER module_chip_id`,
+  `ALTER TABLE conversations ADD COLUMN product_id INT NULL AFTER title`,
   `ALTER TABLE conversations ADD INDEX idx_conversations_product (product_id)`,
   `ALTER TABLE conversations ADD CONSTRAINT fk_conversations_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL`,
   `ALTER TABLE hardware_projects ADD COLUMN product_id INT NULL AFTER user_id`,
@@ -493,8 +434,6 @@ const MIGRATIONS = [
   `ALTER TABLE hardware_projects ADD COLUMN source_brief_id VARCHAR(64) NULL AFTER product_id`,
   `ALTER TABLE hardware_projects ADD COLUMN source_prompt MEDIUMTEXT NULL AFTER source_brief_id`,
   `ALTER TABLE hardware_projects ADD UNIQUE INDEX uk_hw_project_source_brief (user_id, source_brief_id)`,
-  `ALTER TABLE platform_settings ADD COLUMN default_environment_id VARCHAR(100) NULL AFTER version_label`,
-  `ALTER TABLE platform_settings ADD COLUMN capability_catalog_enabled TINYINT(1) NOT NULL DEFAULT 1 AFTER default_environment_id`,
   `CREATE TABLE IF NOT EXISTS product_templates (
     id INT AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(120) NOT NULL,
@@ -502,13 +441,11 @@ const MIGRATIONS = [
     tag VARCHAR(60) NULL,
     description VARCHAR(500) NULL,
     prompt TEXT NOT NULL,
-    module_chip_id INT NULL,
     sort_order INT NOT NULL DEFAULT 0,
     enabled TINYINT(1) NOT NULL DEFAULT 1,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    INDEX idx_product_templates_sort (enabled, sort_order),
-    FOREIGN KEY (module_chip_id) REFERENCES module_chips(id) ON DELETE SET NULL
+    INDEX idx_product_templates_sort (enabled, sort_order)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS product_templates_meta (
     id TINYINT NOT NULL PRIMARY KEY,
@@ -642,6 +579,8 @@ const MIGRATIONS = [
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   // 工作台的「生成预览」也走任务队列，任务类型增加 preview
   `ALTER TABLE hardware_generation_jobs MODIFY COLUMN kind ENUM('generate','revise','preview') NOT NULL DEFAULT 'generate'`,
+  // 任务记录用户选择的硬件设计模型，执行时沿用（模型被停用时回退硬件场景默认模型）
+  `ALTER TABLE hardware_generation_jobs ADD COLUMN model_name VARCHAR(100) NULL COMMENT '本次任务使用的模型标识' AFTER instruction`,
   // 旧版独立硬件模型列表已由 model_configs 取代，清理历史表
   `DROP TABLE IF EXISTS hardware_models`,
   `DROP TABLE IF EXISTS component_library`,
@@ -733,7 +672,7 @@ const MIGRATIONS = [
     task_id VARCHAR(64) NOT NULL COMMENT '所属任务（tasks.task_id）',
     user_id INT NOT NULL,
     conversation_id INT NOT NULL,
-    kind VARCHAR(30) NOT NULL DEFAULT 'product_json' COMMENT '产物类型：product_json=产品版本 JSON',
+    kind VARCHAR(30) NOT NULL DEFAULT 'product_json' COMMENT '产物类型：product_json=产品版本 JSON、doc=协议文档、doc_csv=指令表、doc_manual=说明文档',
     filename VARCHAR(255) NOT NULL DEFAULT '' COMMENT '下载时的文件名',
     storage_key VARCHAR(500) NOT NULL COMMENT '相对产物目录的路径',
     size_bytes INT NOT NULL DEFAULT 0,
@@ -744,6 +683,101 @@ const MIGRATIONS = [
     CONSTRAINT fk_software_artifacts_conv FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
     CONSTRAINT fk_software_artifacts_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  // ── Software Factory 执行后端（SF_ENABLED=0 时仅建表，不参与派发）──
+  `CREATE TABLE IF NOT EXISTS executor_backends (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    kind VARCHAR(16) NOT NULL DEFAULT 'sf' COMMENT '后端类型：sf=Software Factory',
+    name VARCHAR(100) NOT NULL COMMENT '后端名称',
+    base_url VARCHAR(500) NOT NULL COMMENT '控制面基址',
+    api_key_cipher VARBINARY(2048) NULL COMMENT '集成开通密钥 sfp_ 密文',
+    ingress_token_cipher VARBINARY(2048) NULL COMMENT '机对机入口令牌密文',
+    integration_id CHAR(36) NULL COMMENT '对接方 integrationId',
+    options_json JSON NULL COMMENT '附加配置：默认模板/执行定义/交付 profile 等',
+    status VARCHAR(20) NOT NULL DEFAULT 'unknown' COMMENT '健康状态：connected/disconnected/error/unknown',
+    is_default TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否默认后端：1=是',
+    last_check_at DATETIME NULL COMMENT '最后健康检查时间',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_executor_backends_kind (kind, is_default)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS sf_bindings (
+    user_id INT NOT NULL PRIMARY KEY COMMENT 'cloudAgent 用户 ID',
+    backend_id INT NOT NULL COMMENT '所属执行后端',
+    sf_user_id CHAR(36) NOT NULL COMMENT 'SF 客户 userId',
+    factory_id CHAR(36) NOT NULL COMMENT 'SF 工作区 factoryId',
+    default_project_id CHAR(36) NOT NULL COMMENT '默认项目 projectId',
+    project_map JSON NULL COMMENT '项目映射：productId/projectId -> { project_id, lead_agent_id }',
+    key_id CHAR(36) NULL COMMENT '工作区密钥 ID',
+    key_cipher VARBINARY(2048) NULL COMMENT '工作区密钥 sfu_ 密文',
+    key_prefix VARCHAR(20) NULL COMMENT '密钥前缀（仅展示）',
+    scopes_json JSON NULL COMMENT '密钥权限集合',
+    state VARCHAR(16) NOT NULL DEFAULT 'active' COMMENT '绑定状态：active/disabled/error',
+    provisioned_at DATETIME NULL COMMENT '开通时间',
+    rotated_at DATETIME NULL COMMENT '最近轮换时间',
+    last_checked_at DATETIME NULL COMMENT '最近校验时间',
+    UNIQUE KEY uk_sf_user (sf_user_id),
+    CONSTRAINT fk_sf_binding_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS sf_task_links (
+    task_id VARCHAR(36) NOT NULL PRIMARY KEY COMMENT '本地任务 ID（tasks.task_id）',
+    backend_id INT NOT NULL COMMENT '所属执行后端',
+    user_id INT NOT NULL COMMENT '发起用户 ID',
+    project_id CHAR(36) NOT NULL COMMENT 'SF 项目 projectId',
+    issue_id CHAR(36) NOT NULL COMMENT 'SF 任务（issue）UUID',
+    result_mode VARCHAR(16) NOT NULL COMMENT '执行结果模式：analysis/code',
+    definition_id CHAR(36) NULL COMMENT '执行定义 ID',
+    agent_id CHAR(36) NULL COMMENT '指定 Agent ID',
+    model_tier VARCHAR(10) NULL COMMENT '模型档位：fast/balanced/deep',
+    binding_digest CHAR(64) NULL COMMENT '预检返回的绑定摘要',
+    brief_revision INT NULL COMMENT '确认前 brief 版本',
+    confirmed_revision INT NULL COMMENT '确认后 brief 版本',
+    run_id CHAR(36) NULL COMMENT '分析运行 runId',
+    workflow_id CHAR(36) NULL COMMENT '代码交付 workflowId',
+    plan_id CHAR(36) NULL COMMENT '协作交付计划 planId',
+    external_run_id VARCHAR(64) NULL COMMENT '指派产生的运行 externalRunId（取消用）',
+    workflow_generation INT NULL COMMENT '工作流 generation（取消耗用）',
+    workflow_revision INT NULL COMMENT '工作流 revision（取消耗用）',
+    event_seq BIGINT NOT NULL DEFAULT 0 COMMENT '事件游标 seq',
+    poll_state VARCHAR(16) NOT NULL DEFAULT 'idle' COMMENT '轮询状态：idle/polling/paused/done',
+    pending_action VARCHAR(32) NULL COMMENT '待人工动作：hil/spec_approval/acceptance/forwarded_lead',
+    pending_payload JSON NULL COMMENT '待人工动作的上下文',
+    artifacts_json JSON NULL COMMENT '已抓取产物元数据',
+    request_ids JSON NULL COMMENT '幂等键记录',
+    elapsed_ms BIGINT NOT NULL DEFAULT 0 COMMENT '已消耗执行时长（毫秒，人工等待暂停累计）',
+    claimed_at DATETIME NULL COMMENT '轮询占用标记（多实例互斥，超时自动失效）',
+    last_poll_at DATETIME NULL COMMENT '最近轮询时间',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_sf_issue (issue_id),
+    KEY idx_sf_poll (poll_state, last_poll_at),
+    KEY idx_sf_user (user_id),
+    CONSTRAINT fk_sf_link_task FOREIGN KEY (task_id) REFERENCES tasks(task_id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `ALTER TABLE tasks ADD COLUMN executor VARCHAR(16) NOT NULL DEFAULT 'sf' COMMENT '执行后端：sf/productjson' AFTER status`,
+  `ALTER TABLE tasks ADD COLUMN external_id VARCHAR(64) NULL COMMENT '远端任务标识（SF issueId 等）' AFTER executor`,
+  `ALTER TABLE tasks ADD COLUMN pending_action VARCHAR(32) NULL COMMENT '待人工动作：hil/spec_approval/acceptance/forwarded_lead' AFTER external_id`,
+  // channel 枚举收敛见下面的 migrateInteractionLogChannel()：MODIFY COLUMN 会整表重建
+  // （2 万行 / 280MB 实测 4 分钟，期间写入全部排队），必须按当前列类型判断后才执行。
+  // ── Studio/OmniHIL 链路删除（2026-12-09）：清历史数据并收敛枚举 ──
+  `DROP TABLE IF EXISTS sites`,
+  `DELETE FROM interaction_logs WHERE channel IN ('omnihil','ws')`,
+  `DELETE FROM tasks WHERE executor IN ('studio','omnihil')`,
+  `ALTER TABLE tasks MODIFY COLUMN executor VARCHAR(16) NOT NULL DEFAULT 'sf' COMMENT '执行后端：sf/productjson'`,
+  // 关键词检索覆盖索引：没有它 MySQL 会为 LIKE 扫整个聚簇索引（含 20KB payload），
+  // 2 万行要十几秒；有它后 event_type/path 的 LIKE 能走覆盖索引，20~60ms。
+  `ALTER TABLE interaction_logs ADD INDEX idx_il_kw (event_type, path)`,
+  `ALTER TABLE executor_backends MODIFY COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'sf' COMMENT '后端类型：sf=Software Factory'`,
+  // 模块/芯片目录与「默认执行环境」已下线：推荐芯片改由文档站知识（MCP）提供，
+  // 后台不再维护芯片目录，远端执行也不再用环境标识选执行器。
+  `ALTER TABLE product_templates DROP FOREIGN KEY product_templates_ibfk_1`,
+  `ALTER TABLE conversations DROP COLUMN module_chip_id`,
+  `ALTER TABLE product_templates DROP COLUMN module_chip_id`,
+  `ALTER TABLE platform_settings DROP COLUMN default_environment_id`,
+  `DROP TABLE IF EXISTS module_chips`,
+  // 能力目录下线：云服务、能力缺口不再在后台维护，能力/知识统一从文档站获取。
+  `ALTER TABLE platform_settings DROP COLUMN capability_catalog_enabled`,
+  `DROP TABLE IF EXISTS cloud_services`,
+  `DROP TABLE IF EXISTS capability_gaps`,
 ];
 
 const COLUMN_COMMENTS: Record<string, Record<string, string>> = {
@@ -753,6 +787,8 @@ const COLUMN_COMMENTS: Record<string, Record<string, string>> = {
     phone: "手机号（唯一，用于短信登录/找回密码）",
     password_hash: "密码哈希",
     is_admin: "是否管理员：1=是，0=否",
+    avatar_key: "头像文件随机 key（文件存 data/user-avatars）",
+    avatar_mime: "头像 MIME（image/png|jpeg|webp）",
     created_at: "创建时间",
   },
   sms_verification_codes: {
@@ -770,34 +806,29 @@ const COLUMN_COMMENTS: Record<string, Record<string, string>> = {
     id: "对话 ID",
     user_id: "所属用户 ID",
     title: "对话标题",
-    module_chip_id: "关联的模块/芯片 ID",
     product_id: "所属产品项目 ID",
     category: "对话分类：none=未分类，chat=聊天，code=编程",
     created_at: "创建时间",
     updated_at: "更新时间",
-  },
-  module_chips: {
-    id: "模块/芯片 ID",
-    name: "名称",
-    type: "类型：module=模块，chip=芯片",
-    environment_id: "OmniHIL 执行环境标识",
-    description: "描述",
-    capabilities_json: "能力标签（JSON 字符串数组）",
-    constraints_json: "约束条件（JSON 对象）",
-    keywords: "匹配关键词（逗号分隔）",
-    priority: "推荐优先级，越小越优先",
-    enabled: "是否参与 AI 推荐：1=启用，0=停用",
-    cost_level: "成本档位：low/medium/high",
-    lifecycle: "生命周期：active/nrnd/eol",
-    sort_order: "排序值",
-    created_at: "创建时间",
   },
   messages: {
     id: "消息 ID",
     conversation_id: "所属对话 ID",
     role: "消息角色：human=用户，ai=助手，system=系统",
     content: "消息内容",
+    attachments: "用户消息附件快照（图片/文件，JSON 数组）",
     created_at: "创建时间",
+  },
+  chat_attachments: {
+    id: "附件 ID（随机 32 位 hex，同时是文件内容地址末段）",
+    user_id: "上传用户 ID",
+    conversation_id: "绑定的对话 ID；未发送前为空",
+    message_id: "绑定的消息 ID；未发送前为空",
+    kind: "附件类型：image=图片，file=普通文件",
+    file_name: "原始文件名",
+    mime: "MIME 类型",
+    size_bytes: "文件字节数",
+    created_at: "上传时间",
   },
   feedback: {
     id: "反馈 ID",
@@ -806,16 +837,6 @@ const COLUMN_COMMENTS: Record<string, Record<string, string>> = {
     rating: "评分：1=点赞，-1=点踩",
     comment: "反馈备注",
     created_at: "创建时间",
-  },
-  sites: {
-    id: "站点 ID",
-    name: "站点名称",
-    omnihil_url: "OmniHIL 服务地址",
-    omnihil_apikey: "OmniHIL 接口密钥",
-    status: "连接状态：connected=已连接，disconnected=未连接，error=错误",
-    last_check_at: "最后检查时间",
-    created_at: "创建时间",
-    updated_at: "更新时间",
   },
   tasks: {
     id: "任务记录 ID",
@@ -826,6 +847,9 @@ const COLUMN_COMMENTS: Record<string, Record<string, string>> = {
     task_description: "任务描述",
     user_message: "用户原始消息",
     status: "任务状态：pending=等待中，running=运行中，completed=已完成，failed=失败，timeout=超时",
+    executor: "执行后端：sf=Software Factory，productjson=本地产品版本 JSON 链",
+    external_id: "远端任务标识（SF 的 planId）；本地链路为空",
+    pending_action: "待人工动作：hil=真机验证，spec_approval=Spec 审批，acceptance=结果验收，forwarded_lead=已转交 lead agent",
     result: "任务结果",
     error: "错误信息",
     firmware_link: "固件下载链接",
@@ -881,6 +905,7 @@ const COLUMN_COMMENTS: Record<string, Record<string, string>> = {
     kind: "任务类型：generate=生成新版本，revise=按修改要求重生成，preview=工作台生成预览（不自动保存版本）",
     prompt: "本次任务使用的需求提示词",
     instruction: "修改指令（kind=revise 时有值）",
+    model_name: "本次任务使用的模型标识（用户选择的硬件设计模型；空=使用硬件场景默认模型）",
     status: "任务状态：queued=排队，running=运行中，succeeded=成功，failed=失败，cancelled=已取消",
     phase: "当前阶段：spec / compile / repair / save / done / failed",
     error: "失败原因（最多 1000 字）",
@@ -928,6 +953,8 @@ const COLUMN_COMMENTS: Record<string, Record<string, string>> = {
     part_download_quota: "每次生成最多从网络库下载导入的器件数（0-10，0 表示禁止下载）",
     part_gate_mode: "下载件试跑门禁：strict 不过就删 / warn 保留告警 / off 不试跑",
     conversation_hardware_enabled: "是否允许在对话里自动生成硬件设计：1 允许 / 0 关闭（只跑软件生成）",
+    spread_cost: "PCB 布局分散代价权重：0 关闭（走事后铺开），20 为推荐值（0-100）",
+    spread_min_slack: "分散代价启用阈值：板面积/器件数（mm²/器件，50-1000），低于它不铺开",
     updated_at: "更新时间",
   },
   model_scope_defaults: {
@@ -965,48 +992,10 @@ const COLUMN_COMMENTS: Record<string, Record<string, string>> = {
     created_at: "创建时间",
     updated_at: "更新时间",
   },
-  cloud_services: {
-    id: "云服务 ID",
-    code: "云服务唯一标识",
-    name: "云服务名称",
-    description: "描述",
-    capabilities_json: "能力标签（JSON 字符串数组）",
-    constraints_json: "约束条件（JSON 对象）",
-    keywords: "匹配关键词（逗号分隔）",
-    priority: "推荐优先级，越小越优先",
-    enabled: "是否参与 AI 推荐：1=启用，0=停用",
-    docs_url: "文档地址",
-    created_at: "创建时间",
-    updated_at: "更新时间",
-  },
-  capability_gaps: {
-    id: "缺口记录 ID",
-    source: "来源：brief/hardware_spec/remote_search/validation",
-    user_id: "用户 ID",
-    product_id: "产品 ID",
-    conversation_id: "对话 ID",
-    brief_id: "需求简报 ID",
-    hardware_project_id: "硬件项目 ID",
-    capability: "缺失能力名称",
-    capability_key: "缺失能力标准化键（用于聚合）",
-    requested_text: "用户原始需求片段",
-    reason: "缺口原因",
-    impact: "影响",
-    fallback: "替代方案",
-    severity: "严重程度：blocking/degraded/nice_to_have",
-    status: "处理状态：open/triaged/resolved/ignored",
-    admin_note: "管理员备注",
-    occurrences: "出现次数",
-    first_seen_at: "首次出现时间",
-    last_seen_at: "最近出现时间",
-    resolved_at: "解决时间",
-  },
   platform_settings: {
     id: "配置 ID",
     name: "平台名称",
     version_label: "版本标识",
-    default_environment_id: "默认执行环境 ID（未指定芯片时使用）",
-    capability_catalog_enabled: "是否启用平台能力目录推荐：1=启用，0=停用",
     logo_data: "Logo Data URL",
     logo_mime: "Logo MIME 类型",
     updated_at: "更新时间",
@@ -1052,12 +1041,18 @@ const COLUMN_COMMENTS: Record<string, Record<string, string>> = {
     id: "标记 ID（固定为 1）",
     migrated: "是否已完成旧版模型配置迁移：1=是，0=否",
   },
+  user_model_preferences: {
+    user_id: "用户 ID",
+    scope: "模型用途：chat=对话，hardware=硬件设计，eda=工程问答",
+    model_config_id: "用户选择的模型配置 ID",
+    updated_at: "更新时间",
+  },
   interaction_logs: {
     id: "交互日志 ID",
     conversation_id: "关联对话 ID",
     user_id: "关联用户 ID",
     task_id: "关联任务 ID",
-    channel: "交互渠道：omnihil=OmniHIL，ws=WebSocket",
+    channel: "交互渠道：sf=Software Factory",
     direction: "数据方向：out=发出，in=接收",
     event_type: "事件类型",
     method: "HTTP 方法",
@@ -1176,7 +1171,6 @@ const COLUMN_COMMENTS: Record<string, Record<string, string>> = {
     success_by_source_json: "按来源统计的成功事件（JSON）",
     description: "模板描述",
     prompt: "点击模板后填入的产品需求 Prompt",
-    module_chip_id: "推荐的目标芯片/模块 ID",
     sort_order: "排序值，越小越靠前",
     enabled: "是否启用：1=启用，0=停用",
     created_at: "创建时间",
@@ -1295,7 +1289,7 @@ const COLUMN_COMMENTS: Record<string, Record<string, string>> = {
     name: "设备名称",
     platform: "客户端平台",
     kicad_version: "KiCad 版本",
-    connector_version: "Studio 连接器版本",
+    connector_version: "EDA 连接器版本",
     token_hash: "设备访问令牌哈希",
     status: "状态：active=已启用，revoked=已吊销",
     last_seen_at: "最近在线时间",
@@ -1367,12 +1361,9 @@ const TABLE_COMMENTS: Record<string, string> = {
   users: "用户账号表",
   sms_verification_codes: "短信验证码表",
   conversations: "对话会话表",
-  module_chips: "模块/芯片目录表",
-  cloud_services: "平台云服务目录表",
-  capability_gaps: "平台能力缺口记录表",
   messages: "对话消息表",
+  chat_attachments: "对话附件表（图片/文件的落盘元数据）",
   feedback: "消息反馈表",
-  sites: "OmniHIL 站点配置表",
   tasks: "AI 编程任务表",
   hardware_projects: "硬件设计项目表",
   hardware_designs: "硬件设计版本表（KiCad 工程 + 指标 + 产物地址）",
@@ -1390,9 +1381,13 @@ const TABLE_COMMENTS: Record<string, string> = {
   sms_settings: "短信服务配置表",
   software_generation_settings: "软件固件（产品版本 JSON）运行配置表",
   software_artifacts: "软件固件产物表（产品版本 JSON 等可下载文件）",
+  executor_backends: "执行后端注册表（Software Factory）",
+  sf_bindings: "cloudAgent 用户与 SF 工作区/密钥绑定表",
+  sf_task_links: "本地任务与 SF issue/run/workflow 映射表",
   model_configs: "多模型配置表",
   model_configs_meta: "多模型配置迁移标记表",
-  interaction_logs: "OmniHIL/WebSocket 交互日志表",
+  user_model_preferences: "用户自选模型表（对话/硬件设计/工程问答）",
+  interaction_logs: "SF 交互日志表",
   version_updates: "平台版本更新信息表",
   version_update_acks: "用户版本更新提醒已读记录表",
   products: "产品项目表（软件+硬件统一项目）",
@@ -1410,7 +1405,7 @@ const TABLE_COMMENTS: Record<string, string> = {
   tool_call_audits: "工具调用审计表",
   eda_projects: "导入的 KiCad EDA 工程表",
   eda_grants: "EDA 工程访问授权表",
-  eda_devices: "KiCad Studio 连接设备表",
+  eda_devices: "KiCad 连接设备表",
   eda_pairings: "设备配对码表",
   eda_chat_messages: "EDA 工程对话消息表",
   eda_plans: "EDA 可回滚修改计划表",
@@ -1471,6 +1466,52 @@ function buildColumnDefinition(column: ColumnInfoRow, comment: string): string {
 
   parts.push(`COMMENT ${quoteSqlString(comment)}`);
   return parts.join(" ");
+}
+
+/**
+ * interaction_logs.channel 枚举收敛到 ENUM('sf')。
+ *
+ * 为什么不能直接写成 MIGRATIONS 里的一句 ALTER：`MODIFY COLUMN` 在 MySQL 5.7 上会
+ * 整表重建，这张表 2 万行 / 280MB 实测要 4 分钟，期间 interaction_logs 的写入全部
+ * 排队等 metadata lock，服务启动也会被拖住。当前列类型已经是 ENUM('sf') 时必须跳过。
+ */
+async function migrateInteractionLogChannel(conn: mysql.PoolConnection): Promise<void> {
+  try {
+    const [rows] = await conn.execute(
+      `SELECT COLUMN_TYPE
+         FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'interaction_logs' AND COLUMN_NAME = 'channel'`
+    );
+    const current = (rows as Array<{ COLUMN_TYPE: string }>)[0]?.COLUMN_TYPE || "";
+    if (current.toLowerCase() === "enum('sf')") return;
+    await conn.query(
+      `ALTER TABLE interaction_logs MODIFY COLUMN channel ENUM('sf') NOT NULL COMMENT '交互渠道：sf=Software Factory'`
+    );
+  } catch (err: any) {
+    console.warn("[DB] interaction_logs.channel 枚举收敛失败：", err?.message || err);
+  }
+}
+
+/**
+ * 早期版本只在会话标题 / 类型变更时才会触发 updated_at 的 ON UPDATE，
+ * 新增消息后会话的更新时间并不会变化。启动时用最后一条消息的时间把
+ * 存量会话的 updated_at 补正（只增不减，避免覆盖后续的会话级更新）。
+ */
+async function backfillConversationUpdatedAt(conn: mysql.PoolConnection): Promise<void> {
+  try {
+    await conn.query(
+      `UPDATE conversations c
+         JOIN (
+           SELECT conversation_id, MAX(created_at) AS last_message_at
+             FROM messages
+            GROUP BY conversation_id
+         ) lm ON lm.conversation_id = c.id
+          SET c.updated_at = lm.last_message_at
+        WHERE lm.last_message_at > c.updated_at`
+    );
+  } catch (err: any) {
+    console.warn("[DB] 会话更新时间回填失败:", err?.message || err);
+  }
 }
 
 async function applyColumnComments(conn: mysql.PoolConnection): Promise<void> {
@@ -1619,6 +1660,8 @@ export async function initMySQL(cfg: MySQLConfig): Promise<mysql.Pool> {
         // 忽略迁移错误（列/索引/外键可能已存在）
       }
     }
+    await migrateInteractionLogChannel(conn);
+    await backfillConversationUpdatedAt(conn);
     await applyColumnComments(conn);
     await applyTableComments(conn);
   } finally {

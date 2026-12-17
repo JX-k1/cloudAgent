@@ -5,6 +5,7 @@ import { useAuthStore } from "@/stores/auth";
 import { errMsg } from "@/api/client";
 import PasswordInput from "@/components/PasswordInput.vue";
 import TopNav from "@/components/TopNav.vue";
+import { prepareAvatarUpload } from "@/utils/imageUpload";
 
 const auth = useAuthStore();
 const router = useRouter();
@@ -16,10 +17,63 @@ const error = ref("");
 const notice = ref("");
 const loading = ref(false);
 
+/** 头像：点一下换图，选完立刻裁剪上传，不等「保存修改」 */
+const avatarInput = ref<HTMLInputElement | null>(null);
+const avatarUploading = ref(false);
+const avatarPreview = ref("");
+const avatarError = ref("");
+const avatarNotice = ref("");
+
 const initial = computed(() => {
   const name = (auth.username || "").trim();
   return name ? name.slice(0, 1).toUpperCase() : "U";
 });
+
+/** 上传中的本地预览优先，避免等接口回来才有反馈 */
+const avatarSrc = computed(() => avatarPreview.value || auth.user?.avatarUrl || "");
+
+function pickAvatar() {
+  if (avatarUploading.value) return;
+  avatarInput.value?.click();
+}
+
+async function onAvatarChange(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  // 清空 value，允许再次选择同一张图
+  input.value = "";
+  if (!file) return;
+
+  avatarError.value = "";
+  avatarNotice.value = "";
+  avatarUploading.value = true;
+  try {
+    const prepared = await prepareAvatarUpload(file);
+    avatarPreview.value = prepared.dataUrl;
+    await auth.uploadAvatar(prepared.dataUrl);
+    avatarNotice.value = "头像已更新";
+  } catch (e) {
+    avatarError.value = e instanceof Error ? e.message : errMsg(e);
+  } finally {
+    avatarUploading.value = false;
+    avatarPreview.value = "";
+  }
+}
+
+async function removeAvatar() {
+  if (avatarUploading.value) return;
+  avatarError.value = "";
+  avatarNotice.value = "";
+  avatarUploading.value = true;
+  try {
+    await auth.removeAvatar();
+    avatarNotice.value = "头像已移除";
+  } catch (e) {
+    avatarError.value = errMsg(e);
+  } finally {
+    avatarUploading.value = false;
+  }
+}
 
 const phoneChanged = computed(() => phone.value.trim() !== (auth.user?.phone || ""));
 
@@ -95,12 +149,44 @@ onMounted(async () => {
     <div class="account-page">
       <div class="account-card">
         <div class="profile-hero">
-        <span class="profile-avatar" aria-hidden="true">{{ initial }}</span>
-        <div>
-          <h1>用户信息</h1>
-          <p class="account-hint">修改平台内显示的用户名和登录手机号。</p>
+          <div class="profile-avatar-block">
+            <span class="profile-avatar" :class="{ 'has-image': Boolean(avatarSrc) }">
+              <img v-if="avatarSrc" :src="avatarSrc" alt="用户头像" />
+              <template v-else>{{ initial }}</template>
+            </span>
+            <div class="profile-avatar-actions">
+              <button
+                class="profile-avatar-btn"
+                type="button"
+                :disabled="avatarUploading"
+                @click="pickAvatar"
+              >
+                {{ avatarUploading ? "上传中..." : avatarSrc ? "更换头像" : "上传头像" }}
+              </button>
+              <button
+                v-if="avatarSrc && !avatarUploading"
+                class="profile-avatar-link"
+                type="button"
+                @click="removeAvatar"
+              >
+                移除
+              </button>
+            </div>
+            <input
+              ref="avatarInput"
+              class="profile-avatar-input"
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              @change="onAvatarChange"
+            />
+          </div>
+          <div>
+            <h1>用户信息</h1>
+            <p class="account-hint">修改平台内显示的用户名、头像和登录手机号。</p>
+            <p v-if="avatarError" class="profile-avatar-error">{{ avatarError }}</p>
+            <p v-else-if="avatarNotice" class="profile-avatar-notice">{{ avatarNotice }}</p>
+          </div>
         </div>
-      </div>
       <div class="account-identity">
         <span>{{ auth.username }}</span>
         <span v-if="auth.user?.phone" class="account-phone">{{ auth.user.phone }}</span>

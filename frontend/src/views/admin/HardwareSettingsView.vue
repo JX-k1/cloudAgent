@@ -16,6 +16,8 @@ const huaqiuSearchEnabled = ref(true);
 const partDownloadQuota = ref(3);
 const partGateMode = ref<"strict" | "warn" | "off">("warn");
 const conversationHardwareEnabled = ref(true);
+const spreadCost = ref(0);
+const spreadMinSlack = ref(175);
 const loading = ref(false);
 const saving = ref(false);
 
@@ -29,6 +31,8 @@ function applySettings(next: AdminHardwareSettings) {
   partDownloadQuota.value = next.partDownloadQuota ?? 3;
   partGateMode.value = next.partGateMode ?? "warn";
   conversationHardwareEnabled.value = next.conversationHardwareEnabled !== false;
+  spreadCost.value = next.spreadCost ?? 0;
+  spreadMinSlack.value = next.spreadMinSlack ?? 175;
 }
 
 async function load() {
@@ -59,6 +63,8 @@ async function save() {
       partDownloadQuota: partDownloadQuota.value,
       partGateMode: partGateMode.value,
       conversationHardwareEnabled: conversationHardwareEnabled.value,
+      spreadCost: spreadCost.value,
+      spreadMinSlack: spreadMinSlack.value,
     });
     applySettings(next);
     // 对话页的硬件入口读的是平台公开配置：保存后立即刷新，避免同一浏览器里状态不一致
@@ -82,7 +88,7 @@ defineExpose({ refresh: load });
       <header class="hwadmin-panel-head">
         <div class="hwadmin-panel-title">
           <h2>运行参数</h2>
-          <span>对话硬件开关、产物目录、每日配额、器件选型时间上限与需求字段长度</span>
+          <span>对话硬件开关、产物目录、每日配额、器件选型时间上限、需求字段长度与 PCB 自适应布局</span>
         </div>
         <div class="hwadmin-panel-tools">
           <el-button type="primary" :loading="saving" @click="save">保存配置</el-button>
@@ -200,6 +206,48 @@ defineExpose({ refresh: load });
             <div class="hwadmin-help">
               下载/转换出来的器件先用最小板编译 + DRC 试跑。<b>严格</b>模式不通过就删掉（网络候选往返一次配额）；
               <b>仅告警</b>模式保留器件并写入警告日志（默认）；<b>关闭</b>模式直接入库，质量由后续流程兜底。
+            </div>
+          </el-form-item>
+
+          <el-form-item label="PCB 布局 · 自适应搜索权重">
+            <el-input-number
+              v-model="spreadCost"
+              :min="0"
+              :max="100"
+              :step="5"
+              step-strictly
+            />
+            <el-tag
+              :type="spreadCost > 0 ? 'success' : 'info'"
+              size="small"
+              style="margin-left: 8px"
+            >
+              {{ spreadCost > 0 ? `启用（权重 ${spreadCost}）` : "关闭" }}
+            </el-tag>
+            <div class="hwadmin-help">
+              <b>0</b> 不启用自适应候选搜索，沿用原有基准流程（仍会做常规铺开）。
+              建议从 <b>20</b> 开始，范围 0–100。权重越高，关联较弱的器件越倾向分开。
+              系统按设定权重及其一半试排，保留指定位置和已匹配的去耦器件；
+              候选与基准板分别布线，再比较 KiCad 检查结果、未连接、电源窄线、走线长度和过孔，
+              择优采用（候选不一定入选）。生成时间可能增加，可在工程检查中查看选用依据。
+            </div>
+          </el-form-item>
+
+          <el-form-item label="PCB 布局 · 候选搜索余量阈值（mm²/器件）">
+            <el-input-number
+              v-model="spreadMinSlack"
+              :min="50"
+              :max="1000"
+              :step="25"
+              step-strictly
+              :disabled="spreadCost === 0"
+            />
+            <div class="hwadmin-help">
+              仅在权重大于 0 时生效：板面积 ÷ 非安装孔器件数达到阈值，才会尝试自适应候选搜索
+              （默认 <b>175</b>，范围 50–1000）；低于阈值会跳过搜索，并保留未铺开的基准布局。
+              余量只是预筛，不代表实际可用净空。
+              例如 60×40 mm、26 个器件的板子余量约为 92，按默认阈值会跳过搜索。
+              搜索仅适用于常规双层矩形板；自定义板框、禁区、显式差分对或等长组等会跳过。
             </div>
           </el-form-item>
         </el-form>

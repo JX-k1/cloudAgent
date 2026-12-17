@@ -5,7 +5,6 @@ import {
   deleteConversation,
   listConversations,
   selectConversation,
-  updateConversationChip,
 } from "@/api/conversations";
 import type { Conversation } from "@/types";
 
@@ -35,17 +34,11 @@ export const useConversationsStore = defineStore("conversations", () => {
     await load();
   }
 
-  async function create(moduleChipId?: number, productId?: number): Promise<Conversation> {
-    const conv = await createConversation(moduleChipId, productId);
+  async function create(productId?: number): Promise<Conversation> {
+    const conv = await createConversation(productId);
     currentId.value = conv.id;
     await load();
     return conv;
-  }
-
-  async function setChip(moduleChipId: number | null): Promise<void> {
-    if (!currentId.value) return;
-    await updateConversationChip(currentId.value, moduleChipId);
-    await load();
   }
 
   async function remove(id: number): Promise<boolean> {
@@ -61,5 +54,5 @@ export const useConversationsStore = defineStore("conversations", () => {
     currentId.value = id;
   }
 
-  return { list, currentId, current, load, select, create, remove, setChip, setCurrent };
+  return { list, currentId, current, load, select, create, remove, setCurrent };
 });

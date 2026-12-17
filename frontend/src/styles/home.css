@@ -689,6 +689,49 @@
   flex-wrap: wrap;
 }
 
+/* 首页输入框的附件：与对话页共用 .attachment-chip 外观 */
+.home-prompt-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 18px 4px;
+}
+
+.home-prompt-attach {
+  width: 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--bg);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color 0.2s, border-color 0.2s, background 0.2s;
+}
+
+.home-prompt-attach svg {
+  width: 16px;
+  height: 16px;
+}
+
+.home-prompt-attach:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-light);
+}
+
+.home-prompt-attach:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.home-prompt-uploading {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 .home-chip-picker {
   display: inline-flex;
   align-items: center;
@@ -1569,4 +1612,3 @@
   font-weight: 600;
   vertical-align: middle;
 }
-

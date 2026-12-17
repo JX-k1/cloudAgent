@@ -193,13 +193,6 @@ export function buildTemplateChecks(
       hint: questions.length >= 2 ? undefined : "引导问题能减少来回澄清",
     },
     {
-      key: "chip",
-      label: "推荐芯片（可留空让 AI 推荐）",
-      level: "warning",
-      passed: input.moduleChipId != null,
-      hint: input.moduleChipId != null ? undefined : "未指定芯片",
-    },
-    {
       key: "cover",
       label: "封面图（缺失时用图标）",
       level: "warning",

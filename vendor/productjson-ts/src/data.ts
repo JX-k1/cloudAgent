@@ -10,6 +10,9 @@ export const DATA_DIR = fileURLToPath(new URL("../data/", import.meta.url));
 
 const cache = new Map<string, unknown>();
 
+/** 本地扩展模组（由宿主服务注册，见 `registerModules`）。 */
+const extraModules = new Map<string, ModuleCapability>();
+
 export function load<T = unknown>(name: string): T {
   const hit = cache.get(name);
   if (hit !== undefined) return hit as T;
@@ -40,8 +43,23 @@ export function columns(): any {
   return load("columns.json");
 }
 
+/**
+ * 注册本地扩展模组（覆盖同名能力字典条目）。
+ *
+ * 上游 `data/capability.json` 只带 CI-03T；宿主服务（cloudAgent）在
+ * `src/software/productjson/lib.ts` 里把从平台侧抽取的其它模组注册进来。
+ * 这样上游目录保持可整体覆盖，扩展数据不会随 `robocopy /MIR` 丢失。
+ */
+export function registerModules(mods: Record<string, ModuleCapability>): void {
+  for (const [name, cap] of Object.entries(mods ?? {})) {
+    if (cap && typeof cap === "object") extraModules.set(name, cap);
+  }
+}
+
 export function modules(): Record<string, ModuleCapability> {
-  return load<{ modules: Record<string, ModuleCapability> }>("capability.json").modules;
+  const base = load<{ modules: Record<string, ModuleCapability> }>("capability.json").modules;
+  if (extraModules.size === 0) return base;
+  return { ...base, ...Object.fromEntries(extraModules) };
 }
 
 /** 按 模组名 / p_system / module_id 取能力字典。 */
@@ -73,6 +91,34 @@ export function findByPSystem(pSystem?: string | null): ModuleCapability | null 
 
 export function limits(): any {
   return enums().limits;
+}
+
+/** 小程序「产品模板」：由平台前端 catalog.js 抽取，含控件、物模型与 IOT 动作。 */
+export interface IotTemplateDef {
+  key: string;
+  name: string;
+  family: string;
+  desc?: string;
+  /** 小程序页面定义（page.params 可覆盖 name/id/ble 等） */
+  page: any;
+  /** 控件列表（默认值来自平台 defaultData，标识为「类型_序号」） */
+  items: any[];
+  /** 页面 profile（iot_profile） */
+  profile: any;
+  /** 物模型属性（iotserverJson.properties） */
+  properties: any[];
+  /** IOT 动作组（iot_act_items） */
+  act_items: any[];
+}
+
+/** 全部小程序产品模板；缺数据文件时返回空对象（只有没开小程序的模组也能跑）。 */
+export function iotTemplates(): Record<string, IotTemplateDef> {
+  try {
+    return load<{ templates: Record<string, IotTemplateDef> }>("iot_templates.json").templates ?? {};
+  } catch (err) {
+    if (err instanceof DataError) return {};
+    throw err;
+  }
 }
 
 /** CI 系列可选声学模型（value/label/level/lang/size）。 */

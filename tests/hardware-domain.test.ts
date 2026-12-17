@@ -29,6 +29,7 @@ import {
   profileFromSpecPart,
   renderModuleGuidance,
   resolveModuleProfile,
+  speakerInterfaceFromText,
 } from "../src/hardware/moduleProfiles";
 import {
   buildDesignYaml,
@@ -167,6 +168,79 @@ test("低压域：需求写 2P 端子时不再逼模型加 USB-C，ECM 麦不被
   assert.ok(mic);
   assert.equal(mic?.minPins, 2);
   assert.match(mic?.query ?? "", /electret/i);
+});
+
+test("CI-03T 语音板：2P 咪头座接 MIC±/GND 也算驻极体麦落地", () => {
+  // 真实翻车（job 43）：选型/修复轮最后补了 J7（Conn_01x02：MIC_P + GND）当 2P 咪头座，
+  // 旧覆盖率只认 huaqiu_* ECM 器件，把这颗合法落地点判成「缺少驻极体咪头」，整轮失败。
+  const ecmBlocks = [
+    {
+      block: "microphone",
+      need: "驻极体咪头（ECM）直连模组 MIC±（偏置/放大在模组内部）",
+      query: "electret microphone",
+      minPins: 2,
+    },
+  ];
+  const base = [
+    {
+      ref: "J1",
+      libId: "Connector_Generic:Conn_01x02",
+      pins: [{ net: "+5V" }, { net: "GND" }],
+    },
+    { ref: "U1", libId: "ci03t:CI-03T", pins: [{ net: "MIC_P" }] },
+  ];
+  const micHeader = [
+    ...base,
+    {
+      ref: "J7",
+      libId: "Connector_Generic:Conn_01x02",
+      pins: [{ net: "MIC_P" }, { net: "GND" }],
+    },
+  ];
+  // 「ECM 咪头（或 2P 咪头座）」两种落地都合法，需求没点名板载咪头时连接器可以直接用
+  assert.deepEqual(checkDesignCoverage(micHeader, '"+5V"', ecmBlocks, "low-voltage"), []);
+
+  // 没接在麦网络上的 2P 排针不算（不能拿喇叭/串口排针冒充咪头座）
+  const unrelated = [
+    ...base,
+    {
+      ref: "J7",
+      libId: "Connector_Generic:Conn_01x02",
+      pins: [{ net: "SPK_P" }, { net: "GND" }],
+    },
+  ];
+  assert.match(
+    checkDesignCoverage(unrelated, '"+5V"', ecmBlocks, "low-voltage").join("\n"),
+    /驻极体咪头/,
+  );
+
+  // 需求点名「板载驻极体咪头」时，连接器不能顶替 ECM 器件
+  const boardMic = checkDesignCoverage(micHeader, '"+5V"', ecmBlocks, "low-voltage", false, {
+    allowMicConnector: false,
+  });
+  assert.match(boardMic.join("\n"), /板载驻极体咪头/);
+
+  // 带封装的 2 脚 ECM 仍然是最直接的落地点
+  const withEcm = [
+    ...base,
+    { ref: "MK1", libId: "huaqiu_GMI9767P-52DB:GMI9750UP-2C66DB", pins: [{ net: "MIC_P" }, { net: "GND" }] },
+  ];
+  assert.deepEqual(checkDesignCoverage(withEcm, '"+5V"', ecmBlocks, "low-voltage"), []);
+});
+
+test("选型提示词带上「必须覆盖的功能块」检查表（规划出的块不会被模型忽略）", () => {
+  // 真实翻车（job 43）：规划出 microphone 块，但块清单没进选型提示词，
+  // 模型 7 次工具调用一次都没搜麦克风，直到覆盖率校验才暴露。
+  const blocks = [
+    { block: "microphone", need: "驻极体咪头（ECM）", query: "electret microphone", minPins: 2 },
+    { block: "servo", need: "舵机 3 线接口", query: "servo", minPins: 3 },
+  ];
+  const prompt = buildAgentSystemPrompt("low-voltage", { blocks });
+  assert.match(prompt, /本次需求必须覆盖的功能块/);
+  assert.match(prompt, /microphone —— 驻极体咪头（ECM）（建议检索词：electret microphone，至少 2 脚）/);
+  assert.match(prompt, /servo —— 舵机 3 线接口/);
+  // 没有块清单时提示词保持原样，不塞空检查表（正文里引用清单名字的那句不算）
+  assert.doesNotMatch(buildAgentSystemPrompt("low-voltage"), /建议检索词/);
 });
 
 test("市电域的板级规则/通用件/提示词不透出 ESP32 与 USB-C", () => {
@@ -802,11 +876,24 @@ test("SU-03T 模组 + 凭记忆写的 MEMS 麦克风（ICS-40618）会被确定�
   assert.match(errors.join("\n"), /不要用 I2S MEMS/);
 });
 
-test("选型提示词要求咪头走端子外接，并禁止凭记忆编 MEMS 料号", () => {
+test("选型提示词要求咪头走端子外接，且只给库里真实存在的 MEMS 候选", () => {
   const prompt = buildAgentSystemPrompt("low-voltage");
   assert.match(prompt, /咪头接口使用 PH2\.0\/2P 端子/);
-  assert.match(prompt, /Sensor_Audio:ICS-40618/);
   assert.match(prompt, /不要为它们再放麦克风/);
+  // 只列库里真实存在的符号：不要再把「凭记忆的料号」当示例写进提示词
+  // （真实翻车：模型照着示例编出 Sensor_Audio:INMP441，整轮选型失败）
+  assert.match(prompt, /Sensor_Audio:ICS-43434/);
+  assert.match(prompt, /SPH0645LM4H/);
+  assert.doesNotMatch(prompt, /INMP441/);
+});
+
+test("ESP32-S3 模组画像：明确要 MEMS 才用 Sensor_Audio，连接通路走 2P 端子", () => {
+  const guidance = renderModuleGuidance(findBuiltinModuleProfile("ESP32-S3 模组")).join("\n");
+  assert.match(guidance, /明确要数字\/I2S MEMS/);
+  assert.match(guidance, /预留麦克风连接通路/);
+  assert.match(guidance, /Conn_01x02/);
+  // 不再无条件写「需求要麦克风时用 I2S MEMS」
+  assert.doesNotMatch(guidance, /需求要麦克风时用 I2S MEMS/);
 });
 
 test("SU-03T 模组资料给出 UART 引脚（B0=TXD / B1=RXD）与 3V3 是输出的约束", () => {
@@ -899,6 +986,61 @@ test("新规则不误伤：列表句里的端子、明确的 I2S MEMS 需求都�
   // 没有模组资料时同样不会误改（ESP32 板 + I2S MEMS + 端子句）
   const noProfile = adaptBlocksForModule([memsBlock], null, esp32Requirement);
   assert.equal(noProfile.blocks[0]?.query, "MEMS microphone");
+});
+
+test("需求写「预留…连接通路」时按端子外接落地（ESP32-S3 AI 玩具板）", () => {
+  // 真实需求：板上预留语音交互所需的麦克风与扬声器（含功放）连接通路。
+  // 这不是「板上放一颗 MEMS 麦」，而是留 2P 端子，否则会逼着模型编 Sensor_Audio:INMP441。
+  const requirement = [
+    "AI 玩具主控板：主控采用 ESP32-S3 模组（需支持 Wi-Fi 2.4G 与 BLE）；2 层 PCB，板框不超过 80×60mm；",
+    "供电为 3.7V 锂电池，板上包含 Type-C 充电接口与锂电池充放电管理、3.3V 稳压；",
+    "对外接口为 Type-C（充电）与串口调试/烧录接口、电池连接端子；",
+    "板上预留语音交互所需的麦克风与扬声器（含功放）连接通路。",
+  ].join("\n");
+  assert.equal(micInterfaceFromText(requirement), "connector");
+  assert.equal(speakerInterfaceFromText(requirement), "connector");
+
+  const esp32 = findBuiltinModuleProfile("ESP32-S3 模组");
+  assert.equal(esp32?.mic, "none");
+  const memsBlock = { block: "MEMS microphone", need: "麦克风", query: "microphone", minPins: 2 };
+  const speakerBlock = {
+    block: "speaker",
+    need: "扬声器（含功放）",
+    query: "audio amplifier class D",
+    minPins: 2,
+  };
+  const adapted = adaptBlocksForModule([memsBlock, speakerBlock], esp32, requirement);
+  // 咪头/喇叭都改成 2P 端子，不再检索麦克风/喇叭器件本体（功放块另算）
+  assert.equal(adapted.blocks[0]?.query, "Conn_01x02");
+  assert.equal(adapted.blocks[1]?.query, "Conn_01x02");
+  // 块名也要跟着改，否则检查表里还写着「MEMS microphone」
+  assert.equal(adapted.blocks[0]?.block, "microphone connector");
+  assert.match(adapted.blocks[1]?.need ?? "", /功放单独设计/);
+
+  // 收敛结果要打到任务日志里，用户能看到「为什么没放麦克风器件」
+  const notes: string[] = [];
+  const augmented = augmentBlocks([memsBlock], requirement, esp32, (line) => notes.push(line));
+  assert.equal(augmented[0]?.query, "Conn_01x02");
+  assert.match(notes.join("\n"), /2P 端子/);
+
+  // 凭记忆写进来的 MEMS 麦会被收尾兜底直接删掉，而不是让整轮校验失败
+  const dropped = dropRedundantAudioParts(
+    {
+      name: "toy",
+      parts: [
+        { ref: "U1", libId: "RF_Module:ESP32-S3-WROOM-1" },
+        { ref: "U4", libId: "Sensor_Audio:INMP441" },
+      ],
+    },
+    esp32,
+    requirement,
+  );
+  assert.deepEqual(
+    (dropped.design.parts as Array<{ ref: string }>).map((item) => item.ref),
+    ["U1"],
+  );
+  assert.match(dropped.notes.join("\n"), /U4/);
+  assert.match(dropped.notes.join("\n"), /2P 端子/);
 });
 
 test("需求点名必须用独立功放时，收尾兜底不删功放芯片", () => {
@@ -1138,6 +1280,19 @@ test("需求里有按键但 parts 没有 Switch 器件时，覆盖率检查报�
   assert.equal(checkRequirementCoverage(withKey, requirement).errors.length, 0);
   // 明确说「不放按键」时不报错
   assert.equal(checkRequirementCoverage(withoutKey, "本板不放按键，交互全在外部 MCU。").errors.length, 0);
+  // 「不设 / 无按键 / 不含按键」等否定写法同样是明确不要按键，不能触发外部按键提示
+  for (const requirement of [
+    "板上不设按键、指示灯、传感器、麦克风或蜂鸣器等任何交互/外设器件。",
+    "本板无按键。",
+    "板上不含按键和指示灯。",
+    "本板不设计按键。",
+  ]) {
+    const result = checkRequirementCoverage(withoutKey, requirement, { keyOnExternalMcu: true });
+    assert.equal(result.notes.length, 0, requirement);
+  }
+  // 肯定句里的「无线按键」不能被当成否定句
+  const wireless = checkRequirementCoverage(withoutKey, "需要无线按键。", { keyOnExternalMcu: true });
+  assert.match(wireless.notes.join("\n"), /外部 MCU/);
   // 模组没有可用 GPIO 时，按键放外部 MCU：降级成提示而不是硬错误
   const external = checkRequirementCoverage(withoutKey, requirement, { keyOnExternalMcu: true });
   assert.equal(external.errors.length, 0);

@@ -12,7 +12,7 @@
 已入库 12 个 ESP32 入门设计 + 15 个参考块（开发板、DHT22、SSD1306 OLED、按键/LED、天气钟、SG90 舵机、BME280、C3、S3、microSD、WS2812B、天气钟产品模板），
 均带来源、许可证、必需网络/器件和已验证 TSX。详见
 [hardware-reference-esp32.md](hardware-reference-esp32.md) 与
-[hardware-product-esp32-weather-clock.md](hardware-product-esp32-weather-clock.md)。
+[hardware-product-esp32-weather-clock.md](../hardware-product-esp32-weather-clock.md)。
 
 重新导入：
 

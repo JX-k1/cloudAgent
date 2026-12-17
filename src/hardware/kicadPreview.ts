@@ -3,6 +3,8 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import fsSync from "node:fs";
 import path from "node:path";
+import { collectPartEvidence } from "./partEvidence";
+import { canArchivePreview, decodeDesign, normalizePowerNetsYaml, passesChecks, qualityMatches, validateElectrical, type Quality } from "./designQuality";
 import JSZip from "jszip";
 import { findExtraLibraryDirs } from "./kicadLibrary";
 import {
@@ -18,6 +20,9 @@ import {
   resolveKicadPython,
 } from "./kicadEnv";
 import { HardwareJobCancelledError, assertNotCancelled } from "./cancellation";
+import { getHardwareSettingsSync } from "../db/hardwareSettings";
+import { buildBomCsv, validateManufacturingPackage } from "./manufacturingFiles";
+import { wantsPrimaryEdgePlacement } from "./hardwareDesignRules";
 
 export interface KicadPreviewMetrics {
   parts: number;
@@ -35,8 +40,10 @@ export interface KicadPreviewResult {
   title: string;
   createdAt: string;
   ok: boolean;
+  quality?: Quality;
   metrics: KicadPreviewMetrics;
   files: {
+    quality?: string;
     schematic: string;
     pcb: string;
     project: string;
@@ -258,9 +265,38 @@ export class CommandTimeoutError extends Error {
   }
 }
 
+/**
+ * 把管理后台「硬件工作台 → 运行配置」里的 PCB 布局分散设置映射成生成器环境变量。
+ *
+ * `spreadCost = 0` 时返回空对象：不覆盖进程环境变量，保持「事后铺开」的默认行为；
+ * `> 0` 时按板面余量启用分区搜索，布线后比较 KiCad 实测结果。
+ */
+export function spreadEnvFromSettings(settings: {
+  spreadCost: number;
+  spreadMinSlack: number;
+}): Record<string, string> {
+  const cost = Math.max(0, Math.round(Number(settings.spreadCost) || 0));
+  if (cost <= 0) return {};
+  const slack = Math.max(0, Math.round(Number(settings.spreadMinSlack) || 0));
+  return {
+    KICAD_SPREAD_COST: String(cost),
+    KICAD_SPREAD_MIN_SLACK: String(slack || 175),
+  };
+}
+
+interface PreviewHooks {
+  documents?: Quality["documents"];
+  onLog?: (line: string) => void;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  requirement?: string;
+  routeRetry?: "fine" | "space";
+  review?: (yaml: string, quality: Quality) => Promise<NonNullable<Quality["review"]>>;
+}
+
 export async function generateKicadPreview(
   rawYaml: string,
-  hooks?: { onLog?: (line: string) => void; signal?: AbortSignal; timeoutMs?: number },
+  hooks?: PreviewHooks,
 ): Promise<KicadPreviewResult> {
   assertNotCancelled(hooks?.signal);
   const yaml = String(rawYaml ?? "").trim();
@@ -285,11 +321,14 @@ export async function generateKicadPreview(
 async function buildPreview(
   id: string,
   yaml: string,
-  hooks?: { onLog?: (line: string) => void; signal?: AbortSignal; timeoutMs?: number },
+  hooks?: PreviewHooks,
 ): Promise<KicadPreviewResult> {
+  // 旧保存 YAML / 工作台输入也先补应由被动供电路径支撑的 PWR_FLAG 声明。
+  // 只改 power_nets 元数据；不凭网络名猜电源、不改器件与引脚。
+  const powerFlagFix = normalizePowerNetsYaml(yaml);
+  yaml = powerFlagFix.yaml;
+  const lint = validateElectrical(yaml, hooks?.requirement);
   const shape = readDesignShape(yaml);
-  // 调用方可以显式给预算（测试/特殊部署），否则按器件数算
-  const buildTimeoutMs = hooks?.timeoutMs ?? compileTimeoutMs(shape.parts);
   const root = repoRoot();
   const python = pythonPath(root);
   const kicadCli = kicadCliPath();
@@ -321,6 +360,7 @@ async function buildPreview(
       // 日志失败不影响生成
     }
   };
+  for (const note of powerFlagFix.notes) log(note);
   // Traceforge/kicad-cli 输出里混着大量进度细节与 JSON，只保留对用户有意义的行
   const keepTraceforgeLine = (line: string): boolean =>
     /(\[\d+\/\d+\]|发现|违规|错误|警告|完成|保存|summary|checks:|report:|error|warning|failed|ok:)/i.test(line);
@@ -335,14 +375,27 @@ async function buildPreview(
 
   // 额外库目录（LCSC/自建）传给 Python 侧，编译时一并参与符号/封装解析
   const extraDirs = findExtraLibraryDirs();
+  // PCB 布局「分散代价」：管理后台 → 硬件工作台 → 运行配置。
+  // 自适应候选仅在首次编译时评估，重试保留单次布线预算。
+  const hwSettings = getHardwareSettingsSync();
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     // Windows 下 Python 输出默认按 GBK，日志会变乱码；统一成 UTF-8
     PYTHONIOENCODING: "utf-8",
     PYTHONUTF8: "1",
     KICAD_CLI: kicadCli,
+    KICAD_ROUTE_RETRY: hooks?.routeRetry ?? "",
+    // 需求明确要求主控/模组尽量靠板边时，让生成器在首次布局时就把主模块钉到下边可用位置；
+    // 未要求时保持原来的自动布局，避免改变历史回归基线。
+    ...(wantsPrimaryEdgePlacement(hooks?.requirement ?? "")
+      ? { KICAD_ANCHOR_PRIMARY_EDGE: "1" }
+      : {}),
     ...(extraDirs.length ? { KICAD_EXTRA_LIB_DIRS: extraDirs.join(path.delimiter) } : {}),
+    // 后台配置 >0 时覆盖进程环境变量；配置为 0 时保留环境变量（便于无数据库的开发环境）
+    ...spreadEnvFromSettings(hwSettings),
   };
+  const buildTimeoutMs = hooks?.timeoutMs ?? compileTimeoutMs(shape.parts, env);
+  env.KICAD_LAYOUT_BUDGET_SECONDS = String(buildTimeoutMs / 1000);
   log("Traceforge 编译 design.yaml（生成原理图与 PCB）…");
   let build: { code: number; stdout: string; stderr: string };
   try {
@@ -411,7 +464,8 @@ async function buildPreview(
     },
   );
   if (svgRun.code !== 0) throw new Error(`原理图 SVG 导出失败：${svgRun.stderr.slice(-800)}`);
-  const svgSource = await findOne(svgDir, ".svg");
+  const rootSvg = path.join(svgDir, path.parse(schematic).name + ".svg");
+  const svgSource = fsSync.existsSync(rootSvg) ? rootSvg : await findOne(svgDir, ".svg");
   if (!svgSource) throw new Error("原理图 SVG 未生成");
   await fs.copyFile(svgSource, path.join(work, "schematic.svg"));
 
@@ -427,25 +481,82 @@ async function buildPreview(
   });
   if (pngRun.code !== 0) throw new Error(`PCB 渲染失败：${pngRun.stderr.slice(-800)}`);
 
+  const quality: Quality = report?.quality;
+  if (!qualityMatches(quality, yaml, report?.checks)) {
+    throw new Error("检查报告不完整，或未匹配当前规格和检查结果");
+  }
+  // Re-read final parts after any repair. Never issue network requests for a supplied YAML preview.
+  const evidence = await collectPartEvidence(decodeDesign(yaml).parts, hooks?.signal, { lookup: async () => undefined });
+  quality.evidence = evidence.map(row => ({
+    id: row.id, footprint: row.footprint, sha256: row.sha256, source: row.source,
+    pinCount: row.pins.length, limits: row.limits, datasheet: row.datasheet, catalogVersion: row.catalog?.version,
+  }));
+  quality.documents = hooks?.documents?.filter(doc => evidence.some(row =>
+    row.id === doc.id && row.footprint === doc.footprint));
+  const passed = report.ok === true && passesChecks(quality);
+  if (passed && hooks?.review) {
+    log("独立复核 · 对照需求、供电和布局证据");
+    quality.review = await hooks.review(yaml, structuredClone(quality));
+    assertNotCancelled(hooks.signal);
+    log(quality.review.status === "reviewed" ? "独立复核建议 " + quality.review.findings.length + " 项" :
+      "独立复核未完成，已标记人工核查");
+  }
+  for (const issue of lint.filter(i => i.severity === "warning")) {
+    quality.notes.push({ code: issue.code, target: "电气复核", detail: issue.message });
+  }
   const gerberDir = path.join(work, "gerber");
-  await fs.mkdir(gerberDir, { recursive: true });
-  log("导出 Gerber 制造文件…");
-  const gerberRun = await run(
-    kicadCli,
-    ["pcb", "export", "gerbers", pcb, "-o", gerberDir + path.sep],
-    {
-      cwd: root,
-      env,
-      timeoutMs: 120_000,
-      signal: hooks?.signal,
-      onLine: (line) => {
-        if (keepCliLine(line)) log(`kicad-cli: ${line}`);
+  let gerberFiles: string[] = [];
+  let bomPath = "";
+  let positionsPath = "";
+  if (passed) {
+    await fs.mkdir(gerberDir, { recursive: true });
+    log("导出 Gerber / 钻孔 / 贴片坐标制造文件…");
+    const gerberRun = await run(
+      kicadCli,
+      ["pcb", "export", "gerbers", pcb, "-o", gerberDir + path.sep],
+      {
+        cwd: root,
+        env,
+        timeoutMs: 120_000,
+        signal: hooks?.signal,
+        onLine: (line) => {
+          if (keepCliLine(line)) log(`kicad-cli: ${line}`);
+        },
       },
-    },
-  );
-  if (gerberRun.code !== 0) throw new Error(`Gerber 导出失败：${gerberRun.stderr.slice(-800)}`);
-  const gerberFiles = await fs.readdir(gerberDir);
+    );
+    if (gerberRun.code !== 0) throw new Error(`Gerber 导出失败：${gerberRun.stderr.slice(-800)}`);
+    const drillRun = await run(
+      kicadCli,
+      [
+        "pcb", "export", "drill", pcb, "-o", gerberDir + path.sep,
+        "--format", "excellon", "--excellon-units", "mm", "--excellon-separate-th",
+      ],
+      { cwd: root, env, timeoutMs: 120_000, signal: hooks?.signal },
+    );
+    if (drillRun.code !== 0) throw new Error(`钻孔文件导出失败：${drillRun.stderr.slice(-800)}`);
 
+    positionsPath = path.join(work, "positions.csv");
+    const posRun = await run(
+      kicadCli,
+      [
+        "pcb", "export", "pos", pcb, "-o", positionsPath,
+        "--format", "csv", "--units", "mm", "--side", "both", "--exclude-dnp",
+      ],
+      { cwd: root, env, timeoutMs: 120_000, signal: hooks?.signal },
+    );
+    if (posRun.code !== 0) throw new Error(`贴片坐标导出失败：${posRun.stderr.slice(-800)}`);
+
+    bomPath = path.join(work, "bom.csv");
+    const bom = buildBomCsv(decodeDesign(yaml).parts);
+    await fs.writeFile(bomPath, bom, "utf8");
+    gerberFiles = await fs.readdir(gerberDir);
+    if (!gerberFiles.length) throw new Error("Gerber 输出为空");
+    const positionsCsv = await fs.readFile(positionsPath, "utf8");
+    const packageErrors = validateManufacturingPackage({ gerberFiles, bomCsv: bom, positionsCsv });
+    if (packageErrors.length) throw new Error(`制造包不完整：${packageErrors.join("；")}`);
+  } else {
+    log("仅生成诊断预览，不导出 Gerber");
+  }
   const netlistSource = report?.files?.netlist;
   if (netlistSource && fsSync.existsSync(netlistSource)) {
     await fs.copyFile(netlistSource, path.join(work, "netlist.net"));
@@ -467,10 +578,13 @@ async function buildPreview(
     await fs.copyFile(drcSource, path.join(dir, "drc.rpt"));
   }
 
-  const projectEntries: Array<{ name: string; path: string }> = [];
-  for (const suffix of [".kicad_pro", ".kicad_sch", ".kicad_pcb", ".kicad_prl", ".kicad_dru"]) {
-    const source = await findOne(work, suffix);
-    if (source) projectEntries.push({ name: path.basename(source), path: source });
+  await fs.writeFile(path.join(dir, "quality.json"), JSON.stringify(quality, null, 2), "utf8");
+  const projectEntries = [{ name: "quality.json", path: path.join(dir, "quality.json") }];
+  for (const file of await fs.readdir(work, { recursive: true, withFileTypes: true })) {
+    if (!file.isFile() || !/\.kicad_(pro|sch|pcb|prl|dru)$/.test(file.name)) continue;
+    const source = path.join(file.parentPath, file.name);
+    const name = path.relative(work, source).split(path.sep).join("/");
+    if (!name.startsWith("libs/")) projectEntries.push({ name, path: source });
   }
   // 项目级库表 + 随工程打包的自建库（生成器会把 data/kicad-curated 复制到 libs/）
   for (const name of ["sym-lib-table", "fp-lib-table"]) {
@@ -485,10 +599,12 @@ async function buildPreview(
       projectEntries.push({ name: `libs/${String(relative).replace(/\\/g, "/")}`, path: source });
     }
   }
-  await zipFiles(path.join(dir, "project.zip"), projectEntries);  await zipFiles(
-    path.join(dir, "gerber.zip"),
-    gerberFiles.map((name) => ({ name: `gerber/${name}`, path: path.join(gerberDir, name) })),
-  );
+  await zipFiles(path.join(dir, "project.zip"), projectEntries);
+  if (passed) await zipFiles(path.join(dir, "gerber.zip"), [
+    ...gerberFiles.map((name) => ({ name: `gerber/${name}`, path: path.join(gerberDir, name) })),
+    { name: "bom.csv", path: bomPath },
+    { name: "positions.csv", path: positionsPath },
+  ]);
 
   const checks = report?.checks ?? {};
   const stats = report?.steps?.[0]?.stats ?? {};
@@ -498,7 +614,8 @@ async function buildPreview(
     id,
     title: nameMatch?.[1]?.trim() || "KiCad Preview",
     createdAt: new Date().toISOString(),
-    ok: Boolean(report?.ok),
+    ok: passed,
+    quality,
     metrics: {
       parts: Number(stats.parts ?? 0),
       board: { width: Number(boardMm[0] ?? 0), height: Number(boardMm[1] ?? 0) },
@@ -510,15 +627,20 @@ async function buildPreview(
       gerberFiles: gerberFiles.length,
     },
     files: {
+      quality: `/api/kicad-preview/previews/${id}/quality.json`,
       schematic: `/api/kicad-preview/previews/${id}/schematic.svg`,
       pcb: `/api/kicad-preview/previews/${id}/pcb.png`,
       project: `/api/kicad-preview/previews/${id}/project.zip`,
-      gerber: `/api/kicad-preview/previews/${id}/gerber.zip`,
+      gerber: passed ? `/api/kicad-preview/previews/${id}/gerber.zip` : "",
       netlist: `/api/kicad-preview/previews/${id}/netlist.net`,
       erc: `/api/kicad-preview/previews/${id}/erc.rpt`,
       drc: `/api/kicad-preview/previews/${id}/drc.rpt`,
     },
-    warnings: report?.ok ? [] : ["ERC/DRC 未全部通过，请查看报告"],
+    warnings: [
+      ...(!passed ? ["仅供诊断，禁止投板"] : []),
+      ...quality.issues.map(i => i.target + " " + i.detail),
+      ...lint.map(i => i.message),
+    ],
   };
   await fs.writeFile(path.join(dir, "result.json"), JSON.stringify(result, null, 2), "utf-8");
   await fs.rm(work, { recursive: true, force: true }).catch(() => {});
@@ -528,10 +650,22 @@ async function buildPreview(
 export async function getKicadPreview(id: string): Promise<KicadPreviewResult> {
   const dir = previewDir(id);
   const text = await fs.readFile(path.join(dir, "result.json"), "utf8");
-  return JSON.parse(text) as KicadPreviewResult;
+  const item = JSON.parse(text) as KicadPreviewResult;
+  if (item.id !== id) throw new Error("预览编号不匹配");
+  const yaml = item.quality?.build ? await readKicadPreviewYaml(id) : "";
+  if (!canArchivePreview(item, yaml)) {
+    item.ok = false;
+    item.files.gerber = "";
+    if (!item.quality?.build || item.quality.status === "review") {
+      item.warnings = ["历史工程未通过当前版本的质量核验，需重新生成"];
+      delete item.quality;
+    }
+  }
+  return item;
 }
 
 const ASSET_NAMES = new Set([
+  "quality.json",
   "schematic.svg",
   "pcb.png",
   "project.zip",

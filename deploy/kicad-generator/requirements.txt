@@ -1,1 +1,2 @@
 traceforge-pcb==1.0.1
+pypdf==6.21.4

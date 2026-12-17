@@ -4,7 +4,6 @@ import { useRoute, useRouter } from "vue-router";
 import { useAuthStore } from "@/stores/auth";
 import { useThemeStore } from "@/stores/theme";
 import { useBrandingStore } from "@/stores/branding";
-import { listModuleChips } from "@/api/moduleChips";
 import {
   archiveProduct,
   createProduct,
@@ -14,6 +13,7 @@ import {
 } from "@/api/products";
 import { createConversation } from "@/api/conversations";
 import { errMsg } from "@/api/client";
+import { uploadChatAttachment } from "@/api/chatAttachments";
 import { listProductTemplates } from "@/api/productTemplates";
 import PlatformBrand from "@/components/PlatformBrand.vue";
 import UserMenu from "@/components/UserMenu.vue";
@@ -23,7 +23,7 @@ import {
   takeProductDraft,
 } from "@/utils/productDraft";
 import { templateCategoryLabel } from "@/utils/templateLabels";
-import type { ModuleChip, ProductSummary, ProductTemplate } from "@/types";
+import type { ChatAttachment, ProductSummary, ProductTemplate } from "@/types";
 
 const route = useRoute();
 const router = useRouter();
@@ -35,8 +35,68 @@ const prompt = ref("");
 const promptEl = ref<HTMLTextAreaElement | null>(null);
 const promptError = ref("");
 const building = ref(false);
-const chipId = ref<number | null>(null);
-const chips = ref<ModuleChip[]>([]);
+// ── 首页输入框的附件（图片 / 文件）：上传后随首条消息一起带到对话页 ──
+const IMAGE_MAX_BYTES = 4 * 1024 * 1024;
+const FILE_MAX_BYTES = 20 * 1024 * 1024;
+const MAX_ATTACHMENTS = 6;
+const IMAGE_MIME = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+const homeAttachments = ref<ChatAttachment[]>([]);
+const homeUploading = ref(0);
+const homeFileInputEl = ref<HTMLInputElement | null>(null);
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function pickHomeFiles() {
+  if (building.value || !auth.token) return;
+  homeFileInputEl.value?.click();
+}
+
+function onHomeFileChange(event: Event) {
+  const target = event.target as HTMLInputElement;
+  const files = target.files ? [...target.files] : [];
+  target.value = "";
+  void addHomeFiles(files);
+}
+
+async function addHomeFiles(files: File[]) {
+  if (!auth.token || !files.length) return;
+  for (const file of files) {
+    if (homeAttachments.value.length >= MAX_ATTACHMENTS) {
+      promptError.value = `一条消息最多带 ${MAX_ATTACHMENTS} 个附件`;
+      break;
+    }
+    const image = IMAGE_MIME.includes(file.type);
+    const limit = image ? IMAGE_MAX_BYTES : FILE_MAX_BYTES;
+    if (!file.size) {
+      promptError.value = `${file.name || "文件"} 是空文件，已跳过`;
+      continue;
+    }
+    if (file.size > limit) {
+      promptError.value = `${file.name || "文件"} 超过 ${formatBytes(limit)}，已跳过`;
+      continue;
+    }
+    homeUploading.value += 1;
+    try {
+      const attachment = await uploadChatAttachment(file);
+      homeAttachments.value = [...homeAttachments.value, attachment];
+      promptError.value = "";
+    } catch (err) {
+      promptError.value = `${file.name || "文件"} 上传失败：${errMsg(err)}`;
+    } finally {
+      homeUploading.value = Math.max(0, homeUploading.value - 1);
+    }
+    if (homeAttachments.value.length >= MAX_ATTACHMENTS) break;
+  }
+}
+
+function removeHomeAttachment(id: string) {
+  homeAttachments.value = homeAttachments.value.filter((item) => item.id !== id);
+}
 const products = ref<ProductSummary[]>([]);
 const recentProducts = ref<ProductSummary[]>([]);
 const templates = ref<ProductTemplate[]>([]);
@@ -257,8 +317,6 @@ async function loadHomeData() {
     auth.clear();
     return;
   }
-  const [chipResult] = await Promise.allSettled([listModuleChips()]);
-  if (chipResult.status === "fulfilled") chips.value = chipResult.value;
   await Promise.all([loadRecentProducts(), fetchProductPage(1, false)]);
 }
 
@@ -269,7 +327,6 @@ async function startBuild() {
     if (text) {
       saveProductDraft({
         prompt: text,
-        chipId: chipId.value,
         name: activeTemplateName.value || deriveProductName(text),
         brief: text,
         autoSend: true,
@@ -288,6 +345,10 @@ async function startBuild() {
     promptEl.value?.focus();
     return;
   }
+  if (homeUploading.value > 0) {
+    promptError.value = "附件还在上传，请稍候";
+    return;
+  }
   if (building.value) return;
   building.value = true;
   promptError.value = "";
@@ -299,23 +360,20 @@ async function startBuild() {
     });
     let conversationId: number | undefined;
     try {
-      const conversation = await createConversation(
-        chipId.value ?? undefined,
-        product.id,
-      );
+      const conversation = await createConversation(product.id);
       conversationId = conversation.id;
     } catch {
       // 会话创建失败时由产品对话页在发送首条消息时重试
     }
     saveProductDraft({
       prompt: text,
-      chipId: chipId.value,
       productId: product.id,
       conversationId,
       name: product.name,
       brief: text,
       autoSend: true,
       templateId: activeTemplateId.value ? String(activeTemplateId.value) : undefined,
+      attachments: homeAttachments.value.length ? [...homeAttachments.value] : undefined,
     });
     await router.push({
       name: "product-chat",
@@ -339,7 +397,6 @@ async function resumePendingBuild() {
   const draft = takeProductDraft();
   if (!draft || !auth.token) return;
   prompt.value = draft.prompt;
-  chipId.value = draft.chipId ?? null;
   activeTemplateId.value = draft.templateId ? Number(draft.templateId) : null;
   activeTemplateName.value = draft.templateId ? draft.name || "" : "";
   await startBuild();
@@ -380,7 +437,6 @@ function useTemplate(template: ProductTemplate) {
   activeTemplateName.value = template.name;
   prompt.value = templatePrompt(template);
   promptError.value = "";
-  chipId.value = template.module_chip_id ?? null;
   closeTemplateDetail();
   nextTick(() => {
     promptEl.value?.focus();
@@ -414,7 +470,6 @@ function startTemplate(template: ProductTemplate) {
   if (!auth.token) {
     saveProductDraft({
       prompt: templatePrompt(template),
-      chipId: template.module_chip_id ?? null,
       name: template.name,
       brief: templatePrompt(template),
       autoSend: true,
@@ -517,13 +572,62 @@ onMounted(() => {
                 @input="promptError = ''"
                 @keydown="onPromptKeydown"
               ></textarea>
+              <!-- 首页也能带附件：先在首页上传，随首条消息一起带到对话页 -->
+              <div v-if="homeAttachments.length" class="home-prompt-attachments">
+                <div
+                  v-for="file in homeAttachments"
+                  :key="file.id"
+                  class="attachment-chip"
+                  :class="file.kind"
+                  :title="file.name"
+                >
+                  <img
+                    v-if="file.kind === 'image'"
+                    class="attachment-thumb"
+                    :src="file.url"
+                    :alt="file.name"
+                  />
+                  <span v-else class="attachment-file">
+                    <span class="attachment-file-name">{{ file.name }}</span>
+                    <span class="attachment-file-size">{{ formatBytes(file.size) }}</span>
+                  </span>
+                  <button
+                    class="attachment-remove"
+                    type="button"
+                    :aria-label="`移除 ${file.name}`"
+                    @click.stop="removeHomeAttachment(file.id)"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
               <div class="home-prompt-bar">
                 <div class="home-prompt-tools">
+                  <button
+                    class="home-prompt-attach"
+                    type="button"
+                    title="上传图片或文件"
+                    aria-label="上传图片或文件"
+                    :disabled="building || homeAttachments.length >= MAX_ATTACHMENTS"
+                    @click="pickHomeFiles"
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M12 5v14M5 12h14"></path>
+                    </svg>
+                  </button>
+                  <input
+                    ref="homeFileInputEl"
+                    type="file"
+                    multiple
+                    hidden
+                    @change="onHomeFileChange"
+                  />
+                  <span v-if="homeUploading" class="home-prompt-uploading">上传中…</span>
                 </div>
                 <button
                   class="home-btn home-btn-primary home-prompt-submit"
                   type="button"
-                  :disabled="!prompt.trim() || building"
+                  :disabled="!prompt.trim() || building || homeUploading > 0"
                   @click="startBuild"
                 >
                   {{ building ? "创建中…" : "开始构建" }}

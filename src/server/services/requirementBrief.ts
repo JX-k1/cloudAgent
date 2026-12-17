@@ -13,6 +13,16 @@ import {
   getHardwareSettingsSync,
   isConversationHardwareEnabled,
 } from "../../db/hardwareSettings";
+import { getEnabledSpecPartsSync } from "../../db/hardwareSpecParts";
+import {
+  renderModuleGuidance,
+  resolveModuleProfile,
+  type ModulePeripheralProfile,
+} from "../../hardware/moduleProfiles";
+import {
+  findRequirementConflicts,
+  type RequirementConflict,
+} from "../../hardware/requirementFeasibility";
 import type { TokenUsage } from "../../types";
 
 export type RequirementBriefStatus =
@@ -106,7 +116,6 @@ export interface BuildRequirementBriefInput {
   history?: BaseMessage[];
   productContext?: string;
   chipName?: string;
-  environmentId?: string;
   previous?: RequirementBrief | null;
   /** 由 capabilityCatalog 服务预格式化，避免需求简报服务直接依赖数据层 */
   capabilityContext?: string;
@@ -114,14 +123,14 @@ export interface BuildRequirementBriefInput {
   onUsage?: (usage: TokenUsage) => void;
 }
 
-export const BRIEF_SYSTEM_PROMPT = `你是一个软硬件产品需求分析师。用户正在产品工作区里提出一个开发或设计任务。
+const BRIEF_SYSTEM_PROMPT_BASE = `你是一个软硬件产品需求分析师。用户正在产品工作区里提出一个开发或设计任务。
 
 你的职责不是立刻写代码，而是把需求整理成可执行的产品简报，并用“小白也能回答”的选择题澄清关键信息。
 
 只输出一个 JSON 对象，不要输出 Markdown 代码块，不要输出解释文字。格式：
 {
   "summary": "一句话说明要做什么",
-  "hardwareRequirement": "只描述硬件范围的需求（电路功能、板框与层数、供电、对外接口、按键与指示灯、关键器件、工艺）；没有硬件内容时给空字符串",
+  "hardwareRequirement": "只描述硬件范围的需求（电路功能、板框与层数、供电、对外接口、器件选型、工艺；按键/指示灯只有用户明确要求时才写）；没有硬件内容时给空字符串",
   "softwareRequirement": "只描述软件范围的需求（要实现的功能与流程、界面、数据与存储、对外接口与协议、固件行为、部署运行环境）；没有软件内容时给空字符串",
   "goals": ["目标1", "目标2"],
   "constraints": ["约束1", "约束2"],
@@ -147,9 +156,9 @@ export const BRIEF_SYSTEM_PROMPT = `你是一个软硬件产品需求分析师�
   "acceptance": ["验收标准1", "验收标准2"],
   "recommendations": [
     {
-      "kind": "chip",
-      "catalogId": "chip:1",
-      "name": "平台目录中的芯片/模组名称",
+      "kind": "component",
+      "catalogId": "part:<libId>",
+      "name": "平台已收录器件目录中的物料名称",
       "source": "catalog",
       "reason": "为什么推荐它",
       "required": true
@@ -181,16 +190,33 @@ export const BRIEF_SYSTEM_PROMPT = `你是一个软硬件产品需求分析师�
 9. 用户如果说“你决定/按推荐来”，可以给默认假设，questions 留空。
 10. 不要承诺当前平台或执行器做不到的能力。
 11. 平台会在用户确认后同时开始软件任务和硬件设计，不存在“只做软件”的分支。summary 只写“产品做什么”，不要把固件、网页、代码这类实现细节写成需求；如果需求涉及硬件（电路、PCB、结构、固件烧录等），questions 只澄清硬件范围（板框、供电、接口、器件选型等），不要询问“是否先做软件部分”；plan 与 deliverables 可以同时覆盖软件和硬件，硬件部分由硬件设计卡片负责实现。
-12. 如果输入里提供了【平台已配置能力目录】，推荐芯片、模组、云服务、器件时必须优先从目录中选择；source 写 "catalog"，catalogId 必须来自目录（器件用 kind "component"、catalogId "part:<libId>"）。目录无法覆盖时才用 AI 补充方案，source 写 "ai"，且不得编造料号、价格或库存。目录里的器件是已建库、已试跑通过的物料，用户点名它们时不要当成平台缺口。
-13. 平台没有的能力必须写入 gaps，capabilityKey 用短英文/下划线，severity 只能是 blocking、degraded、nice_to_have；recommendations 最多 4 条，gaps 最多 5 条。**已收录在【平台已收录的 KiCad 器件】里的物料不属于缺口**，不要为它们生成 gaps。
-14. 选择题的推荐项优先使用平台目录里的配置；没有目录时才推荐通用方案。
+12. 如果输入里提供了【平台已配置能力目录】，推荐云服务、器件时必须优先从目录中选择；source 写 "catalog"，catalogId 必须来自目录（器件用 kind "component"、catalogId "part:<libId>"）。目录无法覆盖时才用 AI 补充方案，source 写 "ai"，且不得编造料号、价格或库存。目录里的器件是已建库、已试跑通过的物料，用户点名它们时不要当成平台缺口。平台不在后台维护主控芯片/模组目录：主控按下面的选型规则推荐，source 用 "ai"。
+13. 平台没有的能力必须写入 gaps，capabilityKey 用短英文/下划线，severity 只能是 blocking、degraded、nice_to_have；recommendations 最多 4 条，gaps 最多 5 条。**已收录在【平台已收录的 KiCad 器件】里的物料不属于缺口**，不要为它们生成 gaps；主控芯片/模组本身也不属于缺口。
+14. 选择题的推荐项优先使用【平台已收录的 KiCad 器件】里的物料；没有对应器件时再推荐通用主流方案。
 15. 主控选型规则：
    - 【目标芯片/模块】已给出，或用户本次输入/历史对话里明确点名了芯片、模组、开发板（例如 ESP32-S3、CI-03T、SU-03T、STM32F103）→ 直接用它，**不要**再问主控，也不要换成别的。
-   - 没指定时，**不要默认 ESP32-S3**，也**不要**自己拍板：questions 的第一条必须是“主控用哪颗”的选择题，2–4 个选项全部来自【平台已配置芯片/模组】和【平台已收录的 KiCad 器件】，每个选项的 description 写清适用场景（要不要联网、是否离线语音、成本/体积/开发难度），并标一个 recommended。选项的 value 用具体型号名（例如 "ESP32-S3"、"CI-03T"）。如果能力目录里完全没有芯片/模组/器件候选，才用通用方案（ESP32-S3、STM32F103C8T6 等）当选项，并在 gaps 里记一条目录缺失。
+   - 没指定时，**不要默认 ESP32-S3**，也**不要**自己拍板：questions 的第一条必须是“主控用哪颗”的选择题，2–4 个选项优先来自【平台已收录的 KiCad 器件】，其余用行业通用主流型号，每个选项的 description 写清适用场景（要不要联网、是否离线语音、成本/体积/开发难度），并标一个 recommended。选项的 value 用具体型号名（例如 "ESP32-S3"、"CI-03T"）。
+   - **离线语音类需求**（离线语音、语音识别、语音控制、语音指令、唤醒词、命令词、声控等）且用户没指定模组时：主控选择题的推荐项固定为 **CI-03T**（平台离线语音默认首推，可直接生成产品版本 JSON → 固件），description 写明“离线语音首选，平台已支持自动生成固件”，source 用 ai、不要因此记 gaps。
    - 主控还没确认时：recommendations 留空（或只放 1 条 required:false 的候选），assumptions 里只能写“主控待确认”，不能写成“已选定某颗芯片”；hardwareRequirement 用“主控待确认”描述，不要把未确认的型号写死。
-   - 确认过之后再按第 12 条把主控写进 recommendations（source 用 catalog）。
-16. hardwareRequirement 只写能落到板子上的内容：电路功能、板框与层数、供电与电池、对外接口/端子、按键与指示灯、关键器件或模组、工艺与认证要求。禁止写固件、软件、代码、算法、网页、App、小程序、云端、数据库、部署；产品没有硬件内容时给空字符串。如果【产品项目上下文】里的产品范围是「仅软件」，hardwareRequirement 必须为空；是「软硬件」时按本条收窄，摘要里的软件部分不要复制进来。这段文字会直接作为硬件设计卡片的“需求输入”，写进去的每个词都会影响器件选型。
-17. softwareRequirement 只写交给软件执行器的内容：要实现的功能与业务流程、界面/页面与交互、数据与存储、对外接口与协议、固件行为（驱动什么外设、用什么引脚与通信协议）、部署与运行环境。禁止写电路设计、PCB、原理图、器件选型、BOM、板框、层数、供电/电源设计、封装、结构件、打样与制造文件；产品没有软件内容时给空字符串。如果产品范围是「仅软件」，softwareRequirement 就是完整需求，按上面的范围写全。这段文字会直接作为软件任务的输入，硬件内容写进来会让执行器跑偏。`;
+   - 确认过之后再按第 12 条把主控写进 recommendations（source 用 ai；只有来自 KiCad 器件目录的才用 catalog）。
+16. hardwareRequirement 只写能落到板子上的内容：电路功能、板框与层数、供电与电池、对外接口/端子、关键器件或模组、工艺与认证要求（按键、指示灯、喇叭、蜂鸣器、传感器这类外设**只有用户明确要求时才写**）。禁止写固件、软件、代码、算法、网页、App、小程序、云端、数据库、部署；产品没有硬件内容时给空字符串。如果【产品项目上下文】里的产品范围是「仅软件」，hardwareRequirement 必须为空；是「软硬件」时按本条收窄，摘要里的软件部分不要复制进来。这段文字会直接作为硬件设计卡片的“需求输入”，写进去的每个词都会影响器件选型。
+17. softwareRequirement 只写交给软件执行器的内容：要实现的功能与业务流程、界面/页面与交互、数据与存储、对外接口与协议、固件行为（驱动什么外设、用什么引脚与通信协议）、部署与运行环境。禁止写电路设计、PCB、原理图、器件选型、BOM、板框、层数、供电/电源设计、封装、结构件、打样与制造文件；产品没有软件内容时给空字符串。如果产品范围是「仅软件」，softwareRequirement 就是完整需求，按上面的范围写全。这段文字会直接作为软件任务的输入，硬件内容写进来会让执行器跑偏。
+18. hardwareRequirement 只能写用户**说过**的东西：用户没提按键/按钮/复位键，就不要写「按键」「轻触按键」「复位/强制关断按键」；没提指示灯，就不要写「电源指示灯/状态 LED」；没提喇叭、蜂鸣器、传感器、屏幕同理。允许的补全只有参数级细化（电压、电流、尺寸、板框、封装、工艺、器件等级），不能新增功能块或交互件。写完逐条自查：这句话在用户输入里有没有原话依据？没有就删掉。`;
+
+export const HARDWARE_REQUIREMENT_REVIEW_RULES = `
+19. 硬件可行性复核（优先级高于“照抄用户表述”）：
+   - 写 hardwareRequirement 前，逐项对照 【硬件事实约束】和用户要求。典型冲突包括：给有最低输入电压要求的主控/模组供了低于下限的电压；给自带 LDO 的模组再加外部稳压器并声称由它供电；把模组的 3V3 输出脚当电源输入；要求与目标模组/执行器规格矛盾的电流或电平。
+   - 发现冲突时，不要沉默改写，也不要把冲突照抄成可执行需求后直接进入 awaiting_confirmation。必须把冲突写进 questions：question 说清“哪个要求与哪个规格冲突”，提供 2～4 个选项，第一项（recommended）必须是“按器件规格修正”的具体方案，并给出一个替代器件/方案项。hardwareRequirement 中暂时保留用户意图，但在问题解决前只能作为待确认草稿；status 必须是 clarifying。
+   - 只有用户确认了修正方案后，才可从 hardwareRequirement 删除冲突的供电/电压表述，改写为符合规格的方案。用户坚持不可行方案时，继续澄清或建议换器件，不要生成不可工作的电路。
+20. 系统级硬件约束要原样落地，不能压缩成一句笼统的“供电正常”：
+   - 用户说“两路独立供电 / 两路不互相取电 / 独立电源输入”时，hardwareRequirement 必须分别写清每路输入的电压/电流、来源端子类型、各自负载和隔离关系，不能合并成“5V 供电”，也不能擅自让一路给另一路取电。
+   - 用户给出输入额定电流或峰值时，要连同该数值和负载对象保留，不能删掉或改成更小的值；用户要求“单点共地 / 星形接地”时，要保留分区回流和汇接点约束，不能改写成普通铺地。
+   - 参数级补全只能来自用户原话或已核实的器件事实；不要为了满足功能而新增用户没提的指示灯、按键、保护芯片等器件。
+   - 不要根据系统或模板里的示例词猜测需求；只有用户输入/已确认上下文明确提到外设时才写对应功能。`;
+
+export const BRIEF_SYSTEM_PROMPT = `${BRIEF_SYSTEM_PROMPT_BASE}
+
+${HARDWARE_REQUIREMENT_REVIEW_RULES}`;
 
 /**
  * 管理后台关闭「对话中的硬件生成」（硬件工作台 → 运行配置）时追加的运行模式说明。
@@ -209,13 +235,86 @@ export function briefSystemPrompt(hardwareEnabled = true): string {
     : `${BRIEF_SYSTEM_PROMPT}\n\n${HARDWARE_GENERATION_OFF_NOTE}`;
 }
 
+/** 读取目标模组资料；没有数据库的纯单元测试环境仍使用内置资料。 */
+function profileForBriefText(text: string): ModulePeripheralProfile | null {
+  try {
+    return resolveModuleProfile(text, getEnabledSpecPartsSync());
+  } catch {
+    return resolveModuleProfile(text);
+  }
+}
+
+/**
+ * 对话需求简报的最后一道可行性门禁。
+ *
+ * 模型已经被要求在写简报时对照模组资料；若它仍把明确的规格冲突写成可确认需求，
+ * 这里用同一份已核实数据（不是针对某块板的提示词补丁）追加选择题并锁定为 clarifying。
+ * 用户确认修正方案后，下一轮模型重写硬件需求；若仍不自洽，会继续被拦下。
+ */
+export function guardHardwareRequirementFeasibility(
+  brief: RequirementBrief,
+  profile?: ModulePeripheralProfile | null,
+  options?: { hardwareEnabled?: boolean; sourceText?: string },
+): RequirementBrief {
+  const hardwareEnabled = options?.hardwareEnabled ?? true;
+  if (!hardwareEnabled || !profile || brief.status === "confirmed" || brief.status === "cancelled") {
+    return brief;
+  }
+  // 同时检查模型写出的需求和用户原话：即使模型擅自把冲突要求改顺了，
+  // 也要把“原要求为何不可行、推荐怎么改”告诉用户，不能把澄清变成静默改写。
+  const conflicts = [...findRequirementConflicts(brief.hardwareRequirement || "", profile)];
+  for (const item of findRequirementConflicts(options?.sourceText || "", profile)) {
+    if (!conflicts.some((existing) => existing.code === item.code && existing.observed === item.observed)) {
+      conflicts.push(item);
+    }
+  }
+  if (!conflicts.length) return brief;
+  const alreadyAsked = brief.questions.some(
+    (question) =>
+      /(?:供电|电压|电源).*(?:冲突|规格|不符合|不可行)|(?:LDO|稳压).*(?:冲突|规格)/.test(question.question) ||
+      (question.question.includes(profile.name) && /(供电|电压|LDO|稳压|规格)/.test(question.question)),
+  );
+  let questions = brief.questions;
+  if (!alreadyAsked) {
+    const conflict = conflicts[0];
+    const recommended = `按 ${profile.name} 规格修正：${conflict.recommendation}`;
+    const feasibilityQuestion: RequirementBriefQuestion = {
+      id: "hardware-supply-feasibility",
+      question: `检测到硬件要求与器件规格冲突：${conflicts.map((item) => item.message).join(" ")} 请选择处理方式。`,
+      why: "不先解决供电冲突，生成出的原理图会无法工作，或把稳压器接到错误负载上。",
+      options: [
+        {
+          label: "按器件规格修正（推荐）",
+          value: recommended,
+          description: conflict.expected,
+          recommended: true,
+        },
+        {
+          label: "更换主控/模组",
+          value: `更换主控或模组：选择满足“${conflict.observed}”要求且平台可用的型号，并重新核对供电方案。`,
+          description: "保留当前外置电源方案，但更换为支持该供电电压的器件。",
+        },
+        {
+          label: "先人工确认",
+          value: `先由工程师人工确认 ${profile.name} 的供电设计与器件规格是否冲突；确认前不要生成硬件。`,
+          description: "不自动改供电拓扑，暂停硬件生成。",
+        },
+      ],
+      recommended,
+    };
+    questions = [feasibilityQuestion, ...brief.questions].slice(0, 3);
+  }
+  const next: RequirementBrief = { ...brief, questions, status: "clarifying" };
+  return { ...next, feasibility: assessSoftwareFeasibility(next, { hardwareEnabled }) };
+}
+
 /** 【目标芯片/模块】上下文：未指定时要求模型让用户选择，而不是默认 ESP32-S3 */
-export function chipContextLine(chipName?: string, environmentId?: string): string {
+export function chipContextLine(chipName?: string): string {
   const name = String(chipName ?? "").trim();
   if (name) {
-    return `【目标芯片/模块】\n${name}${environmentId ? `（执行环境：${environmentId}）` : ""}`;
+    return `【目标芯片/模块】\n${name}`;
   }
-  return "【目标芯片/模块】\n未指定：如果用户本次输入或历史对话里没有明确主控型号/模组，必须在 questions 里让用户选择主控（2–4 个候选，全部来自下面的平台能力目录，标一个推荐项），不要默认 ESP32-S3；用户已经指定过的不要再问。";
+  return "【目标芯片/模块】\n未指定：如果用户本次输入或历史对话里没有明确主控型号/模组，必须在 questions 里让用户选择主控（2–4 个候选，优先用平台已收录的 KiCad 器件，其余用行业通用主流型号，标一个推荐项），不要默认 ESP32-S3；用户已经指定过的不要再问。离线语音类需求（离线语音、语音识别、语音控制、语音指令、唤醒词、命令词、声控等）的推荐项固定是 CI-03T（平台默认首推，可直接生成产品版本 JSON → 固件）。";
 }
 
 function cleanText(value: unknown, max: number): string {
@@ -667,8 +766,13 @@ export async function buildRequirementBrief(
     input.input,
     input.productContext || "",
     input.previous?.summary || "",
+    input.previous?.hardwareRequirement || "",
+    input.chipName || "",
     ...(input.previous?.goals || []),
   ].join("\n");
+  // 对话阶段就对照已核实的模组工作范围，不能等 PCB 生成后才发现供电方案不可行。
+  // 模组资料是共享数据：以后补一个新的 powerInputs 条目，所有对话自动获得这条核对。
+  const hardwareProfile = hardwareEnabled ? profileForBriefText(guidanceQuery) : null;
   // 软件知识已迁移到文档站：优先读文档站，失败或无命中再回退本地缓存。
   const guidance =
     (await getSoftwareGuidanceFromDocs(guidanceQuery)) ||
@@ -677,7 +781,10 @@ export async function buildRequirementBrief(
     input.productContext
       ? `【产品上下文】\n${input.productContext.slice(0, 3000)}`
       : "【产品上下文】\n暂无",
-    chipContextLine(input.chipName, input.environmentId),
+    chipContextLine(input.chipName),
+    hardwareProfile
+      ? `【硬件事实约束（已核实，必须服从；与用户要求冲突时必须先提问，不要照抄进可执行需求）】\n${renderModuleGuidance(hardwareProfile).join("\n")}`
+      : "",
     input.capabilityContext
       ? `【平台能力目录与范围说明】\n${input.capabilityContext.slice(0, 6000)}`
       : "",
@@ -742,7 +849,10 @@ export async function buildRequirementBrief(
       brief.plan = ["确认需求范围", "实现核心功能", "验证并交付"];
     }
     brief.feasibility = assessSoftwareFeasibility(brief, { hardwareEnabled });
-    return brief;
+    return guardHardwareRequirementFeasibility(brief, hardwareProfile, {
+      hardwareEnabled,
+      sourceText: input.input,
+    });
   } catch {
     return fallbackBrief(input.input);
   }
@@ -778,7 +888,17 @@ export function normalizeBrief(raw: any): RequirementBrief {
     userMessage: String(raw?.userMessage || ""),
     updatedAt: String(raw?.updatedAt || ""),
   };
-  return { ...brief, feasibility: assessSoftwareFeasibility(brief) };
+  const hardwareEnabled = isConversationHardwareEnabled();
+  const withFeasibility = { ...brief, feasibility: assessSoftwareFeasibility(brief, { hardwareEnabled }) };
+  // 旧版本已落库、尚未确认的需求简报在重新读取时同样经过供电可行性核对；
+  // 已确认/已取消记录保持不变，不做追溯改写。
+  const profile = hardwareEnabled
+    ? profileForBriefText([brief.hardwareRequirement || "", brief.summary, brief.userMessage, ...brief.recommendations.map((item) => item.name)].join("\n"))
+    : null;
+  return guardHardwareRequirementFeasibility(withFeasibility, profile, {
+    hardwareEnabled,
+    sourceText: brief.userMessage,
+  });
 }
 
 export function briefMessageContent(

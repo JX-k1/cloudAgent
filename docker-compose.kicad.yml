@@ -26,9 +26,10 @@ services:
       # 预览产物（原理图/PCB 渲染/报告）跨重建保留
       - kicad_previews:/app/data/kicad-previews
       # 额外库（自建模组 / LCSC / 网路导入）跨重建保留。
-      # 注意：卷一旦存在，镜像里新加的库不会自动出现——app 镜像的 entrypoint 会在
-      # 每次启动时把 /opt/kicad-curated-builtin 合并进来（默认只补缺失文件，
-      # KICAD_CURATED_SYNC_FORCE=1 时覆盖同名文件；KICAD_CURATED_SYNC=0 跳过）。
+      # 每次启动由 entrypoint 把 /opt/kicad-curated-builtin 按内容同步进来：
+      # 镜像为准（内容不同就覆盖），只在卷里存在的用户导入文件保留；
+      # 同步后跑库自检（1 脚方向 / 引脚编号），不通过拒绝启动。
+      # 手动管理：KICAD_CURATED_SYNC=0；跳过自检：KICAD_CURATED_CHECK=0。
       - kicad_curated:/app/data/kicad-curated
 
 volumes:

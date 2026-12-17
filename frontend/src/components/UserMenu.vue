@@ -31,6 +31,7 @@ const triggerEl = ref<HTMLButtonElement | null>(null);
 const firstItemEl = ref<HTMLButtonElement | null>(null);
 
 const displayName = computed(() => auth.username || "我的账号");
+const avatarSrc = computed(() => auth.user?.avatarUrl || "");
 const initial = computed(() => {
   const name = displayName.value.trim();
   return name ? name.slice(0, 1).toUpperCase() : "U";
@@ -131,7 +132,10 @@ async function logout() {
       @click="toggle"
       @keydown="onTriggerKeydown"
     >
-      <span class="user-menu-avatar" aria-hidden="true">{{ initial }}</span>
+      <span class="user-menu-avatar" :class="{ 'has-image': Boolean(avatarSrc) }" aria-hidden="true">
+        <img v-if="avatarSrc" :src="avatarSrc" alt="" />
+        <template v-else>{{ initial }}</template>
+      </span>
       <span class="user-menu-copy">
         <span class="user-menu-name">{{ displayName }}</span>
         <span class="user-menu-role">{{ roleText }}</span>
@@ -154,7 +158,10 @@ async function logout() {
     <transition name="user-menu-pop">
       <div v-if="open" class="user-menu-dropdown" role="menu" :aria-label="`${displayName} 的账号菜单`">
         <div class="user-menu-head">
-          <span class="user-menu-head-avatar" aria-hidden="true">{{ initial }}</span>
+          <span class="user-menu-head-avatar" :class="{ 'has-image': Boolean(avatarSrc) }" aria-hidden="true">
+            <img v-if="avatarSrc" :src="avatarSrc" alt="" />
+            <template v-else>{{ initial }}</template>
+          </span>
           <span class="user-menu-head-copy">
             <strong class="user-menu-head-name">{{ displayName }}</strong>
             <span class="user-menu-head-phone">{{ phoneText }}</span>
@@ -305,6 +312,21 @@ async function logout() {
   font-weight: 700;
   line-height: 1;
   box-shadow: 0 3px 8px rgba(79, 70, 229, 0.22);
+  overflow: hidden;
+}
+
+.user-menu-avatar.has-image {
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary);
+  box-shadow: none;
+}
+
+.user-menu-avatar img,
+.user-menu-head-avatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .user-menu-copy {
@@ -377,6 +399,12 @@ async function logout() {
   color: #fff;
   font-size: 15px;
   font-weight: 700;
+  overflow: hidden;
+}
+
+.user-menu-head-avatar.has-image {
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary);
 }
 
 .user-menu-head-copy {

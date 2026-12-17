@@ -1,6 +1,9 @@
 node_modules/
 dist/
 data/
+# 上面的 data/ 是运行时产物目录；vendor 里的生成器字典随代码发布，要单独保留
+!vendor/productjson-ts/data/
+!vendor/productjson-ts/data/**
 .env
 .env.prod
 *.log
@@ -12,3 +15,19 @@ pip-*
 deploy/kicad-generator/.venv/
 deploy/kicad-generator/previews/
 deploy/kicad-generator/build/
+# SF 灰度上线用的本地密钥（SF_KEY_ENC_SECRET_FILE 指向这里）
+.secrets/
+
+logs/
+__pycache__/
+# 本机硬件回归的工程副本、制造预览和构建产物
+/out/hardware-regression-*/
+/out/layout-optimization/
+/out/hardware-ui-build/
+/out/p0-historical*/
+/out/p0-rebuilt/
+/out/p1-rebuilt/
+/out/final-rebuilt/
+/out/final-historical/
+/out
+/probe

@@ -24,7 +24,6 @@ export {
   getLatestMessageId,
   listConversations,
   listConversationsByProduct,
-  updateConversationChip,
   updateConversationProduct,
   updateConversationTitle,
   updateConversationCategory,
@@ -38,7 +37,6 @@ export {
   deleteFeedback,
   listAllFeedback,
 } from "./feedback";
-export { listSites, getSite, getSiteCount, createSite, updateSite, deleteSite, ensureDefaultSite } from "./sites";
 export {
   listAllUsers,
   adminDeleteUser,
@@ -53,22 +51,20 @@ export {
   updateTaskFirmwareLink,
   updateTaskPhases,
   getTask,
+  getTaskByExternalId,
   getTasksByConversation,
   listAllCodingTasks,
   countRunningTasksByUser,
+  listRunningTasksByConversation,
+  updateTaskExternalId,
   timeoutStaleTasks,
-  timeoutOrphanTasks,
 } from "./tasks";
 export {
-  listModuleChips,
-  getModuleChipById,
-  getModuleChipByName,
-  createModuleChip,
-  updateModuleChip,
-  deleteModuleChip,
-} from "./moduleChips";
-export type { ModuleChipRow } from "./moduleChips";
-export { insertInteractionLog, listInteractionLogs, pruneInteractionLogs } from "./interactions";
+  insertInteractionLog,
+  listInteractionLogs,
+  listRecentInboxNotifications,
+  pruneInteractionLogs,
+} from "./interactions";
 export type { InteractionLogEntry, InteractionLogRow, InteractionChannel, InteractionDirection } from "./interactions";
 export {
   ensureHardwareSettings,
@@ -104,6 +100,12 @@ export {
   listModelScopeDefaults,
   setModelScopeDefault,
   MODEL_SCOPES,
+  ensureUserModelPreferences,
+  getUserModelPreferenceId,
+  setUserModelPreference,
+  resolveModelConfigForUser,
+  listUserModelPreferences,
+  getEnabledModelConfigByIdSync,
   getModelConfigByModelNameSync,
   getModelConfigVersion,
   resolveModelConfigCandidates,
@@ -118,6 +120,9 @@ export type {
   ModelConfigInput,
   ModelConfigRow,
   ModelScope,
+  UserModelChoice,
+  UserModelPreferences,
+  UserModelScopeOptions,
 } from "./modelConfigs";
 export {
   listVersionUpdates,
@@ -164,9 +169,55 @@ export {
   getPublicPlatformSettings,
   updatePlatformIdentity,
   updatePlatformLogo,
-  updatePlatformExecution,
 } from "./platformSettings";
 export type {
   PlatformSettingsRow,
   PlatformSettingsPublic,
 } from "./platformSettings";
+export {
+  getDefaultBackend,
+  listBackends,
+  ensureDefaultBackend,
+  touchBackendStatus,
+} from "./executorBackends";
+export type {
+  ExecutorBackendKind,
+  ExecutorBackendOptions,
+  ExecutorBackendRow,
+  UpsertBackendInput,
+} from "./executorBackends";
+export {
+  getSfBinding,
+  getSfBindingBySfUser,
+  listSfBindings,
+  upsertSfBinding,
+  updateSfBindingKey,
+  updateSfBindingProjects,
+  setSfBindingState,
+  touchSfBindingChecked,
+} from "./sfBindings";
+export type {
+  SfBindingRow,
+  SfBindingState,
+  SfProjectEntry,
+  UpsertSfBindingInput,
+} from "./sfBindings";
+export {
+  createSfTaskLink,
+  getSfTaskLink,
+  getSfTaskLinkByIssue,
+  listPollableSfLinks,
+  listActiveSfLinks,
+  claimSfPoll,
+  releaseSfPoll,
+  updateSfTaskLink,
+  markSfLinkDone,
+} from "./sfTaskLinks";
+export type {
+  SfTaskLinkRow,
+  SfTaskLinkPatch,
+  SfPollState,
+  SfResultMode,
+  SfArtifactMeta,
+  CreateSfTaskLinkInput,
+} from "./sfTaskLinks";

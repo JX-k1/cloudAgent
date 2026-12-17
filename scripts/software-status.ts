@@ -63,6 +63,15 @@ async function main(): Promise<number> {
   const loaded = await tryLoadProductJsonLib(settings);
   const modules = loaded.lib ? await listProductJsonModules(settings).catch(() => []) : [];
   const artifactProbe = probeDir(settings.artifactDir);
+  // 小程序产品模板快照（SU-63T 默认开小程序用）；不在生成器能力字典里，单独统计
+  let iotTemplateCount = 0;
+  const iotTemplatesFile = path.join(settings.dir, "data", "iot_templates.json");
+  try {
+    const parsed = JSON.parse(fs.readFileSync(iotTemplatesFile, "utf8"));
+    iotTemplateCount = Object.keys(parsed?.templates ?? {}).length;
+  } catch {
+    iotTemplateCount = 0;
+  }
   const branchEnabled = settings.mode !== "off";
   const artifactOk = artifactProbe.writable;
 
@@ -100,6 +109,7 @@ async function main(): Promise<number> {
       ok: Boolean(loaded.lib),
       entry: loaded.lib?.entry ?? null,
       error: loaded.error,
+      iotTemplates: iotTemplateCount,
       modules: modules.map((item) => ({
         name: item.name,
         moduleId: item.moduleId,
@@ -123,12 +133,19 @@ async function main(): Promise<number> {
   line("平台地址", settings.base);
   line("平台账号", settings.user ? `${settings.user}（密码${settings.password ? "已配置" : "缺失"}）` : "未配置");
   line("生成器目录", settings.dir);
+  line("扩展模组字典", settings.modulesFile);
   line("生成器", loaded.lib ? `可用（${loaded.lib.entry}）` : `不可用：${loaded.error ?? "未知原因"}`);
   if (modules.length) {
     line("支持模组", modules.map((item) => `${item.name}（${item.pinCount} 脚）`).join("、"));
   } else if (loaded.lib) {
     line("支持模组", "（能力字典为空）");
   }
+  line(
+    "小程序模板",
+    iotTemplateCount
+      ? `${iotTemplateCount} 个（SU-63T 默认开小程序，控件取产品模板）`
+      : `缺少 ${iotTemplatesFile}（SU-63T 不会写小程序配置）`,
+  );
   line("产物目录", `${settings.artifactDir}${artifactOk ? "（可写）" : `（不可写：${artifactProbe.error ?? "未知原因"}）`}`);
   line("等待预算", `训练 ${settings.trainTimeoutSec}s / 固件 ${settings.firmwareTimeoutSec}s / 轮询 ${settings.pollIntervalSec}s / spec ${settings.specAttempts} 次`);
   line("配置来源", dbReady ? "数据库优先，其次环境变量" : `数据库不可用（${dbError ?? "未知原因"}），仅环境变量`);

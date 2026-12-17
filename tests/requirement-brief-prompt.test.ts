@@ -29,9 +29,19 @@ test("主控已指定：直接用，不再问", () => {
   assert.match(line, /CI-03T/);
   assert.doesNotMatch(line, /让用户选择主控/);
 
-  const withEnv = chipContextLine("ESP32S3", "esp-claw");
-  assert.match(withEnv, /ESP32S3/);
-  assert.match(withEnv, /执行环境：esp-claw/);
+  const withChip = chipContextLine("ESP32S3");
+  assert.match(withChip, /ESP32S3/);
+  assert.doesNotMatch(withChip, /执行环境/);
+});
+
+test("主控未指定 + 离线语音：推荐项固定首推 CI-03T", () => {
+  assert.match(BRIEF_SYSTEM_PROMPT, /离线语音类需求/);
+  assert.match(BRIEF_SYSTEM_PROMPT, /\*\*CI-03T\*\*/);
+  assert.match(BRIEF_SYSTEM_PROMPT, /默认首推/);
+
+  const line = chipContextLine();
+  assert.match(line, /CI-03T/);
+  assert.match(line, /默认首推/);
 });
 
 function briefWithHardware(): RequirementBrief {

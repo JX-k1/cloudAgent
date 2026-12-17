@@ -118,7 +118,6 @@ function useTemplate(): void {
   const prompt = buildPrompt(item);
   saveProductDraft({
     prompt,
-    chipId: item.module_chip_id ?? null,
     name: item.name,
     brief: prompt,
     autoSend: true,
@@ -199,7 +198,6 @@ watch(
               <span>{{ difficultyLabel }}</span>
               <span v-if="timeLabel">{{ timeLabel }}</span>
               <span v-if="categoryLabel">{{ categoryLabel }}</span>
-              <span v-if="template.module_chip_name">推荐 {{ template.module_chip_name }}</span>
               <span>v{{ template.version }}</span>
             </div>
             <div class="td-actions">
@@ -243,10 +241,6 @@ watch(
               <div>
                 <span>产品范围</span>
                 <strong>{{ scopeLabel }}</strong>
-              </div>
-              <div v-if="template.module_chip_name">
-                <span>推荐芯片</span>
-                <strong>{{ template.module_chip_name }}</strong>
               </div>
               <div v-if="board?.widthMm && board?.heightMm">
                 <span>板框</span>

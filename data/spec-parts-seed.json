@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-04T10:54:39.807Z",
+  "generatedAt": "2026-12-07T07:59:38.703Z",
   "parts": [
     {
       "libId": "ci03t:CI-03T",
@@ -10,6 +10,7 @@
       "priority": 40,
       "description": "机芯智能 CI-03T 离线语音识别模组（CI1302 内核）：22 脚半孔焊盘，5V 供电（3.6–5.5V），内置 640KB SRAM、2MB Flash、双路 ADC + 单路 DAC、1W 功放；3×UART / 1×IIC / 1×IIS / 5×PWM / 9×GPIO。引脚：1-9 左边，10-13 底边，14 右下角，15-22 右边；UART0（PB5/TX、PB6/RX）为烧录口。",
       "keywords": "CI-03T CI03T CI1302 离线语音 语音识别 语音模组 语音芯片 智能公元 机芯智能 voice module aimachip 麦克风 喇叭",
+      "integration": "Audio Codec（双路 ADC 采样 + 单路 DAC 播放）、Class-AB 功放（SPK± 直推 4Ω/8Ω 喇叭）与 ECM 麦克风偏置/放大都在模组内部；另有 3 个 LDO（3V3 脚仅供 <20mA 小负载）。载板只需一只 2 脚 ECM 咪头或 2P 咪头座、一只喇叭，不要再放 MEMS/I2S 麦克风、麦克风放大、Codec 或独立功放。",
       "pins": [
         {
           "number": "1",
@@ -111,6 +112,7 @@
       "priority": 40,
       "description": "机芯智能 CI-73T 离线语音识别模组（CI1324x）：22 脚半孔焊盘，15 × 25 mm，5V 供电（3.6–5.5V，>550mA），BNPU V3.5 + 32bit 210MHz CPU、288KB SRAM、1MB Flash（CI-73T1）/2MB（CI-73T2）、单路 ADC + 单路 DAC、1.1W@8Ω / 1.6W@4Ω 功放、3×UART / 1×IIC / 4×PWM / 12×GPIO。引脚：1-9 左边、10-13 底边、14 右下角、15-22 右边；UART0（PB5/TX、PB6/RX）为烧录口。",
       "keywords": "CI-73T CI73T CI-73T1 CI-73T2 CI1324x 离线语音 语音识别 语音模组 语音芯片 机芯智能 aimachip voice module 智能公元 麦克风 喇叭",
+      "integration": "Audio Codec（单路 ADC + 单路 DAC）、PA 功放（SPK± 直推 4Ω/8Ω 喇叭）与 3 个 LDO 在模组内部；本模组没有 3V3 输出脚（脚 3 为 PB7），板上要 3.3V 须另加 LDO。载板只需 ECM 咪头接 M1±、喇叭接 SPK±；不要再放 MEMS 麦克风、麦克风放大、Codec 或功放。",
       "pins": [
         {
           "number": "1",
@@ -212,6 +214,7 @@
       "priority": 40,
       "description": "机芯智能 CI-95C 离线语音识别模组（CI-95C1/2）：39 × 29 mm 小板 + 3 个母座（咪头 2P/2.0、喇叭 2P/2.54、电源+UART0 4P/2.54），非半孔焊盘；VCC 3.6–5.5V（>550mA），BNPU V3 + 32bit 220MHz CPU、640KB SRAM、1MB/2MB Flash、单路 ADC/DAC、1.1W@8Ω 功放；UART0 支持 5V 电平，3×Ø3.5 定位孔。",
       "keywords": "CI-95C CI95C CI-95C1 CI-95C2 离线语音 语音识别 语音模组 语音芯片 机芯智能 aimachip voice module 智能公元 麦克风 喇叭 接线模组 UART",
+      "integration": "Audio Codec 与 Class-AB 功放（喇叭选 ≥1.6W/8Ω）、3 个 LDO 都在模组上；咪头 2P/2.0 母座、喇叭 2P/2.54 母座、电源+UART0 4P 母座都是模组自带的。咪头/喇叭直接插在母座上，载板不要再放麦克风/喇叭器件，也不要设计偏置/放大/功放电路；载板只需 5V 电源与 UART0 接线端子（TX0/RX0 为 5V 电平）。",
       "pins": [
         {
           "number": "1",
@@ -257,6 +260,7 @@
       "priority": 40,
       "description": "机芯智能 JL-17T1 离线语音 + AI 大模型（云端）模组（SMD36）：36 脚半孔焊盘，19 × 36 mm，VCC 2.5–5.5V（典型 3.7V，工作电流 800mA），双核 32bit RISC 320MHz（FPU/DSP）、16×GPIO、WiFi 802.11b/g/n + BT5.0、16bit ADC + 双路 MIC 放大、功放 1.1W@8Ω / 1.6W@4Ω（THD<1%）、3V3 输出最大 200mA、USB1.1 OTG、IIS/SPDIF/IIC/SPI/PWM；支持离线词条 + 云端大模型。引脚：1-14 左边、15-22 底边、23-36 右边；固件烧录用 21/22（USB_DM/USB_DP）。",
       "keywords": "JL-17T1 JL-17T JL17T 离线语音 大模型 云端 WiFi 蓝牙 语音识别 语音模组 机芯智能 aimachip voice module microphone speaker USB 智能公元",
+      "integration": "Audio Codec（16bit ADC + 双路 MIC 放大）、1.1W@8Ω / 1.6W@4Ω 功放（喇叭选 ≥1.6W/8Ω 或 ≥2.4W/4Ω）、Wi-Fi 802.11b/g/n 与 BT5.0（含 BR/EDR/BLE）及天线、3V3 输出（脚 35，最大 200mA）都在模组内部。载板只需 ECM 咪头接 M1±/M2±（双咪按 M1/M2 配对）、喇叭接 SPK±；不要再放 MEMS 麦克风、Codec、功放，也不要再放 Wi-Fi/蓝牙模块或天线。",
       "pins": [
         {
           "number": "1",
@@ -414,6 +418,7 @@
       "priority": 40,
       "description": "机芯智能 SU-03T 离线语音识别模组（SMD18）：18 脚半孔焊盘，15 × 21 mm，5V 供电（3.6–5.5V，≥550mA），内置 5V→3.3V LDO、242KB SRAM、2MB Flash、240MHz RISC + FPU/FFT、模拟 MIC 输入、I2S 输入输出、1.6W@8Ω / 2W@4Ω 功放；UART1 / I2C / SPI / 10×GPIO / 12bit ADC / 2×PWM。引脚：1-9 左边，10-18 右边（顶部视图 18 在右上）；UART1(B0/B1) 为调试烧录口，B6/B7 串口烧录，B2/B3 升级狗烧录。",
       "keywords": "SU-03T SU03T 云之声 机芯智能 离线语音 语音识别 语音模组 语音芯片 voice module aimachip 智能公元 麦克风 喇叭",
+      "integration": "5V→3.3V LDO、音频 Codec（1 路模拟 MIC 输入 + 喇叭输出）与 1.6W@8Ω / 2W@4Ω 功放都在模组内部，3V3 为 ≤150mA 输出。载板只需 2 脚 ECM 咪头（2.2kΩ 偏置）接 MIC+/MIC−、喇叭接 SPK±；不要再放 MEMS/I2S 麦克风、麦克风放大、Codec 或功放芯片。",
       "pins": [
         {
           "number": "1",
@@ -499,6 +504,7 @@
       "priority": 40,
       "description": "机芯智能 SU-23T 超低功耗离线语音识别模组（SMD18/DIP18）：18 脚半孔焊盘，15 × 21 mm，3.3V 供电（2.2–3.6V，>300mA，待机约 1mA），32bit 50MHz RISC + 语音 NPU、208KB SRAM、1MB Flash、单路 ADC + DAC、0.31W@8Ω / 0.62W@4Ω 功放、2×UART / 2×I2C / 11×GPIO，50 条离线指令。引脚：1-9 左边、10-18 右边（顶部视图 18 在右上）；UART0(IO5/IO6)、UART1(TX1/RX1) 均可烧录。",
       "keywords": "SU-23T SU23T 超低功耗 离线语音 语音识别 语音模组 语音芯片 机芯智能 aimachip low power battery voice module 智能公元 麦克风 喇叭",
+      "integration": "模拟 MIC 输入（带偏置）、音频功放（3.3V 时约 0.31W@8Ω，喇叭选 4Ω/≥1W 或 8Ω/≥0.5W）与核心 LDO 都在模组内部；脚 1 的 3V3 是 2.2–3.6V 电源输入（不是输出），5V 供电必须先经 LDO 降压。载板只需 ECM 咪头接 M+/M−、喇叭接 SPK±；不要再放 MEMS 麦克风、麦克风放大、Codec 或功放。",
       "pins": [
         {
           "number": "1",
@@ -584,6 +590,7 @@
       "priority": 40,
       "description": "机芯智能 SU-63T 蓝牙双模智能语音 IoT 模组（SMD18）：18 脚半孔焊盘，15 × 26 mm（底部 7.5 mm 为蓝牙天线区），PWR 2.5–5.5V（典型 3.7V，>500mA），3V3 输出 150mA，32bit 240MHz + NPU/FPU、1MB Flash、BT5.1 BR/EDR/BLE、16bit ADC/DAC、1.1W@8Ω / 1.6W@4Ω 功放、3×UART / 1×SPI / 1×I2C / 9×GPIO / USB2.0 OTG、触摸。",
       "keywords": "SU-63T SU63T 蓝牙 双模 BLE 离线语音 语音识别 语音模组 语音芯片 机芯智能 aimachip bluetooth voice module 智能公元 IoT 麦克风 喇叭",
+      "integration": "Audio Codec（两路 16bit DAC + 一路 16bit ADC，MIC 偏置也由模组提供）、1.1W@8Ω / 1.6W@4Ω 功放、蓝牙天线与 LDO 都在模组内部，3V3 为 ≤150mA 输出。载板只需 ECM 咪头接 M+/M−、喇叭接 SPK±；不要再放 MEMS 麦克风、麦克风放大、Codec、功放或蓝牙天线/模块；底部 7.5mm 天线区下方不要铺铜走线。",
       "pins": [
         {
           "number": "1",

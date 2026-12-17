@@ -1,17 +1,23 @@
 import mysql from "mysql2/promise";
 import { getPool } from "./connection";
-import type { ConversationCategory, ConversationRow, ConversationSummary, MessageRow } from "../types";
+import { deleteChatAttachmentsForConversation } from "./chatAttachments";
+import type {
+  ConversationCategory,
+  ConversationRow,
+  ConversationSummary,
+  MessageAttachment,
+  MessageRow,
+} from "../types";
 
 export async function createConversation(
   userId: number,
   title?: string,
-  moduleChipId?: number | null,
   productId?: number | null
 ): Promise<ConversationRow> {
   const pool = getPool();
   const [result] = await pool.execute(
-    "INSERT INTO conversations (user_id, title, module_chip_id, product_id) VALUES (?, ?, ?, ?)",
-    [userId, title || "新对话", moduleChipId || null, productId || null]
+    "INSERT INTO conversations (user_id, title, product_id) VALUES (?, ?, ?)",
+    [userId, title || "新对话", productId || null]
   );
   const insertId = (result as mysql.ResultSetHeader).insertId;
   const [rows] = await pool.execute(
@@ -24,21 +30,79 @@ export async function createConversation(
 export async function addMessage(
   conversationId: number,
   role: string,
-  content: string
+  content: string,
+  attachments?: MessageAttachment[] | null,
 ): Promise<MessageRow> {
   const pool = getPool();
-  const [result] = await pool.execute(
-    "INSERT INTO messages (conversation_id, role, content) VALUES (?, ?, ?)",
-    [conversationId, role, content]
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [result] = await conn.execute(
+      "INSERT INTO messages (conversation_id, role, content, attachments) VALUES (?, ?, ?, ?)",
+      [
+        conversationId,
+        role,
+        content,
+        attachments && attachments.length ? JSON.stringify(attachments) : null,
+      ]
+    );
+    const insertId = (result as mysql.ResultSetHeader).insertId;
+    // 新消息也是会话的一次更新：同步刷新 conversations.updated_at，
+    // 后台会话列表才能按最近活跃时间排序。
+    await conn.execute(
+      "UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+      [conversationId]
+    );
+    await conn.commit();
+    return {
+      id: insertId,
+      conversation_id: conversationId,
+      role,
+      content,
+      attachments: attachments && attachments.length ? attachments : null,
+      created_at: new Date().toISOString(),
+    };
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+/** 给已经落库的消息补写附件快照（发送流程里先建消息、再绑定附件） */
+export async function updateMessageAttachments(
+  id: number,
+  attachments: MessageAttachment[],
+): Promise<boolean> {
+  const pool = getPool();
+  const [r] = await pool.execute(
+    "UPDATE messages SET attachments = ? WHERE id = ?",
+    [attachments.length ? JSON.stringify(attachments) : null, id],
   );
-  const insertId = (result as mysql.ResultSetHeader).insertId;
-  return {
-    id: insertId,
-    conversation_id: conversationId,
-    role,
-    content,
-    created_at: new Date().toISOString(),
-  };
+  return (r as mysql.ResultSetHeader).affectedRows > 0;
+}
+
+/**
+ * MySQL 的 JSON 列在不同驱动/版本下可能是字符串也可能是对象，
+ * 统一解析成数组，老数据（无该列）返回 null。
+ */
+export function parseMessageAttachments(raw: unknown): MessageAttachment[] | null {
+  if (raw == null) return null;
+  let value: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(value)) return null;
+  const list = value.filter(
+    (item): item is MessageAttachment =>
+      Boolean(item) && typeof item === "object" && typeof (item as any).id === "string",
+  );
+  return list.length ? list : null;
 }
 
 export async function updateMessage(
@@ -46,11 +110,31 @@ export async function updateMessage(
   content: string
 ): Promise<boolean> {
   const pool = getPool();
-  const [r] = await pool.execute(
-    "UPDATE messages SET content = ? WHERE id = ?",
-    [content, id]
-  );
-  return (r as mysql.ResultSetHeader).affectedRows > 0;
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [r] = await conn.execute(
+      "UPDATE messages SET content = ? WHERE id = ?",
+      [content, id]
+    );
+    if ((r as mysql.ResultSetHeader).affectedRows > 0) {
+      // 消息内容被改写（如流式回复收尾）同样算会话更新。
+      await conn.execute(
+        `UPDATE conversations c
+            JOIN messages m ON m.conversation_id = c.id
+             SET c.updated_at = CURRENT_TIMESTAMP
+           WHERE m.id = ?`,
+        [id]
+      );
+    }
+    await conn.commit();
+    return (r as mysql.ResultSetHeader).affectedRows > 0;
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    throw err;
+  } finally {
+    conn.release();
+  }
 }
 
 export async function getMessages(conversationId: number): Promise<MessageRow[]> {
@@ -91,15 +175,12 @@ export async function listConversations(
 ): Promise<ConversationSummary[]> {
   const pool = getPool();
   const [rows] = await pool.query(
-    `SELECT c.id, c.user_id, c.title, c.module_chip_id, c.product_id, c.category, c.created_at, c.updated_at,
-            COUNT(m.id) as message_count,
-            mc.name as module_chip_name,
-            mc.type as module_chip_type
+    `SELECT c.id, c.user_id, c.title, c.product_id, c.category, c.created_at, c.updated_at,
+            COUNT(m.id) as message_count
      FROM conversations c
      LEFT JOIN messages m ON m.conversation_id = c.id
-     LEFT JOIN module_chips mc ON mc.id = c.module_chip_id
      WHERE c.user_id = ?
-     GROUP BY c.id, c.user_id, c.title, c.module_chip_id, c.product_id, c.category, c.created_at, c.updated_at, mc.name, mc.type
+     GROUP BY c.id, c.user_id, c.title, c.product_id, c.category, c.created_at, c.updated_at
      ORDER BY c.created_at DESC, c.id DESC`,
     [userId]
   );
@@ -112,32 +193,16 @@ export async function listConversationsByProduct(
 ): Promise<ConversationSummary[]> {
   const pool = getPool();
   const [rows] = await pool.query(
-    `SELECT c.id, c.user_id, c.title, c.module_chip_id, c.product_id, c.category, c.created_at, c.updated_at,
-            COUNT(m.id) as message_count,
-            mc.name as module_chip_name,
-            mc.type as module_chip_type
+    `SELECT c.id, c.user_id, c.title, c.product_id, c.category, c.created_at, c.updated_at,
+            COUNT(m.id) as message_count
      FROM conversations c
      LEFT JOIN messages m ON m.conversation_id = c.id
-     LEFT JOIN module_chips mc ON mc.id = c.module_chip_id
      WHERE c.user_id = ? AND c.product_id = ?
-     GROUP BY c.id, c.user_id, c.title, c.module_chip_id, c.product_id, c.category, c.created_at, c.updated_at, mc.name, mc.type
+     GROUP BY c.id, c.user_id, c.title, c.product_id, c.category, c.created_at, c.updated_at
      ORDER BY c.created_at DESC, c.id DESC`,
     [userId, productId]
   );
   return rows as ConversationSummary[];
-}
-
-export async function updateConversationChip(
-  userId: number,
-  id: number,
-  moduleChipId: number | null
-): Promise<boolean> {
-  const pool = getPool();
-  const [result] = await pool.execute(
-    "UPDATE conversations SET module_chip_id = ? WHERE id = ? AND user_id = ?",
-    [moduleChipId, id, userId]
-  );
-  return (result as mysql.ResultSetHeader).affectedRows > 0;
 }
 
 export async function updateConversationProduct(
@@ -192,7 +257,12 @@ export async function deleteConversation(
     "DELETE FROM conversations WHERE id = ? AND user_id = ?",
     [id, userId]
   );
-  return (result as mysql.ResultSetHeader).affectedRows > 0;
+  const removed = (result as mysql.ResultSetHeader).affectedRows > 0;
+  if (removed) {
+    // 附件文件不随外键级联删除，单独清理（失败不影响删除结果）
+    await deleteChatAttachmentsForConversation(id).catch(() => {});
+  }
+  return removed;
 }
 
 export async function getConversation(

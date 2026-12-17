@@ -8,7 +8,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import { findExtraLibraryDirs } from "./kicadLibrary";
+import { findExtraLibraryDirs, readProperty } from "./kicadLibrary";
 import { getPartLibrary, readCandidate, resetPartLibrary } from "./kicadPartSearch";
 import { getHuaqiuModels } from "./partSearchHuaqiu";
 import { lcscOutputDir } from "./lcscFetch";
@@ -120,6 +120,33 @@ export function extractTopSymbol(text: string): { name: string; block: string } 
   return null;
 }
 
+/** 去掉厂商料号里的分隔符/大小写差异，便于比较「料号」与「EDA 符号实际身份」 */
+function compactPartIdentity(value: string): string {
+  return String(value ?? "").toUpperCase().replace(/[^A-Z0-9]+/g, "");
+}
+
+/**
+ * 下载到的 EDA 符号是否真的属于请求的料号。
+ *
+ * Huaqiu 的 EDA 模型关联存在错配：例如请求 `74AHCT1G125DBVTG4`，返回的符号和
+ * Value 都是 `NLVVHC1G125DFT2G`（74VHC，CMOS 输入门限，不能可靠做 3.3V→5V）。
+ * 只按 MPN 文件名落盘、却把错符号当该料号用，会把错误带进原理图且很难在后续
+ * 网表检查里发现。这里在写盘前核对符号名或 Value：忽略大小写/分隔符，允许
+ * 订购后缀（如 TR、G4、Tape&Reel）带来的少量长度差；完全不相干就拒绝导入。
+ */
+export function symbolIdentityMatches(mpn: string, symbolName: string, symbolValue = ""): boolean {
+  const requested = compactPartIdentity(mpn);
+  if (!requested) return false;
+  for (const candidate of [symbolName, symbolValue]) {
+    const actual = compactPartIdentity(candidate);
+    if (!actual) continue;
+    if (actual === requested) return true;
+    const difference = Math.abs(actual.length - requested.length);
+    if (difference <= 6 && (actual.startsWith(requested) || requested.startsWith(actual))) return true;
+  }
+  return false;
+}
+
 /** 把 symbol 的 Footprint 属性改成我们写盘时的 `库名:封装名` */
 export function rewriteFootprintProperty(
   symbolBlock: string,
@@ -213,6 +240,7 @@ function existingImport(baseDir: string, mpn: string): { libId: string; footprin
   try {
     const symbol = extractTopSymbol(fs.readFileSync(symbolFile, "utf8"));
     if (!symbol) return null;
+    if (!symbolIdentityMatches(mpn, symbol.name, readProperty(symbol.block, "Value"))) return null;
     const libId = `${libName}:${symbol.name}`;
     const candidate = readCandidate(libId);
     return candidate ? { libId, footprint: candidate.footprint } : null;
@@ -284,6 +312,15 @@ export async function importHuaqiuPart(input: ImportHuaqiuInput): Promise<Import
 
   const symbol = extractTopSymbol(symbolText);
   if (!symbol) return { ok: false, error: "下载的符号文件无法解析（格式不兼容）" };
+  const symbolValue = readProperty(symbol.block, "Value");
+  if (!symbolIdentityMatches(mpn, symbol.name, symbolValue)) {
+    return {
+      ok: false,
+      error:
+        `供应商返回的符号是 ${symbol.name}（Value=${symbolValue || "空"}），与要导入的料号 ${mpn} 不一致；` +
+        "已拒绝导入，未写入本地库。请改用本机官方符号或换一个数据对应的料号。",
+    };
+  }
   if (/\(extends\s+"/.test(symbol.block)) {
     return { ok: false, error: "该符号是 extends 派生件，缺少父符号，无法单独导入" };
   }

@@ -1,0 +1,123 @@
+name: "SU-03T-Voice-Board"
+fab: "jlcpcb"
+board:
+  width: 80
+  height: 60
+  layers: 2
+  thickness: 1.6
+  corner_radius: 2
+  ground_plane: "GND"
+  margin: 3
+  mounting_holes: 2.2
+power_nets: ["+5V", "VCC", "GND", "VCC_F"]
+net_classes:
+  Power:
+    nets: ["+5V", "VCC", "+3V3"]
+    track_width: 0.8
+parts:
+  - ref: "U1"
+    symbol: "su03t:SU-03T"
+    footprint: "su03t:SU-03T"
+    value: "SU-03T"
+    pins: {1: "VCC", 2: "GND", 3: "+3V3", 8: "MIC-", 9: "MIC+", 18: "SPK+", 17: "SPK-", 16: "GND", 15: "RX_DIV", 14: "TXD_3V3"}
+    nc: ["4", "5", "6", "7", "10", "11", "12", "13"]
+  - ref: "J1"
+    symbol: "Connector_Generic:Conn_01x02"
+    footprint: "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical"
+    value: "5V Input PH2.54-2P"
+    pins: {1: "+5V", 2: "GND"}
+  - ref: "J2"
+    symbol: "Connector_Generic:Conn_01x02"
+    footprint: "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical"
+    value: "MIC PH2.0-2P"
+    pins: {1: "MIC+", 2: "MIC-"}
+  - ref: "J3"
+    symbol: "Connector_Generic:Conn_01x02"
+    footprint: "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical"
+    value: "Speaker PH2.54-2P"
+    pins: {1: "SPK+", 2: "SPK-"}
+  - ref: "J4"
+    symbol: "Connector_Generic:Conn_01x04"
+    footprint: "Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical"
+    value: "UART 5V/GND/TX/RX"
+    pins: {1: "VCC", 2: "GND", 3: "UART_TX", 4: "MCU_TX"}
+  - ref: "F1"
+    symbol: "Device:Polyfuse"
+    footprint: "Fuse:Fuse_1206_3216Metric"
+    value: "0.75A Polyfuse"
+    pins: {1: "+5V", 2: "VCC_F"}
+  - ref: "D1"
+    symbol: "Device:D_TVS"
+    footprint: "Diode_SMD:D_SOD-123"
+    value: "5V TVS"
+    pins: {1: "VCC_F", 2: "GND"}
+  - ref: "L1"
+    symbol: "Device:L"
+    footprint: "Inductor_SMD:L_0603_1608Metric"
+    value: "Ferrite 600R"
+    pins: {1: "VCC_F", 2: "VCC"}
+  - ref: "C1"
+    symbol: "Device:C"
+    footprint: "Capacitor_SMD:C_0402_1005Metric"
+    value: "10uF"
+    pins: {1: "VCC_F", 2: "GND"}
+  - ref: "C2"
+    symbol: "Device:C"
+    footprint: "Capacitor_SMD:C_0402_1005Metric"
+    value: "10uF"
+    pins: {1: "VCC", 2: "GND"}
+  - ref: "C3"
+    symbol: "Device:C"
+    footprint: "Capacitor_SMD:C_0402_1005Metric"
+    value: "10uF"
+    pins: {1: "VCC", 2: "GND"}
+  - ref: "C4"
+    symbol: "Device:C"
+    footprint: "Capacitor_SMD:C_0402_1005Metric"
+    value: "100nF"
+    pins: {1: "VCC", 2: "GND"}
+  - ref: "C5"
+    symbol: "Device:C"
+    footprint: "Capacitor_SMD:C_0402_1005Metric"
+    value: "100nF"
+    pins: {1: "+3V3", 2: "GND"}
+  - ref: "C7"
+    symbol: "Device:C"
+    footprint: "Capacitor_SMD:C_0402_1005Metric"
+    value: "10nF"
+    pins: {1: "RC_FILT", 2: "SPK-"}
+  - ref: "R2"
+    symbol: "Device:R"
+    footprint: "Resistor_SMD:R_0402_1005Metric"
+    value: "1k"
+    pins: {1: "MCU_TX", 2: "RX_DIV"}
+  - ref: "R3"
+    symbol: "Device:R"
+    footprint: "Resistor_SMD:R_0402_1005Metric"
+    value: "2k"
+    pins: {1: "RX_DIV", 2: "GND"}
+  - ref: "R4"
+    symbol: "Device:R"
+    footprint: "Resistor_SMD:R_0402_1005Metric"
+    value: "10k"
+    pins: {1: "VCC", 2: "MCU_RX"}
+  - ref: "R5"
+    symbol: "Device:R"
+    footprint: "Resistor_SMD:R_0402_1005Metric"
+    value: "100R"
+    pins: {1: "MCU_RX", 2: "UART_TX"}
+  - ref: "R6"
+    symbol: "Device:R"
+    footprint: "Resistor_SMD:R_0402_1005Metric"
+    value: "10R"
+    pins: {1: "SPK+", 2: "RC_FILT"}
+  - ref: "Q1"
+    symbol: "Transistor_FET:BSS138"
+    footprint: "Package_TO_SOT_SMD:SOT-23"
+    value: "BSS138"
+    pins: {1: "+3V3", 2: "TXD_3V3", 3: "MCU_RX"}
+  - ref: "C8"
+    symbol: "Device:C"
+    footprint: "Capacitor_SMD:C_0402_1005Metric"
+    value: "10uF"
+    pins: {1: "+5V", 2: "GND"}

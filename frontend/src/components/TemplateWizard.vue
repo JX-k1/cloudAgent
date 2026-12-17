@@ -9,11 +9,10 @@ import {
   type ProductTemplateInput,
   type TemplateCheck,
 } from "@/api/productTemplates";
-import { listModuleChips } from "@/api/moduleChips";
 import { errMsg } from "@/api/client";
 import { templateCategoryLabel } from "@/utils/templateLabels";
 import { prepareImageUpload } from "@/utils/imageUpload";
-import type { ModuleChip, ProductTemplate } from "@/types";
+import type { ProductTemplate } from "@/types";
 
 const props = defineProps<{
   modelValue: boolean;
@@ -81,7 +80,6 @@ interface GalleryItem {
 
 const step = ref(0);
 const saving = ref(false);
-const chips = ref<ModuleChip[]>([]);
 const editingId = ref<number | null>(null);
 const originalStatus = ref<"draft" | "published" | "deprecated">("draft");
 const aiIdea = ref("");
@@ -106,7 +104,6 @@ const form = reactive({
   difficulty: "beginner" as "beginner" | "intermediate" | "advanced",
   estimatedMinutes: 120 as number | null,
   productFamily: "",
-  moduleChipId: null as number | null,
   referenceMode: "ai" as "ai" | "kicad_project",
   prompt: "",
   highlights: ["", "", ""],
@@ -189,7 +186,6 @@ const localChecks = computed<TemplateCheck[]>(() => {
   push("deliverables", "至少 2 项交付物", "warning", form.deliverables.length >= 2);
   push("capabilities", "能力标签非空", "warning", form.capabilities.length > 0);
   push("questions", "至少 2 条引导问题", "warning", form.questions.length >= 2);
-  push("chip", "推荐芯片（可留空）", "warning", form.moduleChipId != null);
   push("cover", "封面图（缺失用图标）", "warning", Boolean(form.coverUrl.trim()));
   return [...list, ...serverChecks.value.filter((item) => item.key === "duplicate")];
 });
@@ -235,7 +231,6 @@ function resetForm(): void {
     form.difficulty = source.difficulty || "beginner";
     form.estimatedMinutes = source.estimated_minutes ?? 120;
     form.productFamily = source.product_family || "";
-    form.moduleChipId = source.module_chip_id ?? null;
     form.referenceMode = source.reference_mode || "ai";
     form.prompt = source.prompt || "";
     form.highlights = normalizeHighlights(source.highlights_json);
@@ -268,7 +263,6 @@ function resetForm(): void {
     form.difficulty = "beginner";
     form.estimatedMinutes = 120;
     form.productFamily = "";
-    form.moduleChipId = null;
     form.referenceMode = "ai";
     form.prompt = "";
     form.highlights = ["", "", ""];
@@ -319,9 +313,6 @@ function applyDraft(draft: ProductTemplateInput): void {
   }
   if (draft.productFamily !== undefined) {
     form.productFamily = String(draft.productFamily ?? "");
-  }
-  if (draft.moduleChipId !== undefined) {
-    form.moduleChipId = draft.moduleChipId ?? null;
   }
   if (draft.referenceMode !== undefined) form.referenceMode = draft.referenceMode;
   if (draft.prompt !== undefined) form.prompt = String(draft.prompt ?? "");
@@ -602,7 +593,6 @@ function buildPayload(status: "draft" | "published" | "deprecated"): ProductTemp
     author: form.author.trim() || null,
     demoProductId: form.demoProductId,
     prompt: form.prompt.trim(),
-    moduleChipId: form.moduleChipId,
     sortOrder: form.sortOrder,
     enabled: form.enabled,
   };
@@ -741,13 +731,6 @@ watch(
     if (!visible) return;
     hydrating = true;
     resetForm();
-    if (!chips.value.length) {
-      try {
-        chips.value = await listModuleChips();
-      } catch {
-        chips.value = [];
-      }
-    }
     hydrating = false;
     await restoreAutosave();
   },
@@ -777,7 +760,7 @@ watch(
       <div class="tw-main">
         <el-steps :active="step" finish-status="success" simple class="tw-steps">
           <el-step title="基本信息" />
-          <el-step title="场景与芯片" />
+          <el-step title="场景与需求" />
           <el-step title="需求描述" />
           <el-step title="交付物" />
           <el-step title="高级与发布" />
@@ -888,22 +871,6 @@ watch(
               </el-radio-group>
               <el-input-number v-model="form.estimatedMinutes" :min="0" :step="30" style="margin-left: 12px" />
               <span class="tw-hint">预计分钟，用于卡片上的时长</span>
-            </el-form-item>
-            <el-form-item label="推荐芯片">
-              <el-select
-                v-model="form.moduleChipId"
-                clearable
-                filterable
-                placeholder="不指定，让 AI 推荐"
-                style="width: 100%"
-              >
-                <el-option
-                  v-for="chip in chips"
-                  :key="chip.id"
-                  :label="`${chip.type === 'chip' ? '💾' : '📦'} ${chip.name}`"
-                  :value="chip.id"
-                />
-              </el-select>
             </el-form-item>
             <el-form-item label="产品族">
               <el-input v-model="form.productFamily" placeholder="sensor_node / motor_driver / ai_toy" />

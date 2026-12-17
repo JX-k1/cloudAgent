@@ -1,13 +1,13 @@
 # Cloud Agent
 
-基于 LLM 的云端智能体服务：用户对话 → 自动识别编程/咨询任务 → 通过 WebSocket 派发给远程执行器（Studio / OmniHIL）执行 → SSE 流式回传结果。
+基于 LLM 的云端智能体服务：用户对话 → 自动识别编程/咨询任务 → 派发给远程执行器（Software Factory）执行 → SSE 流式回传结果。
 
 ## 架构（前后端分离）
 
 ```text
 frontend/  Vue 3 + Vite + TS SPA  ──/api (REST + SSE)──▶  src/  Express API
    Nginx                                                      ├─ MySQL / Redis
-                                                              └─ WS 网关 /ws/executor ◀─ 执行器
+                                                              └─ WS 网关 /ws/connector ◀─ KiCad 小助手
 ```
 
 - `src/` 后端：Express 5 + TypeScript + LangChain + MySQL + Redis + ws（纯 API，不托管静态资源）
@@ -16,7 +16,7 @@ frontend/  Vue 3 + Vite + TS SPA  ──/api (REST + SSE)──▶  src/  Expres
 ## 本地开发
 
 ```bash
-# 1) 后端（默认 :3000，WS :3011）
+# 1) 后端（默认 :3000；KiCad 连接器网关 :3012）
 npm install
 npm run web
 
@@ -90,12 +90,12 @@ cd /www/wwwroot/cloudAgent
 cp .env.example .env
 sed -i "s/^MYSQL_PASSWORD=.*/MYSQL_PASSWORD=$(openssl rand -hex 16)/" .env
 sed -i "s/^REDIS_PASSWORD=.*/REDIS_PASSWORD=$(openssl rand -hex 16)/" .env
-sed -i "s/^WS_AUTH_TOKEN=.*/WS_AUTH_TOKEN=$(openssl rand -hex 32)/" .env
 chmod 600 .env
 ```
 
-- `MYSQL_PASSWORD` / `REDIS_PASSWORD` 为空会拒绝启动；生产 `WS_AUTH_TOKEN` 不能用默认值。
-- 端口默认 `3000/3011/3012/8080`，都只绑 `127.0.0.1`，一般不用改。
+- `MYSQL_PASSWORD` / `REDIS_PASSWORD` 为空会拒绝启动。
+- 端口默认 `3000/3012/8080`，都只绑 `127.0.0.1`，一般不用改（Studio 执行器网关已删除，原 `3011` 不再监听）。
+- Software Factory 执行后端默认关闭（`SF_ENABLED=0`）；启用方式、密钥挂载与验证见 [docs/SF上线运维手册.md §2.1](docs/SF上线运维手册.md#21-docker--compose-部署接线)。
 - 国内服务器建议在 `.env` 里加 `PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/`（阿里云 ECS 首选；其他网络可换清华源 `https://pypi.tuna.tsinghua.edu.cn/simple`），KiCad 镜像的 pip 下载超时基本都是这个原因。
 
 ### 4. 构建并启动
@@ -170,9 +170,10 @@ sh deploy/up-kicad.sh app
 
 注意：
 
-- entrypoint 默认 `cp -an` **不覆盖**同名文件；改了同名库文件时，重建后强制覆盖一次：
-  `docker compose -f docker-compose.yml -f docker-compose.kicad.yml exec -T app sh -c 'cp -a /opt/kicad-curated-builtin/. /app/data/kicad-curated/'`。
-- 不想重建镜像时，可直接 `docker compose -f docker-compose.yml -f docker-compose.kicad.yml cp data/kicad-curated/. app:/app/data/kicad-curated/`，种子同理 `... cp data/spec-parts-seed.json app:/app/data/`，再刷新库。
+- entrypoint 每次启动按内容把 `/opt/kicad-curated-builtin` 同步进卷：**镜像为准**（内容不同的同名文件会被覆盖并打印
+  `[kicad-curated] updated …`），只在卷里存在的用户导入文件保留；同步后自动跑库自检（1 脚方向/引脚编号），
+  不通过则拒绝启动。改了同名库文件只要重建镜像即可生效，不需要再手工 `cp`。
+- 不想重建镜像时，可直接 `docker compose -f docker-compose.yml -f docker-compose.kicad.yml cp data/kicad-curated/. app:/app/data/kicad-curated/`，种子同理 `... cp data/spec-parts-seed.json app:/app/data/`，再刷新库（手工改完可 `npm run kicad:check-lib -- /app/data/kicad-curated` 自检）。
 - 新器件导入后默认禁用；后台 **器件目录 → 试跑** 通过后才能启用。
 - 库名/符号名就是 libId 前缀，同步后不要改名；与官方库同名时官方库优先。
 - 删除后台器件会连带删除卷里的 symbol 块；`docker compose down -v` 会删卷，自建库全丢。
@@ -185,7 +186,7 @@ cp deploy/nginx-agent.aimachip.com.conf /etc/nginx/conf.d/cloudagent.conf
 nginx -t && systemctl reload nginx
 ```
 
-- 路由：`/`→`8080`、`/api/`→`3000`（关缓冲）、`/ws/executor`→`3011`、`/ws/connector`→`3012`。
+- 路由：`/`→`8080`、`/api/`→`3000`（关缓冲）、`/ws/connector`→`3012`。
 - WebSocket 依赖 http 块里的 `map $http_upgrade $connection_upgrade`；缺了就补上。
 - 宝塔用户直接粘贴模板，不要再用面板「反向代理」保存（会覆盖手工段）。
 - HTTPS：宝塔申请证书，或 `certbot --nginx -d <域名>`。
@@ -225,7 +226,9 @@ COMPOSE_OVERLAY=kicad sh deploy/check-software.sh    # 软件固件分支
 | `failed to read dockerfile: .../frontend/Dockerfile` | 只同步了 `dist`，把 `frontend/Dockerfile`、`frontend/nginx.conf` 一起同步 |
 | 构建报 `缺少文件：vendor/...` | `vendor/` 没有同步到服务器（git 未跟踪），把 `vendor/productjson-ts/` 整个目录传上去后重跑 |
 | 页面提示缺少硬件生成环境 | 用的是基础镜像，改用 `sh deploy/up-kicad.sh`；或 `sh deploy/check-kicad.sh` 看缺项 |
-| compose 拒绝启动 | `.env` 缺 `MYSQL_PASSWORD`/`REDIS_PASSWORD`，或生产缺 `WS_AUTH_TOKEN` |
+| compose 拒绝启动 | `.env` 缺 `MYSQL_PASSWORD`/`REDIS_PASSWORD` |
+| 软件任务报 `SF 执行后端未启用（SF_ENABLED=0）` | 符合预期：远端执行器只有 SF，按 [SF上线运维手册 §2.1](docs/SF上线运维手册.md#21-docker--compose-部署接线) 配好 `SF_*` 后重启 |
+| 派发报 `SF 配置不完整：缺少 SF_PROVISION_KEY(_FILE)…` | `${SF_SECRETS_DIR}` 里缺交接包密钥文件，或未挂到 `/run/secrets` |
 | 502 Bad Gateway | `docker compose ps` / `docker compose logs -f app`，确认 app 健康 |
 | 自建器件搜不到 | 库文件没进卷或索引没刷新：查容器内 `/app/data/kicad-curated`，再点「刷新库」 |
 | 改代码后没变化 | 只 `restart` 了，需 `up -d --build` |
@@ -256,7 +259,7 @@ npm run frontend:build     # 前端类型检查 + 生产构建（产物 frontend
 - 管理员可在“管理后台 → 用户管理”修改任意用户密码
 - 登录会话有效期 30 天
 
-短信使用互亿无线验证码接口，配置统一在 **管理后台 → 平台配置 → 短信配置** 中维护，不再从 `.env` 读取：
+短信使用互亿无线验证码接口，配置已并入 **管理后台 → 平台运维 → 平台设置 → 短信验证**（原先单独的“短信配置”菜单页已合并，旧地址 `/admin/sms-settings` 会自动跳转到平台设置），不再从 `.env` 读取：
 
 - API ID / API KEY
 - 短信接口地址
@@ -278,7 +281,7 @@ npm run frontend:build     # 前端类型检查 + 生产构建（产物 frontend
 
 ## 平台品牌
 
-平台名称、版本标识（默认“内测版”）和 Logo 在 **管理后台 → 平台配置 → 平台设置** 中维护：
+平台名称、版本标识（默认“内测版”）和 Logo 在 **管理后台 → 平台运维 → 平台设置** 中维护：
 
 - 平台名称会同步到首页、登录页、聊天侧栏、硬件页、分享页和管理后台
 - 版本标识显示在平台名称右侧
@@ -299,9 +302,48 @@ npm run frontend:build     # 前端类型检查 + 生产构建（产物 frontend
 - 最大输出 Tokens：该模型单次生成上限（含推理 tokens）。0=自动（硬件链路默认 32768，截断时放大到 65536）；推理模型建议显式设为 65536
 - 启用/停用、排序、是否为默认模型
 
-配置保存在 MySQL `model_configs` 表。对话使用默认模型；硬件生成的模型下拉框复用这里的已启用模型，默认模型也作为硬件默认模型。保存后新请求立即使用最新配置，运行中的对话助手会在下一次请求时自动重建模型。未配置可用模型或默认模型缺少 API Key 时，对话接口会返回明确提示。
+配置保存在 MySQL `model_configs` 表。管理员还会在「模型默认」里分别设置 **对话 / 硬件设计 / 工程问答** 三个场景的默认模型（`model_scope_defaults`）；用户未自选时使用这里的场景默认模型。保存后新请求立即使用最新配置，运行中的对话助手会在下一次请求时自动重建模型。未配置可用模型或默认模型缺少 API Key 时，对话接口会返回明确提示。
 
 首次启动会从旧版 `model_settings` 单模型配置和 `hardware_models` 硬件模型列表自动迁移；新部署默认创建一个模型，需要在管理后台补充 API Key。旧版 **硬件模型配置** 页面已移除，统一在本页面维护。
+
+### 用户自选模型（对话 / 硬件设计）
+
+普通用户可以在页面上切换自己实际使用的模型，选择保存在服务端（MySQL `user_model_preferences`），换设备、刷新都一致；管理员不用替每个用户改默认值。
+
+- **对话页输入框底部操作栏**：`对话模型`（影响问答、需求简报、任务分类与硬件修改意图识别）和 `硬件设计模型`（影响从对话发起的硬件生成/修改），与上传、发送按钮同一行；下拉项只显示模型名称
+- **硬件设计 → 需求输入**：`硬件设计模型` 下拉，与对话页是同一份选择；生成任务会把当时的模型写入 `hardware_generation_jobs.model_name`，排队执行期间沿用，模型被停用/删除时自动回退场景默认模型
+- 下拉只列出管理员已启用的模型（不再提供「跟随默认」项）：没选过模型时直接显示场景默认模型，选中它不写个人偏好；要恢复跟随管理员默认，清掉个人选择即可（`PUT /api/model-preferences` 传 `modelConfigId: null`）
+- 用户历史选择在模型被停用/删除后自动失效，回退场景默认模型，不需要手工清理
+
+接口：
+
+```text
+GET  /api/model-preferences   # 当前用户各场景的模型列表、已选模型、管理员默认模型
+PUT  /api/model-preferences   # body: { scope: "chat"|"hardware"|"eda", modelConfigId: number|null }
+```
+
+管理后台仍通过 `GET/PUT /api/admin/model-configs/scope-defaults` 维护三个场景的默认模型；工程问答（EDA）在工程页仍支持按工程记忆模型选择（见 [docs/eda-model-selector.md](docs/eda-model-selector.md)），未按工程选择时使用用户的工程问答模型偏好。
+
+### 对话附件（图片 / 文件）
+
+对话框支持随消息发送图片和普通文件，三种入口：输入框底部操作栏的「＋」选择文件、把文件拖进输入区、直接粘贴截图/文件。输入框是 3 行文本区 + 底部操作栏（上传、发送）；附件在发送前就后台上传，卡片区显示缩略图/文件卡片、进度与失败重试；可以只发附件不写字。首页的输入框也能上传附件，会随首条消息一起带进对话。
+
+| 项 | 说明 |
+| --- | --- |
+| 图片 | PNG / JPEG / WebP / GIF，单张 ≤ 4MB，一条消息最多 6 个附件 |
+| 文件 | 单文件 ≤ 20MB；文本类（txt/md/csv/json/代码/KiCad 文本等）抽取正文进提示词，二进制文件只把文件名与大小告诉模型 |
+| 存储 | 文件落盘到 `data/chat-attachments/<附件ID>`（容器内 `/app/data/chat-attachments`，已挂 `chat_attachments` 数据卷；可用 `CHAT_ATTACHMENT_DIR` 覆盖），库里只存元数据；读取地址 `/api/chat-attachments/:id`（随机 key，不可枚举） |
+| 图片识别 | 仅当对话模型支持视觉输入时把图片作为 `image_url`（base64 data URL）发给模型。DeepSeek 官方 `deepseek-flash`（= DeepSeek-V4.1-Flash，单图≤50MB，JPEG/PNG/GIF/WebP）原生支持图片；`deepseek-v4-pro` / `deepseek-chat` / `deepseek-reasoner` 是纯文本模型，只收到一行说明，不会因为图片把请求打挂。其他视觉模型按名字匹配（gpt-4o/4.1/4.5/5、claude 3/4、gemini、qwen-vl、glm-4v 等），可用 `CHAT_VISION_MODEL_HINTS=my-vl,内部视觉` 追加 |
+
+接口：
+
+```text
+POST /api/chat/attachments   # 原始字节 + x-file-name 头，返回 { attachment }
+GET  /api/chat-attachments/:id
+POST /api/chat               # body 增加 attachments: [attachmentId]，允许 message 为空
+```
+
+细节：图片会校验文件头与声明 MIME 一致（防止把 HTML/SVG 伪装成图片）；附件只能被上传者绑定到自己的消息上；未发送的附件 24 小时后自动清理，删除对话会一并删除其附件文件。
 
 ## 对话工具（联网搜索 / 软件知识库 / 芯片文档）
 
@@ -314,6 +356,16 @@ npm run frontend:build     # 前端类型检查 + 生产构建（产物 frontend
 | `get_current_time` | 当前日期时间（默认 `Asia/Shanghai`） |
 | `search_software_knowledge` / `get_software_skill` | 文档站软件知识与 Skill；文档站不可用时回退本地缓存 |
 | `list_chip_docs` / `search_chip_docs` / `read_chip_doc` | SmartPi 文档站（芯片、软件、平台、硬件、示例）只读检索 |
+
+工具调用不会拼进回复正文：服务端发 `thinking` 帧，前端收进助手消息的**「正在思考」折叠面板**
+（执行中默认展开，回复结束后自动收起，仍可手动点开；刷新/切会话也还在——结束时落一条
+`type:"thinking"` 的 system 消息，前端加载时挂回紧随其后的助手消息，且不进模型上下文）。
+任务卡片的「正在思考」同样执行中展开、结束收起。
+
+任务卡的阶段（步骤列表）由服务端在推送时分配单调 `seq`：页面刷新/重进后走
+`GET /api/tasks/:id/stream` 回放历史阶段，前端按 `seq` 去重（服务重启前的旧阶段没有 `seq`，按内容去重）、
+按 `seq` 排序，任务卡优先展示任务流里的最新阶段——所以回放不会把「正在思考」的步骤再追加一遍，
+也不会出现同一段思考内容显示两次。实现见 `src/ws/server.ts`、`frontend/src/utils/taskPhases.ts`。
 
 芯片文档工具走文档站的 Streamable HTTP MCP 端点，实现见 [src/mcp/httpClient.ts](src/mcp/httpClient.ts)
 （极简 MCP HTTP 客户端，不引入完整 SDK）与 [src/mcp/chipDocs.ts](src/mcp/chipDocs.ts)（工具封装与结果格式化）：
@@ -361,22 +413,79 @@ npm run frontend:build     # 前端类型检查 + 生产构建（产物 frontend
 
 | 分支 | 适用 | 执行位置 | 产物 |
 | --- | --- | --- | --- |
-| 远端执行器（原链路） | 默认，任何软件需求 | Studio / OmniHIL | 代码工程、固件链接（`FIRMWARE_LINK`） |
-| 产品版本 JSON（新增） | 需求涉及已支持模组（当前 **CI-03T**） | 本服务 + 厂商平台 | 产品版本 JSON、固件下载链接 |
+| 远端执行器 | 默认，任何软件需求 | Software Factory（协作交付） | 代码提交/分支/PR + 自动合流主干 |
+| 产品版本 JSON（新增） | 需求涉及已支持模组（CI-03T、SU-03T、SU-23T、SU-63T、CI-95C1/C2、CI-73T1/T2、JL-17T） | 本服务 + 厂商平台 | 产品版本 JSON、说明文档、固件下载链接 |
+
+> **远端执行器只有 Software Factory**（Studio/OmniHIL 链路已删除；`SF_ENABLED=0` 时软件任务直接报“SF 未启用”）。默认走 **交付计划**：建计划 → 项目总指挥拆解 → 实施 → 独立审查 → 平台自动合流主干 → 我方验收；也可切轻量直指派（`SF_COLLAB_FLOW=assign`）。
+> 计划内审查要求拍板时（`pendingReviewDecision`）先由**审查裁决助手**依据已确认需求判断：客观缺陷/与需求明确冲突的建议由助手直接决定并自动调用 `POST /web/delivery-plans/:id/review-decision`，任务卡只提示“助手已代你决定”；只有真正涉及产品取舍、信息不足或自动判断/提交失败时，才生成面向普通用户的简化选择卡（最多 4 个可直接点击的选项，推荐项高亮，技术明细折叠在“查看技术细节”里）。实现见 `src/executors/sf/reviewAgent.ts`、`src/executors/sf/poller.ts` 与 `frontend/src/components/TaskCard.vue`。开关/超时配置为 `SF_REVIEW_AGENT_ENABLED=1`（默认开启，设为 `0` 退化为简化选项）与 `SF_REVIEW_AGENT_TIMEOUT_MS=30000`。
+> 总指挥在等你回答问题（`pendingQuestions`）时，任务卡展示平台问题原文，并尽量通过项目讨论区补全被 `excerpt` 截断的完整内容；提交后服务端用 MCP `post_room_message {replyToMessageId: questionMessageId}` 回复，再 `POST /web/delivery-plans/:id/resume {confirmHardware:false}` 继续计划，不再调用会 409“请先处理当前实施障碍”的 `/feedback`。没有 `pendingQuestions` 的普通返工/修订意见仍走 `/feedback`。
+> 上线与排障见 [SF 上线运维手册](docs/SF上线运维手册.md)，Docker 部署接线见 [§2.1](docs/SF上线运维手册.md#21-docker--compose-部署接线)，接口与实测契约见 [SF 对接步骤（我方版）](docs/SF对接步骤-我方版.md)。
 
 新增分支的流程：**需求简报 → spec（LLM）→ build 产品版本 JSON → 三层校验 →
 （可选）导入平台 → 云端训练 → 固件构建 → 下载链接**：
-
 - 生成器实现来自 `tools/productjson-ts`（产品版本 JSON 生成器/校验器），
   以 `vendor/productjson-ts/`（`src/` + `data/`）随仓库发布，运行时按目录动态加载，
   不参与本项目的 `tsc` 类型检查，也不需要构建步骤；上游更新时整目录替换即可（见
   [vendor/productjson-ts/UPSTREAM.md](vendor/productjson-ts/UPSTREAM.md)）。
 - **分支判定**（`src/server/services/softwareBranch.ts`）：先按目标芯片名 / 简报推荐的芯片模组名
   与能力字典精确匹配（忽略大小写与符号，如 `CI-03T` / `CI03T` / `qytl_ci1302` / `CI1302`），
-  再扫需求正文；命中才走新分支，其余一律保持原链路。
+  再扫需求正文（名称、`p_system`、芯片型号、别名）；命中才走新分支，其余一律保持原链路。
+  多个模组同时命中时取「名字最具体」的，仍并列则取 Flash 更大的版本——所以
+  `CI-95C` → **CI-95C2**、`CI-73T` / `CI1324` → **CI-73T2**，要 1MB 版本请写全称
+  `CI-95C1` / `CI-73T1`。
+- **文档/协议说明类需求：本地生成，不走远端**：交付物是文档（协议文档、接口文档、指令表、说明书、
+  测试报告、README…）时，即使简报点名了 CI-03T 等模组，也不走「产品版本 JSON → 固件」；服务端在
+  `product.json` 里找最近一份产品版本 JSON，由本地智能体生成 **Markdown 协议文档 + 指令表 CSV**
+  （命令词、串口帧 ASCII/HEX、引脚、播报词条全部来自固件配置），登记到 `software_artifacts`
+  （kind=`doc` / `doc_csv`），在「产品 → 软件固件」直接下载；聊天结果里也会给带 24h 签名 token 的
+  `[下载文档]` / `[下载指令表]` 链接（浏览器直接 GET 带不上登录头）。找不到本地 JSON 时才回退远端并提示原因。
+  只有出现「生成/烧录固件」动作才走固件分支（`looksLikeDocumentationWork()`，避免「已生成的固件」
+  这种名词误判）。
+- **没指定模组时默认首推 CI-03T**：离线语音类需求（离线语音、语音识别、语音控制、唤醒词、
+  命令词、声控等）如果用户没点名任何模组/芯片，需求简报的主控选择题把 **CI-03T** 标为推荐项，
+  软件分支也直接按 CI-03T 生成，并在对话里说明「未指定语音模组，已按默认首推 CI-03T」。
+  用户点名了别的型号（ESP32-S3、SU-03T…）就按用户的来；非语音需求（网页、后端等）不套默认。
+- **本地模组字典**：`vendor/productjson-ts` 上游只带 CI-03T；新增的 8 个模组条目放在
+  `src/software/productjson/modules/productjson-modules.json`，由 `lib.ts` 在加载生成器后
+ 通过 `data.registerModules()` 合并进能力字典（上游目录可整目录覆盖，扩展数据不会丢）。
+  数据来自平台侧：`/product/getModule`（module_id / p_system）、`PinConfig*.vue`（引脚表）、
+  `/SdkYzs|SdkQytl/getInformant`（发音人）。重新抽取：
+  `npx tsx scripts/productjson-modules.ts`（需设 `PLATFORM_FRONT_DIR`，见脚本头注释）。
+  **JL-17T（杰理 AC791N / `jl_ac791n` / 正式服 module_id=52，测试服 54）**是独立版本页：中文单语言、8MB Flash、
+  WiFi+BLE 小程序（默认开启）、25 脚；`comm_config` 与 `cmd` 比 yzs 页面多读
+  `wifi/ble/links/trans_rules/topics`、`cmdOnlineDisable/cmdPlayingDo/iot/agent/mcp`，
+  生成器会按平台真实导出的默认结构补齐（见 `vendor/productjson-ts/UPSTREAM.md` 本地补丁）。
+   **2026-12-14 正式服全链路实测（3 次）**：导入 → 云端训练（183s / 927s / 1791s，看队列）→
+   平台自动建固件记录并构建（约 112–122s）→ 下载 `jx_jl_ac791n.fw`（关小程序 3.01MB、开小程序
+   3.24MB，均在平台 8MB 上限内）。开小程序时 `upFirmware2()` 会把 IOT 控件/绑定推到正式商城后台
+   并返回 200（`switch_1`「打开」→`TurnOn` 已写入固件包配置）；验证后平台侧产品/版本/固件已删除。
+- **SU-63T 默认开小程序**：SU-63T 是蓝牙双模，版本里会写入 `cmd.iot`（`iotserver=enable`、
+  小程序页面/控件、物模型、IOT 动作、设备 profile）。开关也决定平台 SDK 的 appType：
+  不开走 `HB_B_SDK_Generator_thirdparty`（无蓝牙），开了才走 `HB_B_BT_SDK_Generator_thirdparty`。
+  小程序控件不手写——按产品品类从平台「产品模板」整组插入（空调/风扇/窗帘/…/吸顶灯 14 个，
+  没命中兜底吸顶灯），随后**自动绑定到已生成的语音行为**：电源/开停关按开关极性，
+  模式/风速/场景按值标签，滑块按控件名同义词，显示类按同名变量；匹配不上的控件留空不硬绑。
+  绑定同时写 `ui_data` 的 `do_items[].doAction` 与 `iot_act_items` 的 `oprMode=2/4` 条目，
+  与平台设计器插入模板后再手工绑定完全一致。模板快照由 `npx tsx scripts/productjson-iot-templates.ts`
+  从平台前端 `addons/control/modules` 抽取到 `vendor/productjson-ts/data/iot_templates.json`。
+  spec 里可写 `{"iot": {"enable": false}}` 关掉或 `{"iot": {"template": "fan"}}` 指定品类；
+  其它模组（CI-03T、SU-03T…）平台不支持小程序，不会写 `iot`。
+- **生成前先选语音**：确认需求后，如果命中「产品版本 JSON」分支（语音模组），对话里会先弹
+  「语音配置」：唤醒词（3 个默认选型 + 手填）、音色（只列能力字典里该语言实际支持的发音人，
+  可试听）、开机播报（3 个默认选型 + 手填）。选完才开始生成固件；选择会写进产品版本 JSON 的
+  `wakeup` / `custom_voice` / `other_config`，不是模型自由发挥。音色试听文件来自平台官网
+  静态目录（`/static/audios/`、`/static/audios_qytl/`），前端只播后端给的 URL，不自行拼名字。
 - **spec 生成**：模型只看能力字典（引脚可用功能、发音人、默认值、枚举白名单）与软件范围需求，
   输出 spec JSON；服务端立刻 `build()` + `validate()`，不过就带「规则码 + 路径 + 原因」让模型修一次
   （`PRODUCTJSON_SPEC_ATTEMPTS`，默认 2 次）。模型编造引脚/发音人/枚举会被校验器当场拦下。
+- **固件体积先算再提交（9 个模组条目都生效）**：平台按「播报词条」合成音频，条数/字数一多就超
+  Flash，而构建失败只会回一句「生成的固件超大」。生成前按 `Flash − 声学模型 − 预留` 估算音频体积
+  （2MB 模组预留 400KB、1MB 模组 200KB），超预算报 `[L2/error] M20` 让模型精简；同时自动做
+  **组合播报**——把「已开机，」「二十六度，」「风速低。」这类重复片段拆成独立词条（保留原有标点、
+  最后一条补「。」；平台按文本去重，同词条只合成一次音频）。线上空调 94 种状态播报由
+  97 条 / 2010 字 / 3670KB 收敛成 33 条 / 165 字 / 333KB。平台真回「固件超大」时，失败原因会附
+  本地估算与改法（精简内容 / 组合播报；qytl 换更小的声学模型、yzs 换大 Flash 模组），
+  细节见 [支持矩阵 · 固件体积](docs/软件固件模组支持矩阵.md#固件体积播报音频预算与组合播报)。
 - **平台在线链**（可选）：`importProduct` → `generateSdk` → 轮询训练状态 → 轮询固件记录，
   拿 `firm_url` 写进 `tasks.firmware_link`。因此「产品工作台 → 软件固件」无需改动即可看到新固件。
 - **任务外观与远端链一致**：同样落 `tasks` 行、`task_progress` 卡片与 SSE 帧
@@ -387,6 +496,14 @@ npm run frontend:build     # 前端类型检查 + 生产构建（产物 frontend
   点「下载 JSON」即可拿到（下载走 `GET /api/software/productjson/:taskId/product.json`，
   需要 `x-auth-token`，按任务归属校验；前端用 fetch + blob 触发下载，文件名形如
   `智能台灯-20261204001.json`）。只关掉在线构建（`live=off`）时 JSON 一样会出现并可下载。
+- **生成成功后同步输出说明文档（不需要用户再提「写文档」）**：JSON 分支只要成功，
+  就用同一份产品版本 JSON 生成 **产品说明文档（Markdown，`kind=doc_manual`）**：产品概览、
+  语音配置（唤醒词/开机播报/发音人/退出词）、语音行为与播报、串口指令（ASCII/HEX）、引脚表、
+  交付产物、导入平台与生成固件步骤、校验提示与播报体积、与主控对接要点。
+  文档落在 `data/software/docs/<taskId>/manual.md`，登记到 `software_artifacts`（`kind=doc_manual`），
+  在「产品 → 软件固件」显示为「说明文档」可直接下载；聊天任务结果的第二行给带 24h 签名 token 的
+  `[下载说明文档]` 链接（`GET /api/software/docs/:taskId/doc_manual`）。在线构建失败不影响 JSON，
+  也不影响说明文档；文档生成失败只记日志，不会让主流程失败。
 
 ### 开关、账号与运行参数（管理后台可配）
 
@@ -402,13 +519,17 @@ npm run frontend:build     # 前端类型检查 + 生产构建（产物 frontend
 | 平台账号 / 密码 | 空 | 密码只存数据库、接口不回传明文；后台留空提交表示不修改，可勾选「清除」改回默认 |
 | 生成器目录 | `vendor/productjson-ts` | 需包含 `src/` 与 `data/` |
 | 产物目录 | `data/software/productjson` | 产品版本 JSON 落盘目录 |
-| 训练超时 | `1800` | 云端训练最长等待（实测 2–3 分钟） |
-| 固件超时 | `900` | 固件构建最长等待（实测约 30 秒） |
+| 训练超时 | `1800` | 云端训练最长等待（实测 3–30 分钟，看正式服队列；2026-12-14 见过 29m51s，**建议调到 3600**） |
+| 固件超时 | `900` | 固件构建最长等待（实测 30 秒～2 分钟；JL-17T 约 2 分钟） |
 | 轮询间隔 | `20` | 状态轮询间隔 |
 | spec 尝试次数 | `2` | 第一次生成 + 一次带校验报告修复 |
 
 后台页面同时显示**当前生效状态**（合并后的开关、生成器能否加载、加载入口与错误、
 支持的模组及引脚数、平台账号是否齐全），保存后立即对新任务生效。
+
+> 本机后台当前配置的是**正式服**：接口地址 `https://api.smartpi.cn/home`，账号已填入
+> （密码只存数据库）。正式服与测试服（`demoapi.aimachip.com`）的 `module_id`、JL-17T 的
+> 小程序机型 id / 设备名不同（正式服 `52` / `JX_17T` / `JX-17T`，测试服 `54` / `JL_17T` / `JL-17T`）。
 
 排查接口（需登录）：`GET /api/software/productjson/status`（开关、生成器能否加载、支持的模组、
 平台账号是否齐全）、`POST /api/software/productjson/validate`（`{spec, strict?}` 离线编译校验）。
@@ -416,29 +537,35 @@ npm run frontend:build     # 前端类型检查 + 生产构建（产物 frontend
 > **产品版本 JSON 要用户自己去平台导入**：它不是可直接烧录的固件。用户下载后要到
 > **智能公元平台（https://smartpi.cn/）→「产品管理 → 导入产品」**导入，再在平台上生成 SDK / 固件。
 > 所以「产品 → 软件固件」页、对话任务结果、`HelpView` 都带这句提示。
-> 注意官网（smartpi.cn）和接口地址（`PRODUCTJSON_BASE`，如 demoapi.aimachip.com）不是一个域名。
+> 注意官网（smartpi.cn）和接口地址（`PRODUCTJSON_BASE`，正式服 `api.smartpi.cn/home`、
+> 测试服 `demoapi.aimachip.com/home`）不是一个域名。
 
 > **退出配置的默认值**：spec 不写 `voice.exit` 时，生成器用
 > 超时退出 **15 秒**、退出回复「**有需要再叫我**」（`exitReply` / `timeExitReply`）、
 > 退出词「退下」；显式写了就尊重用户的值。实现在
 > `vendor/productjson-ts/src/normalize.ts` 的 `_build_other()`，上游同源（`tools/productjson-ts`）。
 
-> **`study_config` 必须带全 9 条 `(CWSL_*)`**（`open=0` 也一样）：平台的版本详情页
-> `updVerStudyCfg()` 假定 `(CWSL_REGISTRATION_WAKE)` 一定存在，`actions: []` 会让页面初始化
-> 抛 `Cannot read properties of null`，`cannotSave=1`，点「保存」只弹「保存失败」且不发请求。
-> `normalize.ts` 的 `STUDY_ACTIONS` 已无条件输出这 9 条；固件不受影响（`open != "1"` 时编译器不读 actions）。
+> **`study_config` 必须带全模板**（`open=0` 也一样）：平台版本详情页按模组族读取固定动作名。
+> qytl 族假定 `(CWSL_REGISTRATION_WAKE)` 一定存在（`actions: []` 会让页面初始化抛
+> `Cannot read properties of null`，点「保存」只弹「保存失败」）；yzs 族读的是
+> `startStudy / clearStudy / clearStuCmd / clearStuWakeup / startStuWakeup / startStuCmd`。
+> `normalize.ts` 已按 `capability.family` 分别输出这两套模板；固件不受影响
+> （`open != "1"` 时编译器不读 actions）。
 
-> **不影响现有业务**：`off` 时连生成器都不加载；`auto` 下不涉及 CI-03T 的需求与以前完全一致；
-> 生成器目录缺失时自动回退远端执行器（只有 `force` 会报错）。部署时需要把 `vendor/productjson-ts/`
-> 一起同步到服务器（`COPY . .` 已包含，单独同步 `src/` 的旧做法需要补上这个目录）。
+> **不影响现有业务**：`off` 时连生成器都不加载；`auto` 下不涉及已支持模组的需求与以前完全一致；
+> 生成器目录缺失时自动回退远端执行器（只有 `force` 会报错）。部署时需要把
+> `vendor/productjson-ts/` 与 `src/software/productjson/modules/` 一起同步到服务器
+> （`COPY . .` 已包含，单独同步 `src/` 的旧做法需要补上这两个目录）。
 >
 > 产物目录在 `data/software/productjson`；Docker 部署已挂 `software_data` 卷（`/app/data/software`），
 > 重建容器不丢，备份该卷即可。固件链接写在 `tasks.firmware_link`，不受影响。
 >
-> **想让「选模组」就能选中 CI-03T**：平台能力目录（`module_chips`）目前只有 ESP32S3 一类条目时，
-> 需求里不写型号、模型也不会推荐 CI-03T。把 CI-03T 录入 **管理后台 → 模组/芯片** 后，
-> 需求简报会把 CI-03T 作为推荐项（`kind=module`），分支就能按「目标芯片命中」自动选择；
-> 不录入也可以——需求文本里直接写 CI-03T / ci03t / qytl_ci1302 同样会命中。
+> **想让「选模组」就能选中语音模组**：平台能力目录（`module_chips`）里没有对应条目时，
+> 需求里不写型号、模型也不会推荐。把这些模组录入 **管理后台 → 模组/芯片** 后，
+> 需求简报会把它们作为推荐项（`kind=module`），分支就能按「目标芯片命中」自动选择；
+> 不录入也可以——需求文本里直接写 `SU-03T` / `CI-95C` / `CI-73T` / `qytl_ci1312` 同样会命中。
+> 各型号对应的平台标识、Flash 版本与实测状态见
+> [docs/软件固件模组支持矩阵.md](docs/软件固件模组支持矩阵.md)。
 
 ## 硬件设计（KiCad 链，现行）
 

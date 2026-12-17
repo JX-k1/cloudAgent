@@ -14,6 +14,7 @@ import {
   HUAQIU_LIB_PREFIX,
   rewriteFootprintProperty,
   sanitizePartName,
+  symbolIdentityMatches,
 } from "../src/hardware/partImportHuaqiu";
 import {
   normalizeHuaqiuSearchEnabled,
@@ -71,6 +72,17 @@ test("extractTopSymbol：单个 symbol 片段也能解析；垃圾文本返回 n
   assert.equal(extractTopSymbol("(kicad_symbol_lib (version 1))"), null);
 });
 
+test("导入前核对 EDA 符号的真实身份：AHCT 料号返回 VHC 符号时拒绝", () => {
+  // 真实事故：请求 TI 74AHCT1G125DBVTG4，供应商 EDA 模型却是 NLVVHC1G125DFT2G
+  assert.equal(symbolIdentityMatches("74AHCT1G125DBVTG4", "NLVVHC1G125DFT2G", "NLVVHC1G125DFT2G"), false);
+  assert.equal(symbolIdentityMatches("74AHCT1G125SE-7", "SN74AUC1G240DBVR", "SN74AUC1G240DBVR"), false);
+  // 可插拔端子候选返回的也是无关符号，不能落盘冒充 KF2EDGV
+  assert.equal(symbolIdentityMatches("KF2EDGV-5.0-2P", "AST0250204", "AST0250204"), false);
+  // 合法：分隔符/大小写差异、常见订购后缀
+  assert.equal(symbolIdentityMatches("BM02B-GHS-TBT(LF)(SN)", "BM02B-GHS-TBT (LF)(SN)", "BM02B-GHS-TBT (LF)(SN)"), true);
+  assert.equal(symbolIdentityMatches("STM32F410T8Y6TR", "STM32F410T8Y6", "STM32F410T8Y6"), true);
+  assert.equal(symbolIdentityMatches("74AHCT1G125", "74AHCT1G125", "74AHCT1G125"), true);
+});
 test("重写 Footprint 属性指向导入后的 库名:封装名", () => {
   const block = `(symbol "LM5023" (property "Footprint" "Package_SO:SOIC-8" (at 0 0 0)))`;
   const patched = rewriteFootprintProperty(block, "huaqiu_LM5023", "SOIC-8");

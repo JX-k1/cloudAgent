@@ -41,6 +41,7 @@ export interface KicadSymbolMeta {
 }
 
 export interface KicadSymbolDetail extends KicadSymbolMeta {
+  datasheet?: string;
   pins: KicadLibPin[];
   pinCount: number;
   /** symbol 自带的 Footprint 属性（可能为空，也可能带版本改名前的老名字） */
@@ -224,7 +225,7 @@ function unescapeSexptr(value: string): string {
   return value.replace(/\\(["\\])/g, "$1");
 }
 
-function readProperty(block: string, key: string): string {
+export function readProperty(block: string, key: string): string {
   const pattern = new RegExp(`\\(property\\s+"${key}"\\s+"((?:[^"\\\\]|\\\\.)*)"`);
   const match = block.match(pattern);
   return match ? unescapeSexptr(match[1]) : "";
@@ -440,6 +441,7 @@ export class KicadLibrary {
     const extendsChain: string[] = [];
     let block: string | undefined = first;
     let footprintHint = "";
+    const datasheet = readProperty(first, "Datasheet");
     while (block) {
       if (!footprintHint) footprintHint = readProperty(block, "Footprint");
       const pins = extractPins(block);
@@ -451,6 +453,7 @@ export class KicadLibrary {
           description: readProperty(first, "Description"),
           keywords: readProperty(first, "ki_keywords"),
           lcsc: readLcsc(first),
+          ...(datasheet && datasheet !== "~" ? { datasheet } : {}),
           pins,
           pinCount: pins.length,
           footprintHint,

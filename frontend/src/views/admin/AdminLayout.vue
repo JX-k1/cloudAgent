@@ -2,7 +2,6 @@
 import { computed, getCurrentInstance, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useAuthStore } from "@/stores/auth";
-import { useAdminStore } from "@/stores/admin";
 import { useThemeStore } from "@/stores/theme";
 import PlatformBrand from "@/components/PlatformBrand.vue";
 import UserMenu from "@/components/UserMenu.vue";
@@ -23,7 +22,6 @@ if (instance) {
 }
 
 const auth = useAuthStore();
-const admin = useAdminStore();
 const theme = useThemeStore();
 const router = useRouter();
 const route = useRoute();
@@ -68,8 +66,8 @@ const navItems: AdminNavItem[] = [
       { id: "conversations", label: "会话管理", icon: "🗂" },
       { id: "recommended-questions", label: "推荐问题", icon: "💡" },
       { id: "feedback", label: "反馈管理", icon: "👍" },
-      { id: "coding-tasks", label: "AI 编程任务", icon: "⚙" },
-      { id: "interactions", label: "交互记录", icon: "📡" },
+      // AI 编程任务与交互记录已合并：一个页面两个标签
+      { id: "tasks", label: "任务与交互", icon: "⚙" },
     ],
   },
   {
@@ -83,28 +81,17 @@ const navItems: AdminNavItem[] = [
     ],
   },
   {
-    id: "grp-capability",
-    label: "能力与知识",
-    icon: "🧠",
-    children: [
-      { id: "module-chips", label: "模块/芯片", icon: "💾" },
-      { id: "cloud-services", label: "云服务", icon: "☁" },
-      { id: "capability-gaps", label: "能力缺口", icon: "⚠" },
-      { id: "capability-settings", label: "目录设置", icon: "⚙" },
-      { id: "knowledge-tools", label: "知识与工具", icon: "📖" },
-    ],
-  },
-  {
     id: "grp-platform",
     label: "平台运维",
     icon: "🛠",
     children: [
-      { id: "sites", label: "站点管理", icon: "🌐" },
-      { id: "nodes", label: "节点管理", icon: "🖧" },
+      { id: "sf-bindings", label: "SF 执行后端", icon: "🏭" },
       { id: "model-settings", label: "模型配置", icon: "🤖" },
       { id: "model-usage", label: "模型用量", icon: "📊" },
       { id: "software-settings", label: "软件固件配置", icon: "🔊" },
-      { id: "sms-settings", label: "短信配置", icon: "✉" },
+      // 能力/知识统一以文档站为准：这里只保留文档站 MCP 接入配置
+      { id: "knowledge-tools", label: "知识与工具", icon: "📖" },
+      // 短信配置已并入「平台设置」，不再单独占一个菜单项
       { id: "platform-settings", label: "平台设置", icon: "🏷" },
       { id: "version-updates", label: "版本更新", icon: "🚀" },
     ],
@@ -156,15 +143,7 @@ function switchTab(id: string) {
   router.push({ name: `admin-${id}` });
 }
 
-function onSiteChange() {
-  /* reactive through store */
-}
-
 onMounted(async () => {
-  if (!auth.token) {
-    router.replace({ name: "admin-login" });
-    return;
-  }
   try {
     await auth.loadMe();
     if (!auth.isAdmin) {
@@ -172,7 +151,6 @@ onMounted(async () => {
       router.replace({ name: "admin-login" });
       return;
     }
-    await admin.loadSites();
   } catch {
     auth.clear();
     router.replace({ name: "admin-login" });
@@ -235,13 +213,6 @@ onMounted(async () => {
         <div class="sidebar-footer">
           <div class="actions">
             <button class="sidebar-home-btn" @click="router.push({ name: 'home' })">← 返回首页</button>
-          </div>
-          <div class="site-row">
-            <span>站点</span>
-            <select v-model="admin.selectedSiteId" @change="onSiteChange">
-              <option :value="null">默认</option>
-              <option v-for="s in admin.sites" :key="s.id" :value="s.id">{{ s.name }}</option>
-            </select>
           </div>
           <UserMenu variant="admin" hide-admin :logout-to="{ name: 'admin-login' }" />
         </div>

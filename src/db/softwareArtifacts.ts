@@ -1,14 +1,14 @@
-// 软件固件产物表：目前只存「产品版本 JSON」，用于在产品 → 软件固件里列出并下载。
+// 软件产物表：产品版本 JSON 与「协议文档」等本服务自己落盘、可鉴权下载的文件。
 //
 // 与 tasks.firmware_link 的分工：
 //   * firmware_link 是厂商平台上的固件下载地址（在线链）；
-//   * software_artifacts 是本服务自己落盘、可鉴权下载的文件（产品版本 JSON）。
+//   * software_artifacts 是本服务自己落盘、可鉴权下载的文件（产品版本 JSON / 协议文档）。
 
 import type { RowDataPacket } from "mysql2";
 
 import { getPool } from "./connection";
 
-export type SoftwareArtifactKind = "product_json";
+export type SoftwareArtifactKind = "product_json" | "doc" | "doc_csv" | "doc_manual";
 
 export interface SoftwareArtifactRow {
   id: number;
@@ -68,4 +68,33 @@ export async function getSoftwareArtifactByTask(
     [taskId, kind],
   );
   return (rows[0] as SoftwareArtifactRow) ?? null;
+}
+
+/**
+ * 找「最近一份产品版本 JSON」：先看当前会话，再退到同一产品下的其它会话。
+ * 文档任务要用它作为唯一数据源（远端执行器拿不到本地 JSON）。
+ */
+export async function findLatestProductJsonArtifact(input: {
+  userId: number;
+  conversationId: number;
+  productId?: number | null;
+}): Promise<SoftwareArtifactRow | null> {
+  const [sameConversation] = await getPool().execute<RowDataPacket[]>(
+    `SELECT * FROM software_artifacts
+      WHERE user_id = ? AND conversation_id = ? AND kind = 'product_json'
+      ORDER BY created_at DESC, id DESC
+      LIMIT 1`,
+    [input.userId, input.conversationId],
+  );
+  if (sameConversation[0]) return sameConversation[0] as SoftwareArtifactRow;
+  if (!input.productId) return null;
+  const [sameProduct] = await getPool().execute<RowDataPacket[]>(
+    `SELECT s.* FROM software_artifacts s
+       JOIN conversations c ON c.id = s.conversation_id
+      WHERE s.user_id = ? AND c.product_id = ? AND s.kind = 'product_json'
+      ORDER BY s.created_at DESC, s.id DESC
+      LIMIT 1`,
+    [input.userId, input.productId],
+  );
+  return (sameProduct[0] as SoftwareArtifactRow) ?? null;
 }

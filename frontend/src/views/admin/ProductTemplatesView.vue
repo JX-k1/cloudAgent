@@ -14,10 +14,9 @@ import {
   updateProductTemplate,
   type ProductTemplateInput,
 } from "@/api/productTemplates";
-import { listModuleChips } from "@/api/moduleChips";
 import { errMsg } from "@/api/client";
 import TemplateWizard from "@/components/TemplateWizard.vue";
-import type { ModuleChip, ProductTemplate } from "@/types";
+import type { ProductTemplate } from "@/types";
 
 interface TemplateForm {
   name: string;
@@ -39,13 +38,11 @@ interface TemplateForm {
   referenceMode: "ai" | "kicad_project";
   description: string;
   prompt: string;
-  moduleChipId: number | null;
   sortOrder: number;
   enabled: boolean;
 }
 
 const list = ref<ProductTemplate[]>([]);
-const chips = ref<ModuleChip[]>([]);
 const loading = ref(false);
 const dialogVisible = ref(false);
 const editingId = ref<number | null>(null);
@@ -203,7 +200,6 @@ function emptyForm(): TemplateForm {
     referenceMode: "ai",
     description: "",
     prompt: "",
-    moduleChipId: null,
     sortOrder: maxSort + 10,
     enabled: true,
   };
@@ -212,12 +208,8 @@ function emptyForm(): TemplateForm {
 async function load() {
   loading.value = true;
   try {
-    const [templates, chipList] = await Promise.all([
-      listAllProductTemplates(),
-      listModuleChips(),
-    ]);
+    const templates = await listAllProductTemplates();
     list.value = templates;
-    chips.value = chipList;
   } catch (e) {
     ElMessage.error(errMsg(e));
   } finally {
@@ -290,7 +282,6 @@ function toTemplateInput(item: ProductTemplate): ProductTemplateInput {
     author: item.author ?? null,
     demoProductId: item.demo_product_id ?? null,
     prompt: item.prompt,
-    moduleChipId: item.module_chip_id,
     sortOrder: nextSortOrder(),
     enabled: false,
   };
@@ -457,7 +448,6 @@ async function save() {
       referenceMode: form.value.referenceMode,
       description: form.value.description.trim() || null,
       prompt,
-      moduleChipId: form.value.moduleChipId,
       sortOrder: form.value.sortOrder,
       enabled: form.value.enabled,
     };
@@ -509,11 +499,6 @@ async function move(item: ProductTemplate, index: number, delta: -1 | 1) {
   } catch (e) {
     ElMessage.error(errMsg(e));
   }
-}
-
-function chipLabel(item: ProductTemplate): string {
-  if (item.module_chip_name) return item.module_chip_name;
-  return "让 AI 推荐";
 }
 
 function scopeLabel(value: string | null | undefined): string {
@@ -630,7 +615,7 @@ onMounted(load);
       :closable="false"
       show-icon
       style="margin-bottom: 14px"
-      title="首页「从模板开始」区域会展示这里启用的模板；模板中的需求描述和推荐芯片会带入产品输入框。排序值越小越靠前。"
+      title="首页「从模板开始」区域会展示这里启用的模板；模板中的需求描述会带入产品输入框。排序值越小越靠前。"
     />
 
     <div class="template-stats">
@@ -743,12 +728,6 @@ onMounted(load);
           <el-tag size="small" :type="row.reference_mode === 'kicad_project' ? 'warning' : 'info'">
             {{ row.reference_mode === "kicad_project" ? "本地 KiCad" : "AI 生成" }}
           </el-tag>
-        </template>
-      </el-table-column>
-
-      <el-table-column label="推荐芯片" width="150">
-        <template #default="{ row }">
-          <span :class="{ muted: !row.module_chip_name }">{{ chipLabel(row) }}</span>
         </template>
       </el-table-column>
 
@@ -984,24 +963,6 @@ onMounted(load);
             <el-option label="草稿" value="draft" />
             <el-option label="已下架" value="deprecated" />
           </el-select>
-        </el-form-item>
-
-        <el-form-item label="推荐芯片">
-          <el-select
-            v-model="form.moduleChipId"
-            clearable
-            filterable
-            placeholder="不指定，让 AI 推荐"
-            style="width: 100%"
-          >
-            <el-option
-              v-for="chip in chips"
-              :key="chip.id"
-              :label="`${chip.type === 'chip' ? '💾' : '📦'} ${chip.name}`"
-              :value="chip.id"
-            />
-          </el-select>
-          <div class="form-hint">模板带入产品输入框时会同时选中该芯片。</div>
         </el-form-item>
 
         <el-form-item label="排序">

@@ -1,0 +1,347 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1690" viewBox="0 0 2000 1690">
+<title>远端执行器SF架构图</title>
+<defs><marker id="arrow-gray" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M 0 0.8 L 9 5 L 0 9.2 z" fill="#64748B"/></marker><marker id="arrow-indigo" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M 0 0.8 L 9 5 L 0 9.2 z" fill="#4F46E5"/></marker><marker id="arrow-blue" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M 0 0.8 L 9 5 L 0 9.2 z" fill="#2563EB"/></marker><marker id="arrow-cyan" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M 0 0.8 L 9 5 L 0 9.2 z" fill="#0891B2"/></marker><marker id="arrow-teal" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M 0 0.8 L 9 5 L 0 9.2 z" fill="#0D9488"/></marker><marker id="arrow-violet" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M 0 0.8 L 9 5 L 0 9.2 z" fill="#7C3AED"/></marker><marker id="arrow-amber" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M 0 0.8 L 9 5 L 0 9.2 z" fill="#D97706"/></marker><marker id="arrow-green" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M 0 0.8 L 9 5 L 0 9.2 z" fill="#16A34A"/></marker><marker id="arrow-rose" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M 0 0.8 L 9 5 L 0 9.2 z" fill="#E11D48"/></marker><filter id="shadow" x="-8%" y="-12%" width="116%" height="140%"><feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0F172A" flood-opacity="0.08"/></filter></defs>
+<rect x="0.0" y="0.0" width="2000.0" height="1690.0" rx="0" fill="#F3F6FB"/>
+<rect x="0.0" y="0.0" width="2000.0" height="132.0" rx="0" fill="#F8FAFF"/>
+<line x1="56.0" y1="132.0" x2="1944.0" y2="132.0" stroke="#DCE5F2" stroke-width="2" stroke-linecap="round"/>
+<text x="58.0" y="46.0" font-size="17" fill="#6366F1" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700" letter-spacing="2">CLOUD AGENT  /  ARCHITECTURE 03</text>
+<text x="56.0" y="91.0" font-size="43" fill="#0F172A" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">远端执行器（SF）架构图</text>
+<text x="58.0" y="121.0" font-size="20" fill="#64748B" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">Cloud Agent × Software Factory｜本地负责派发、投影与人工闸门；平台是执行、代码与产物的事实源</text>
+<rect x="1512.0" y="48.0" width="432.0" height="38.0" rx="19.0" fill="#F0ECFF" stroke="#D8CCFF" stroke-width="1.2"/>
+<text x="1728.0" y="72.6" font-size="16" fill="#5B21B6" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700" text-anchor="middle">现行实现 · plan 主路径 / assign 轻量路径</text>
+<rect x="56.0" y="150.0" width="1888.0" height="430.0" rx="24" fill="#F5F7FF" stroke="#C7D2FE" stroke-width="2"/>
+<rect x="82.0" y="166.0" width="48.0" height="30.0" rx="15" fill="#4F46E5"/>
+<text x="106.0" y="187.0" font-size="16" fill="#FFFFFF" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700" text-anchor="middle">01</text>
+<text x="140.0" y="189.0" font-size="25" fill="#3730A3" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">派发链路</text>
+<text x="84.0" y="226.0" font-size="17" fill="#64748B" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">确认 → 本地预建 → 远端派发</text>
+<text x="84.0" y="251.0" font-size="17" fill="#64748B" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">先落 tasks，再调 SF</text>
+<rect x="296.0" y="168.0" width="430.0" height="124.0" rx="15" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.6" filter="url(#shadow)"/>
+<rect x="314.0" y="168.0" width="56.0" height="4.0" rx="2" fill="#2563EB"/>
+<text x="314.0" y="195.0" font-size="20" fill="#1E40AF" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">① 确认与本地任务预建</text>
+<circle cx="319.0" cy="216.2" r="2.8" fill="#2563EB"/>
+<text x="331.0" y="221.0" font-size="15.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">POST /api/chat · confirm → runRemoteBrief</text>
+<circle cx="319.0" cy="236.7" r="2.8" fill="#2563EB"/>
+<text x="331.0" y="241.5" font-size="15.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">先落 tasks：task_id=sf+uuid，executor=sf</text>
+<circle cx="319.0" cy="257.2" r="2.8" fill="#2563EB"/>
+<text x="331.0" y="262.0" font-size="15.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">单用户已有运行中任务 → 拒绝确认；建任务流</text>
+<circle cx="319.0" cy="277.7" r="2.8" fill="#2563EB"/>
+<text x="331.0" y="282.5" font-size="15.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">再派发（sf_task_links 外键依赖 tasks）</text>
+<rect x="296.0" y="302.0" width="430.0" height="150.0" rx="15" fill="#FFFFFF" stroke="#C7D2FE" stroke-width="1.6" filter="url(#shadow)"/>
+<rect x="314.0" y="302.0" width="56.0" height="4.0" rx="2" fill="#4F46E5"/>
+<text x="314.0" y="330.0" font-size="20" fill="#3730A3" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">② 派发编排 · SfProvider.dispatch</text>
+<circle cx="319.0" cy="352.2" r="2.8" fill="#4F46E5"/>
+<text x="331.0" y="357.0" font-size="15.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">startRemoteTask(ctx) → buildSfBrief + projectId</text>
+<circle cx="319.0" cy="372.7" r="2.8" fill="#4F46E5"/>
+<text x="331.0" y="377.5" font-size="15.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">ensureBinding → plan / assign → 写任务映射</text>
+<circle cx="319.0" cy="393.2" r="2.8" fill="#4F46E5"/>
+<text x="331.0" y="398.0" font-size="15.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">plan（默认）：ensureForeman → 建计划 → /start</text>
+<circle cx="319.0" cy="413.7" r="2.8" fill="#4F46E5"/>
+<text x="331.0" y="418.5" font-size="15.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">assign（轻量）：选实施 Agent → POST /web/tasks</text>
+<circle cx="319.0" cy="434.2" r="2.8" fill="#4F46E5"/>
+<text x="331.0" y="439.0" font-size="15.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">sf_task_links 保存 plan_id / issue_id / run ids</text>
+<rect x="296.0" y="462.0" width="430.0" height="106.0" rx="15" fill="#F8FDFE" stroke="#A5F3FC" stroke-width="1.6" filter="url(#shadow)"/>
+<rect x="314.0" y="462.0" width="56.0" height="4.0" rx="2" fill="#0891B2"/>
+<text x="314.0" y="489.0" font-size="19" fill="#155E75" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">③ 凭据、绑定与调用约定</text>
+<circle cx="319.0" cy="509.4" r="2.8" fill="#0891B2"/>
+<text x="331.0" y="514.0" font-size="14.7" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">用户 ↔ SF 工作区：ca-user-&lt;id&gt;；sfu_ 密文入库</text>
+<circle cx="319.0" cy="528.6" r="2.8" fill="#0891B2"/>
+<text x="331.0" y="533.2" font-size="14.7" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">sfp_ + ingress：开通 / 收件箱；密钥只读文件挂载</text>
+<circle cx="319.0" cy="547.8" r="2.8" fill="#0891B2"/>
+<text x="331.0" y="552.4" font-size="14.7" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">sfu_ + x-project-id 调 /web/*；requestId 幂等</text>
+<rect x="746.0" y="168.0" width="430.0" height="398.0" rx="16" fill="#F8FBFF" stroke="#93C5FD" stroke-width="1.6" filter="url(#shadow)"/>
+<text x="764.0" y="197.0" font-size="20" fill="#1E40AF" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">SF 控制面调用（HTTPS）</text>
+<rect x="1102.0" y="180.0" width="56.0" height="24.0" rx="12.0" fill="#E6FAFC" stroke="#A5F3FC" stroke-width="1.2"/>
+<text x="1130.0" y="196.2" font-size="12" fill="#155E75" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700" text-anchor="middle">HTTPS</text>
+<text x="764.0" y="221.0" font-size="14.3" fill="#64748B" font-family="'Cascadia Mono','Consolas','Microsoft YaHei',monospace">sfu_ · x-project-id · requestId</text>
+<rect x="762.0" y="230.0" width="398.0" height="180.0" rx="11" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.3" filter="url(#shadow)"/>
+<text x="776.0" y="255.0" font-size="18" fill="#1E40AF" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">plan · 交付计划（默认）</text>
+<text x="776.0" y="280.0" font-size="14.3" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">ensureForeman：project_map → GET /web/projects</text>
+<text x="776.0" y="301.0" font-size="14.3" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">  → 缺 intakeAgentId 时 MCP initialize_project</text>
+<text x="776.0" y="322.0" font-size="14.3" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">POST /web/delivery-plans → proposed</text>
+<text x="776.0" y="343.0" font-size="14.3" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">POST .../:id/start → 同事务派 foreman</text>
+<text x="776.0" y="364.0" font-size="14.3" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">→ coordinatorRunId；写 sf_task_links(plan_id)</text>
+<rect x="762.0" y="420.0" width="398.0" height="106.0" rx="11" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.3" filter="url(#shadow)"/>
+<text x="776.0" y="444.0" font-size="17.2" fill="#1E40AF" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">assign · 单任务直指派</text>
+<text x="778.0" y="466.0" font-size="14.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">resolveCollabAgent → POST /web/tasks</text>
+<text x="778.0" y="484.7" font-size="14.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">body：title / goal / agentId / start:true</text>
+<text x="778.0" y="503.4" font-size="14.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">→ issueId / runId；写 sf_task_links(issue_id)</text>
+<text x="764.0" y="552.0" font-size="14.2" fill="#64748B" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">GET 或带 requestId 的写操作可重试（408 / 429 / 5xx）</text>
+<rect x="1196.0" y="168.0" width="724.0" height="398.0" rx="16" fill="#FAF8FF" stroke="#D8CCFF" stroke-width="1.6" filter="url(#shadow)"/>
+<text x="1214.0" y="197.0" font-size="20" fill="#5B21B6" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">Software Factory 平台（远端事实源）</text>
+<rect x="1818.0" y="180.0" width="84.0" height="24.0" rx="12.0" fill="#F0ECFF" stroke="#D8CCFF" stroke-width="1.2"/>
+<text x="1860.0" y="196.2" font-size="12" fill="#5B21B6" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700" text-anchor="middle">platform</text>
+<rect x="1212.0" y="230.0" width="692.0" height="216.0" rx="13" fill="#F1ECFF" stroke="#D8CCFF" stroke-width="1.3"/>
+<text x="1226.0" y="255.0" font-size="18" fill="#5B21B6" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">plan · 交付计划编排</text>
+<rect x="1224.0" y="268.0" width="158.0" height="96.0" rx="10" fill="#FFFFFF" stroke="#D8CCFF" stroke-width="1.2" filter="url(#shadow)"/>
+<text x="1234.0" y="291.0" font-size="16.2" fill="#4C1D95" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">项目总指挥</text>
+<text x="1234.0" y="313.0" font-size="13.2" fill="#6D5A8C" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">foreman</text>
+<text x="1234.0" y="330.5" font-size="13.2" fill="#6D5A8C" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">coordinate_plan</text>
+<text x="1234.0" y="348.0" font-size="13.2" fill="#6D5A8C" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">拆解波次 / 依赖</text>
+<line x1="1383.0" y1="316.0" x2="1393.0" y2="316.0" stroke="#7C3AED" stroke-width="2.2" stroke-linecap="round"/>
+<path d="M 1392.99 316.00 L 1393.00 316.00" fill="none" stroke="#7C3AED" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-violet)"/>
+<rect x="1394.0" y="268.0" width="158.0" height="96.0" rx="10" fill="#FFFFFF" stroke="#D8CCFF" stroke-width="1.2" filter="url(#shadow)"/>
+<text x="1404.0" y="291.0" font-size="16.2" fill="#4C1D95" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">实施 Agent</text>
+<text x="1404.0" y="313.0" font-size="13.2" fill="#6D5A8C" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">按波次执行</text>
+<text x="1404.0" y="330.5" font-size="13.2" fill="#6D5A8C" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">产出代码提交</text>
+<line x1="1553.0" y1="316.0" x2="1563.0" y2="316.0" stroke="#7C3AED" stroke-width="2.2" stroke-linecap="round"/>
+<path d="M 1562.99 316.00 L 1563.00 316.00" fill="none" stroke="#7C3AED" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-violet)"/>
+<rect x="1564.0" y="268.0" width="158.0" height="96.0" rx="10" fill="#FFFFFF" stroke="#D8CCFF" stroke-width="1.2" filter="url(#shadow)"/>
+<text x="1574.0" y="291.0" font-size="16.2" fill="#4C1D95" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">独立审查</text>
+<text x="1574.0" y="313.0" font-size="13.2" fill="#6D5A8C" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">逐项审查</text>
+<text x="1574.0" y="330.5" font-size="13.2" fill="#6D5A8C" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">取舍 → 待裁决</text>
+<line x1="1723.0" y1="316.0" x2="1733.0" y2="316.0" stroke="#7C3AED" stroke-width="2.2" stroke-linecap="round"/>
+<path d="M 1732.99 316.00 L 1733.00 316.00" fill="none" stroke="#7C3AED" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-violet)"/>
+<rect x="1734.0" y="268.0" width="158.0" height="96.0" rx="10" fill="#FFFFFF" stroke="#D8CCFF" stroke-width="1.2" filter="url(#shadow)"/>
+<text x="1744.0" y="291.0" font-size="16.2" fill="#4C1D95" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">自动合流主干</text>
+<text x="1744.0" y="313.0" font-size="13.2" fill="#6D5A8C" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">ready 前已合并</text>
+<text x="1744.0" y="330.5" font-size="13.2" fill="#6D5A8C" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">git.mergedCommitSha</text>
+<text x="1226.0" y="398.0" font-size="14.2" fill="#5B3A8C" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">start 同事务入队 foreman；任务按 planPosition 推进；实施 / 审查 / 修复均计平台运行。</text>
+<text x="1226.0" y="420.0" font-size="14.2" fill="#5B3A8C" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">计划产物与 Git 证据（提交 / PR / mergedCommitSha）均由平台生成，ready 即已合流。</text>
+<rect x="1212.0" y="460.0" width="692.0" height="88.0" rx="13" fill="#F7F3FF" stroke="#D8CCFF" stroke-width="1.3"/>
+<text x="1226.0" y="484.0" font-size="17.2" fill="#5B21B6" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">assign · 单任务直指派</text>
+<text x="1226.0" y="507.0" font-size="14.3" fill="#5B3A8C" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">协作 Agent 执行 → in_review（待 merge_review）/ done；timeline + results + git 取证。</text>
+<text x="1226.0" y="527.0" font-size="14.3" fill="#5B3A8C" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">失败 / 取消 → failed；非计划任务可按模板能力调用 git_accept。</text>
+<text x="1214.0" y="552.0" font-size="14.0" fill="#64748B" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">平台侧推进：计划任务 → 波次实施 → 独立审查 → 自动合流；审批 / 反馈 / 验收由我方 API 触发。</text>
+<line x1="511.0" y1="292.0" x2="511.0" y2="302.0" stroke="#2563EB" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M 510.99 302.00 L 511.00 302.00" fill="none" stroke="#2563EB" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+<line x1="727.0" y1="366.0" x2="745.0" y2="366.0" stroke="#2563EB" stroke-width="2.7" stroke-linecap="round"/>
+<path d="M 744.99 366.00 L 745.00 366.00" fill="none" stroke="#2563EB" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+<line x1="1161.0" y1="320.0" x2="1211.0" y2="320.0" stroke="#7C3AED" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M 1210.99 320.00 L 1211.00 320.00" fill="none" stroke="#7C3AED" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-violet)"/>
+<line x1="1161.0" y1="498.0" x2="1211.0" y2="498.0" stroke="#7C3AED" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M 1210.99 498.00 L 1211.00 498.00" fill="none" stroke="#7C3AED" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-violet)"/>
+<rect x="56.0" y="610.0" width="1888.0" height="512.0" rx="24" fill="#F0FCF8" stroke="#A7E8D4" stroke-width="2"/>
+<rect x="82.0" y="626.0" width="48.0" height="30.0" rx="15" fill="#0D9488"/>
+<text x="106.0" y="647.0" font-size="16" fill="#FFFFFF" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700" text-anchor="middle">02</text>
+<text x="140.0" y="649.0" font-size="25" fill="#115E59" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">同步与投影</text>
+<text x="84.0" y="686.0" font-size="17" fill="#64748B" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">Inbox 唤醒 + 定时轮询</text>
+<text x="84.0" y="711.0" font-size="17" fill="#64748B" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">事实在平台，本地是投影</text>
+<rect x="296.0" y="630.0" width="356.0" height="236.0" rx="15" fill="#FFFFFF" stroke="#A5F3FC" stroke-width="1.5" filter="url(#shadow)"/>
+<rect x="314.0" y="630.0" width="56.0" height="4.0" rx="2" fill="#0891B2"/>
+<text x="314.0" y="661.0" font-size="20" fill="#155E75" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">集成收件箱通知流</text>
+<rect x="586.0" y="642.0" width="48.0" height="24.0" rx="12.0" fill="#E6FAFC" stroke="#A5F3FC" stroke-width="1.2"/>
+<text x="610.0" y="658.2" font-size="12" fill="#155E75" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700" text-anchor="middle">WSS</text>
+<circle cx="319.0" cy="684.3" r="2.8" fill="#0891B2"/>
+<text x="331.0" y="689.0" font-size="15.3" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">一条 wss 连接：/web/ws；sfp_ + ingress</text>
+<circle cx="319.0" cy="707.3" r="2.8" fill="#0891B2"/>
+<text x="331.0" y="712.0" font-size="15.3" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">hello.stream 必须为 inbox，否则断开</text>
+<circle cx="319.0" cy="730.3" r="2.8" fill="#0891B2"/>
+<text x="331.0" y="735.0" font-size="15.3" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">notification.created：eventId 去重</text>
+<circle cx="319.0" cy="753.3" r="2.8" fill="#0891B2"/>
+<text x="331.0" y="758.0" font-size="15.3" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">importance=low → 只留痕，不触发轮询</text>
+<circle cx="319.0" cy="776.3" r="2.8" fill="#0891B2"/>
+<text x="331.0" y="781.0" font-size="15.3" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">断线退避重连；close 4001 停止重连</text>
+<circle cx="319.0" cy="799.3" r="2.8" fill="#0891B2"/>
+<text x="331.0" y="804.0" font-size="15.3" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">按 customer / planId / issueId 寻找本地任务</text>
+<circle cx="319.0" cy="822.3" r="2.8" fill="#0891B2"/>
+<text x="331.0" y="827.0" font-size="15.3" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">只是“去拉状态”的闹钟，不是事实源</text>
+<rect x="296.0" y="880.0" width="356.0" height="222.0" rx="15" fill="#FFFFFF" stroke="#A7E8D4" stroke-width="1.5" filter="url(#shadow)"/>
+<rect x="314.0" y="880.0" width="56.0" height="4.0" rx="2" fill="#0D9488"/>
+<text x="314.0" y="911.0" font-size="19" fill="#115E59" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">定时轮询器 · startSfPoller</text>
+<circle cx="319.0" cy="934.3" r="2.8" fill="#0D9488"/>
+<text x="331.0" y="939.0" font-size="15.2" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">间隔 5 s + jitter（≤1.5 s）；单飞 tick</text>
+<circle cx="319.0" cy="957.3" r="2.8" fill="#0D9488"/>
+<text x="331.0" y="962.0" font-size="15.2" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">每轮最多 50 条，4 路并发</text>
+<circle cx="319.0" cy="980.3" r="2.8" fill="#0D9488"/>
+<text x="331.0" y="985.0" font-size="15.2" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">claimSfPoll(taskId, 60 s) 多实例互斥</text>
+<circle cx="319.0" cy="1003.3" r="2.8" fill="#0D9488"/>
+<text x="331.0" y="1008.0" font-size="15.2" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">启动先对账活跃链接（最多 200 条）</text>
+<circle cx="319.0" cy="1026.3" r="2.8" fill="#0D9488"/>
+<text x="331.0" y="1031.0" font-size="15.2" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">收件箱 → pollUserOnce / pollSfLinkOnce</text>
+<circle cx="319.0" cy="1049.3" r="2.8" fill="#0D9488"/>
+<text x="331.0" y="1054.0" font-size="15.2" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">与定时任务共用 pollOne → 映射 → 终态</text>
+<rect x="670.0" y="630.0" width="338.0" height="236.0" rx="15" fill="#FFFFFF" stroke="#A5F3FC" stroke-width="1.5" filter="url(#shadow)"/>
+<rect x="688.0" y="630.0" width="56.0" height="4.0" rx="2" fill="#0891B2"/>
+<text x="688.0" y="661.0" font-size="19" fill="#155E75" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">归位 → 定向唤醒</text>
+<text x="686.0" y="689.0" font-size="13.4" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">① customer.externalCustomerId：ca-user-&lt;id&gt;</text>
+<text x="686.0" y="712.0" font-size="13.4" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">    → userId → pollUserOnce(userId)</text>
+<text x="686.0" y="735.0" font-size="13.4" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">② planId → 按 plan_id 映射 → pollSfLinkOnce</text>
+<text x="686.0" y="758.0" font-size="13.4" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">③ issueId → 按 issue_id 映射 → pollSfLinkOnce</text>
+<text x="686.0" y="781.0" font-size="13.4" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">④ 仍未命中 → 限频 5 s → wakeSfPollNow</text>
+<rect x="684.0" y="811.0" width="310.0" height="40.0" rx="9" fill="#ECFEFF" stroke="#A5F3FC" stroke-width="1.1"/>
+<text x="696.0" y="828.0" font-size="14.0" fill="#155E75" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">通知只负责触发；REST 查询结果</text>
+<text x="696.0" y="844.0" font-size="14.0" fill="#155E75" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">才可写入本地状态。</text>
+<rect x="670.0" y="880.0" width="338.0" height="92.0" rx="15" fill="#FFFFFF" stroke="#A5F3FC" stroke-width="1.5" filter="url(#shadow)"/>
+<text x="686.0" y="907.0" font-size="17.2" fill="#155E75" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">通知入库与去重</text>
+<text x="686.0" y="931.0" font-size="13.7" fill="#475569" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">每条通知写 interaction_logs（eventId / seq）</text>
+<text x="686.0" y="949.0" font-size="13.7" fill="#475569" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">seenEventIds 去重；low 只留痕不唤醒</text>
+<rect x="1026.0" y="630.0" width="458.0" height="472.0" rx="15" fill="#FFFFFF" stroke="#A7E8D4" stroke-width="1.5" filter="url(#shadow)"/>
+<rect x="1044.0" y="630.0" width="56.0" height="4.0" rx="2" fill="#0D9488"/>
+<text x="1044.0" y="661.0" font-size="19" fill="#115E59" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">Poller · 读取远端事实并映射</text>
+<text x="1044.0" y="683.0" font-size="13.6" fill="#64748B" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">tickOne → claimSfPoll → pollOne → pollPlan / pollCollab</text>
+<rect x="1040.0" y="696.0" width="430.0" height="166.0" rx="11" fill="#F2FBFC" stroke="#A5F3FC" stroke-width="1.2"/>
+<text x="1054.0" y="721.0" font-size="17" fill="#155E75" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">plan：交付计划为主路径</text>
+<circle cx="1057.0" cy="739.7" r="2.8" fill="#0D9488"/>
+<text x="1069.0" y="744.0" font-size="13.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">GET /web/delivery-plans/:id → 状态 / 总指挥 / git / 待办</text>
+<circle cx="1057.0" cy="761.9" r="2.8" fill="#0D9488"/>
+<text x="1069.0" y="766.2" font-size="13.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">GET .../:id/delivery → 计划内任务 + artifacts</text>
+<circle cx="1057.0" cy="784.1" r="2.8" fill="#0D9488"/>
+<text x="1069.0" y="788.4" font-size="13.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">diffPlanTasks → 新任务 / 状态跃迁 → 阶段帧</text>
+<circle cx="1057.0" cy="806.3" r="2.8" fill="#0D9488"/>
+<text x="1069.0" y="810.6" font-size="13.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">mapPlanStatus → 待办 / running / completed / failed</text>
+<circle cx="1057.0" cy="828.5" r="2.8" fill="#0D9488"/>
+<text x="1069.0" y="832.8" font-size="13.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">detectStalledCoordinator → plan_stalled 待办</text>
+<rect x="1040.0" y="872.0" width="430.0" height="106.0" rx="11" fill="#F2FBFC" stroke="#A5F3FC" stroke-width="1.2"/>
+<text x="1054.0" y="895.0" font-size="17" fill="#155E75" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">assign：轻量任务路径</text>
+<circle cx="1057.0" cy="911.8" r="2.8" fill="#0D9488"/>
+<text x="1069.0" y="916.0" font-size="13.4" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">GET /web/tasks/:id → statusKey / latestRun / git</text>
+<circle cx="1057.0" cy="929.0" r="2.8" fill="#0D9488"/>
+<text x="1069.0" y="933.2" font-size="13.4" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">GET .../timeline → event_seq 增量 → 阶段</text>
+<circle cx="1057.0" cy="946.2" r="2.8" fill="#0D9488"/>
+<text x="1069.0" y="950.4" font-size="13.4" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">GET .../results → 结果摘要</text>
+<circle cx="1057.0" cy="963.4" r="2.8" fill="#0D9488"/>
+<text x="1069.0" y="967.6" font-size="13.4" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">失败时 latestRun.outputSummary 兜底</text>
+<rect x="1040.0" y="984.0" width="430.0" height="106.0" rx="11" fill="#F8FAFC" stroke="#D7E0EC" stroke-width="1.2"/>
+<text x="1054.0" y="1006.0" font-size="16.2" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">映射结果 → 待办或终态</text>
+<circle cx="1057.0" cy="1022.9" r="2.8" fill="#475569"/>
+<text x="1069.0" y="1027.0" font-size="13.1" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">阶段：pushPhaseToStream；待办：action_required</text>
+<circle cx="1057.0" cy="1038.9" r="2.8" fill="#475569"/>
+<text x="1069.0" y="1043.0" font-size="13.1" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">onAction：pending_action + poll_state=paused</text>
+<circle cx="1057.0" cy="1054.9" r="2.8" fill="#475569"/>
+<text x="1069.0" y="1059.0" font-size="13.1" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">        + pauseTaskTimeout；clearAction → 恢复透明超时</text>
+<circle cx="1057.0" cy="1070.9" r="2.8" fill="#475569"/>
+<text x="1069.0" y="1075.0" font-size="13.1" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">finalize：任务流完成 / 落库 / 映射 done / 回写简报</text>
+<rect x="1502.0" y="630.0" width="418.0" height="472.0" rx="15" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.5" filter="url(#shadow)"/>
+<rect x="1520.0" y="630.0" width="56.0" height="4.0" rx="2" fill="#2563EB"/>
+<text x="1520.0" y="661.0" font-size="19" fill="#1E40AF" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">本地投影与 SSE 回传</text>
+<text x="1520.0" y="683.0" font-size="13.6" fill="#64748B" font-family="'Cascadia Mono','Consolas','Microsoft YaHei',monospace">tasks + sf_task_links + requirement_briefs</text>
+<rect x="1516.0" y="696.0" width="390.0" height="124.0" rx="11" fill="#F5F9FF" stroke="#BFDBFE" stroke-width="1.2"/>
+<text x="1530.0" y="720.0" font-size="17" fill="#1E40AF" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">MySQL · 本地投影</text>
+<circle cx="1533.0" cy="737.7" r="2.8" fill="#2563EB"/>
+<text x="1545.0" y="742.0" font-size="13.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">tasks：status / phases / result / firmware_link</text>
+<circle cx="1533.0" cy="754.3" r="2.8" fill="#2563EB"/>
+<text x="1545.0" y="758.6" font-size="13.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">sf_task_links：plan_id / issue_id / external_run_id</text>
+<circle cx="1533.0" cy="770.9" r="2.8" fill="#2563EB"/>
+<text x="1545.0" y="775.2" font-size="13.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">  event_seq / poll_state</text>
+<circle cx="1533.0" cy="787.5" r="2.8" fill="#2563EB"/>
+<text x="1545.0" y="791.8" font-size="13.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">  pending_action / pending_payload</text>
+<circle cx="1533.0" cy="804.1" r="2.8" fill="#2563EB"/>
+<text x="1545.0" y="808.4" font-size="13.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">requirement_briefs.execution_status</text>
+<rect x="1516.0" y="830.0" width="390.0" height="136.0" rx="11" fill="#F5F9FF" stroke="#BFDBFE" stroke-width="1.2"/>
+<text x="1530.0" y="854.0" font-size="17" fill="#1E40AF" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">SSE · 实时与刷新恢复</text>
+<circle cx="1533.0" cy="871.7" r="2.8" fill="#2563EB"/>
+<text x="1545.0" y="876.0" font-size="13.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">推送 {phase} / {action_required} / 终态帧</text>
+<circle cx="1533.0" cy="891.9" r="2.8" fill="#2563EB"/>
+<text x="1545.0" y="896.2" font-size="13.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">live：completeTaskStream / failTaskStream</text>
+<circle cx="1533.0" cy="912.1" r="2.8" fill="#2563EB"/>
+<text x="1545.0" y="916.4" font-size="13.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">无内存流且远端活跃 → 先 pollSfLinkOnce 对账</text>
+<circle cx="1533.0" cy="932.3" r="2.8" fill="#2563EB"/>
+<text x="1545.0" y="936.6" font-size="13.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">刷新：GET /api/tasks/:id/stream 回放落库 phases</text>
+<rect x="1516.0" y="976.0" width="390.0" height="110.0" rx="11" fill="#F8FAFC" stroke="#D7E0EC" stroke-width="1.2"/>
+<text x="1530.0" y="1000.0" font-size="17" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">finalize · 终态收口</text>
+<circle cx="1533.0" cy="1017.7" r="2.8" fill="#475569"/>
+<text x="1545.0" y="1022.0" font-size="13.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">写 tasks 终态；markSfLinkDone</text>
+<circle cx="1533.0" cy="1037.2" r="2.8" fill="#475569"/>
+<text x="1545.0" y="1041.5" font-size="13.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">无 live SSE → persistTaskTerminal + 对话补消息</text>
+<circle cx="1533.0" cy="1056.7" r="2.8" fill="#475569"/>
+<text x="1545.0" y="1061.0" font-size="13.8" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">syncBriefExecution → 需求简报执行状态回写</text>
+<line x1="653.0" y1="746.0" x2="669.0" y2="746.0" stroke="#0891B2" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M 668.99 746.00 L 669.00 746.00" fill="none" stroke="#0891B2" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-cyan)"/>
+<line x1="1009.0" y1="746.0" x2="1025.0" y2="746.0" stroke="#0D9488" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M 1024.99 746.00 L 1025.00 746.00" fill="none" stroke="#0D9488" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-teal)"/>
+<line x1="1485.0" y1="760.0" x2="1501.0" y2="760.0" stroke="#2563EB" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M 1500.99 760.00 L 1501.00 760.00" fill="none" stroke="#2563EB" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+<line x1="653.0" y1="1018.0" x2="1025.0" y2="1018.0" stroke="#0D9488" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="7 5"/>
+<path d="M 1024.99 1018.00 L 1025.00 1018.00" fill="none" stroke="#0D9488" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-teal)" stroke-dasharray="7 5"/>
+<rect x="752.5" y="1004.0" width="171.0" height="28.0" rx="14" fill="#E7FAF4" stroke="#A7E8D4" stroke-width="1.1"/>
+<text x="838.0" y="1022.7" font-size="13.5" fill="#115E59" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700" text-anchor="middle">定时 tick 直入 pollOne</text>
+<rect x="56.0" y="1152.0" width="1888.0" height="228.0" rx="24" fill="#FFF9F0" stroke="#FCD9A8" stroke-width="2"/>
+<rect x="82.0" y="1168.0" width="48.0" height="30.0" rx="15" fill="#D97706"/>
+<text x="106.0" y="1189.0" font-size="16" fill="#FFFFFF" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700" text-anchor="middle">03</text>
+<text x="140.0" y="1191.0" font-size="25" fill="#92400E" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">操作与交付</text>
+<text x="84.0" y="1228.0" font-size="17" fill="#64748B" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">待办回写 / 停止改需</text>
+<text x="84.0" y="1253.0" font-size="17" fill="#64748B" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">产物清单 / 代理下载</text>
+<rect x="296.0" y="1170.0" width="529.3" height="190.0" rx="15" fill="#FFFFFF" stroke="#FCD9A8" stroke-width="1.6" filter="url(#shadow)"/>
+<rect x="314.0" y="1170.0" width="56.0" height="4.0" rx="2" fill="#D97706"/>
+<text x="314.0" y="1203.0" font-size="19.2" fill="#92400E" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">人工待办回写 · TaskCard</text>
+<circle cx="317.0" cy="1228.3" r="2.8" fill="#D97706"/>
+<text x="329.0" y="1233.0" font-size="15.1" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">POST /api/tasks/:id/action → handleSfAction</text>
+<circle cx="317.0" cy="1250.3" r="2.8" fill="#D97706"/>
+<text x="329.0" y="1255.0" font-size="15.1" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">plan_accept → /accept · plan_feedback → /feedback</text>
+<circle cx="317.0" cy="1272.3" r="2.8" fill="#D97706"/>
+<text x="329.0" y="1277.0" font-size="15.1" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">plan_resume → /resume · plan_review → /review-decision</text>
+<circle cx="317.0" cy="1294.3" r="2.8" fill="#D97706"/>
+<text x="329.0" y="1299.0" font-size="15.1" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">plan_hil_authorize → /authorize-hil · sync_now → 立即同步</text>
+<circle cx="317.0" cy="1316.3" r="2.8" fill="#D97706"/>
+<text x="329.0" y="1321.0" font-size="15.1" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">git_accept 仅非计划任务；计划内由平台自动合流</text>
+<rect x="843.3" y="1170.0" width="529.3" height="190.0" rx="15" fill="#FFFFFF" stroke="#D8CCFF" stroke-width="1.6" filter="url(#shadow)"/>
+<rect x="861.3" y="1170.0" width="56.0" height="4.0" rx="2" fill="#7C3AED"/>
+<text x="861.3" y="1203.0" font-size="19.2" fill="#5B21B6" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">停止 / 改需求 · 只转交，不自动取消</text>
+<circle cx="864.3" cy="1228.3" r="2.8" fill="#7C3AED"/>
+<text x="876.3" y="1233.0" font-size="15.1" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">用户停止 / 改需求或管理员默认终止 → forwardToLeadAgent</text>
+<circle cx="864.3" cy="1250.3" r="2.8" fill="#7C3AED"/>
+<text x="876.3" y="1255.0" font-size="15.1" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">plan → MCP post_room_message（未 @ → 默认派给 foreman）</text>
+<circle cx="864.3" cy="1272.3" r="2.8" fill="#7C3AED"/>
+<text x="876.3" y="1277.0" font-size="15.1" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">assign → PATCH /web/tasks/:id {assigneeAgentId: lead}</text>
+<circle cx="864.3" cy="1294.3" r="2.8" fill="#7C3AED"/>
+<text x="876.3" y="1299.0" font-size="15.1" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">写 pending_action=forwarded_lead 与 pending_payload</text>
+<circle cx="864.3" cy="1316.3" r="2.8" fill="#7C3AED"/>
+<text x="876.3" y="1321.0" font-size="15.1" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">管理员显式 force → cancel：level=plan / run；409 转指引</text>
+<rect x="1390.7" y="1170.0" width="529.3" height="190.0" rx="15" fill="#FFFFFF" stroke="#A7E8D4" stroke-width="1.6" filter="url(#shadow)"/>
+<rect x="1408.7" y="1170.0" width="56.0" height="4.0" rx="2" fill="#0D9488"/>
+<text x="1408.7" y="1203.0" font-size="19.2" fill="#115E59" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">交付产物 · 读取与代下载</text>
+<circle cx="1411.7" cy="1228.3" r="2.8" fill="#0D9488"/>
+<text x="1423.7" y="1233.0" font-size="15.1" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">产品 / 任务页读平台 /delivery artifacts；短超时、缓存</text>
+<circle cx="1411.7" cy="1250.3" r="2.8" fill="#0D9488"/>
+<text x="1423.7" y="1255.0" font-size="15.1" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">listProductSfArtifacts：完成 SF 任务 ≤10、60 s 缓存</text>
+<circle cx="1411.7" cy="1272.3" r="2.8" fill="#0D9488"/>
+<text x="1423.7" y="1277.0" font-size="15.1" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">GET /api/tasks/:id/artifacts → 清单 + downloadUrl</text>
+<circle cx="1411.7" cy="1294.3" r="2.8" fill="#0D9488"/>
+<text x="1423.7" y="1299.0" font-size="15.1" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">GET .../artifacts/:artifactId/download → sfDownload(sfu_)</text>
+<circle cx="1411.7" cy="1316.3" r="2.8" fill="#0D9488"/>
+<text x="1423.7" y="1321.0" font-size="15.1" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">ready 前平台自动合流；accept 后 status=completed</text>
+<rect x="56.0" y="1410.0" width="1888.0" height="176.0" rx="24" fill="#F8FAFC" stroke="#D7E0EC" stroke-width="2"/>
+<rect x="82.0" y="1426.0" width="48.0" height="30.0" rx="15" fill="#475569"/>
+<text x="106.0" y="1447.0" font-size="16" fill="#FFFFFF" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700" text-anchor="middle">04</text>
+<text x="140.0" y="1449.0" font-size="25" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">横切约束</text>
+<text x="84.0" y="1486.0" font-size="17" fill="#64748B" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">配置 · 凭据 · 可靠性</text>
+<text x="84.0" y="1511.0" font-size="17" fill="#64748B" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">超时 · 审计 · 可观测</text>
+<rect x="296.0" y="1428.0" width="397.0" height="140.0" rx="13" fill="#FFFFFF" stroke="#D8CCFF" stroke-width="1.5" filter="url(#shadow)"/>
+<rect x="312.0" y="1428.0" width="50.0" height="4.0" rx="2" fill="#7C3AED"/>
+<text x="312.0" y="1458.0" font-size="18.2" fill="#5B21B6" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">配置与密钥</text>
+<circle cx="315.0" cy="1478.8" r="2.8" fill="#7C3AED"/>
+<text x="327.0" y="1483.0" font-size="13.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">SF_ENABLED（默认 0）· COLLAB_FLOW=plan / assign</text>
+<circle cx="315.0" cy="1500.0" r="2.8" fill="#7C3AED"/>
+<text x="327.0" y="1504.2" font-size="13.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">BUNDLE_TEMPLATE / INBOX_ENABLED / poll 参数</text>
+<circle cx="315.0" cy="1521.2" r="2.8" fill="#7C3AED"/>
+<text x="327.0" y="1525.4" font-size="13.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">sfp_ + ingress：平台开通、收件箱；只读挂载</text>
+<circle cx="315.0" cy="1542.4" r="2.8" fill="#7C3AED"/>
+<text x="327.0" y="1546.6" font-size="13.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">sfu_ 按用户 AES-256-GCM 密文入 sf_bindings</text>
+<rect x="705.0" y="1428.0" width="397.0" height="140.0" rx="13" fill="#FFFFFF" stroke="#A5F3FC" stroke-width="1.5" filter="url(#shadow)"/>
+<rect x="721.0" y="1428.0" width="50.0" height="4.0" rx="2" fill="#0891B2"/>
+<text x="721.0" y="1458.0" font-size="18.2" fill="#155E75" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">HTTP 可靠性与幂等</text>
+<circle cx="724.0" cy="1478.8" r="2.8" fill="#0891B2"/>
+<text x="736.0" y="1483.0" font-size="13.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">写操作带 requestId；GET 或带 requestId 可重试</text>
+<circle cx="724.0" cy="1500.0" r="2.8" fill="#0891B2"/>
+<text x="736.0" y="1504.2" font-size="13.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">408 / 429 / 5xx / 网络错误退避重试（默认 ≤3）</text>
+<circle cx="724.0" cy="1521.2" r="2.8" fill="#0891B2"/>
+<text x="736.0" y="1525.4" font-size="13.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">默认 30 s 超时；产物列表 3.5 s / 0 重试</text>
+<circle cx="724.0" cy="1542.4" r="2.8" fill="#0891B2"/>
+<text x="736.0" y="1546.6" font-size="13.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">client 统一鉴权头；不发送 Origin；审计脱敏</text>
+<rect x="1114.0" y="1428.0" width="397.0" height="140.0" rx="13" fill="#FFFFFF" stroke="#FCD9A8" stroke-width="1.5" filter="url(#shadow)"/>
+<rect x="1130.0" y="1428.0" width="50.0" height="4.0" rx="2" fill="#D97706"/>
+<text x="1130.0" y="1458.0" font-size="18.2" fill="#92400E" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">人工闸门与本地超时</text>
+<circle cx="1133.0" cy="1478.8" r="2.8" fill="#D97706"/>
+<text x="1145.0" y="1483.0" font-size="13.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">待办 → poll_state=paused + pauseTaskTimeout</text>
+<circle cx="1133.0" cy="1500.0" r="2.8" fill="#D97706"/>
+<text x="1145.0" y="1504.2" font-size="13.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">处理后 clearAction → 恢复本地超时</text>
+<circle cx="1133.0" cy="1521.2" r="2.8" fill="#D97706"/>
+<text x="1145.0" y="1525.4" font-size="13.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">计划 ready 等验收：不误超时；用户侧禁自动取消</text>
+<circle cx="1133.0" cy="1542.4" r="2.8" fill="#D97706"/>
+<text x="1145.0" y="1546.6" font-size="13.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">管理员显式 force 才可按 plan / run 取消</text>
+<rect x="1523.0" y="1428.0" width="397.0" height="140.0" rx="13" fill="#FFFFFF" stroke="#D7E0EC" stroke-width="1.5" filter="url(#shadow)"/>
+<rect x="1539.0" y="1428.0" width="50.0" height="4.0" rx="2" fill="#475569"/>
+<text x="1539.0" y="1458.0" font-size="18.2" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif" font-weight="700">审计与可观测性</text>
+<circle cx="1542.0" cy="1478.8" r="2.8" fill="#475569"/>
+<text x="1554.0" y="1483.0" font-size="13.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">interaction_logs：出站 HTTP + 入站收件箱通知</text>
+<circle cx="1542.0" cy="1500.0" r="2.8" fill="#475569"/>
+<text x="1554.0" y="1504.2" font-size="13.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">executor_backends：环境配置加密投影（60 s 缓存）</text>
+<circle cx="1542.0" cy="1521.2" r="2.8" fill="#475569"/>
+<text x="1554.0" y="1525.4" font-size="13.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">inbox 运行统计 + 管理台状态 / 立即同步 / 强停</text>
+<circle cx="1542.0" cy="1542.4" r="2.8" fill="#475569"/>
+<text x="1554.0" y="1546.6" font-size="13.6" fill="#334155" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">SSE / DB 重连回放：刷新不丢阶段，不误杀远端</text>
+<line x1="56.0" y1="1612.0" x2="1944.0" y2="1612.0" stroke="#DCE5F2" stroke-width="2" stroke-linecap="round"/>
+<text x="58.0" y="1640.0" font-size="16" fill="#64748B" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">范围：仅 SF 远端执行路径（本地 productjson 分支独立于 provider）。读图：01 派发 → 02 异步投影 → 03 人工闸门与交付；平台是计划 / 代码 / 产物的事实源，本地只保存映射与任务投影。</text>
+<text x="58.0" y="1663.0" font-size="16" fill="#94A3B8" font-family="'Microsoft YaHei UI','Microsoft YaHei','Noto Sans SC',sans-serif">依据：src/executors/sf/{provider,poller,inbox,actions,client,mapping,provision,artifacts,backend}.ts · src/executors/{dispatch,types}.ts · src/server/routes/{chat/remoteBrief,tasks,admin}.ts · src/db/{sfBindings,sfTaskLinks}.ts</text>
+</svg>

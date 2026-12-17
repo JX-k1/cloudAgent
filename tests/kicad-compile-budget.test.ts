@@ -39,6 +39,14 @@ test("编译预算随器件数增长，并有上下限", () => {
   assert.equal(compileTimeoutMs(-5, {}), 120_000);
 });
 
+test("自适应布局预留两次布线时间，重试及显式超时不加倍", () => {
+  const adaptive = { KICAD_SPREAD_COST: "20" };
+  assert.equal(compileTimeoutMs(35, adaptive), 520_000);
+  assert.equal(compileTimeoutMs(100, adaptive), COMPILE_TIMEOUT_MAX_MS);
+  assert.equal(compileTimeoutMs(35, { ...adaptive, KICAD_ROUTE_RETRY: "fine" }), 260_000);
+  assert.equal(compileTimeoutMs(35, { ...adaptive, KICAD_COMPILE_TIMEOUT: "180" }), 180_000);
+});
+
 test("describeDesign 给日志/报错用", () => {
   assert.equal(describeDesign({ parts: 41, width: 110, height: 90 }), "41 器件 · 板框 110×90");
   assert.equal(describeDesign({ parts: 3, width: 0, height: 0 }), "3 器件 · 板框未知");

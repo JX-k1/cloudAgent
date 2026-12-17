@@ -126,3 +126,21 @@ test("模型只回 libId 时也能识别成已收录器件；目录里没有的�
   assert.equal(unknown.gaps.length, 1);
   assert.equal(unknown.gaps[0].severity, "degraded");
 });
+
+test("主控芯片推荐不算能力缺口（后台不再维护芯片目录）", () => {
+  const catalog = catalogOf([fromSpecPart(specPartRow())]);
+  const brief = briefWith({ kind: "chip", catalogId: null, name: "ESP32-S3" });
+  const result = validateBriefRecommendations(brief, catalog);
+  assert.equal(result.recommendations[0].source, "ai");
+  assert.equal(result.recommendations[0].name, "ESP32-S3");
+  assert.equal(result.gaps.length, 0);
+});
+
+test("云服务推荐不算能力缺口（能力统一以文档站为准）", () => {
+  const catalog = catalogOf([fromSpecPart(specPartRow())]);
+  const brief = briefWith({ kind: "cloud", catalogId: null, name: "MQTT 物联网平台" });
+  const result = validateBriefRecommendations(brief, catalog);
+  assert.equal(result.recommendations[0].source, "ai");
+  assert.equal(result.recommendations[0].name, "MQTT 物联网平台");
+  assert.equal(result.gaps.length, 0);
+});

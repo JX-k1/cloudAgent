@@ -15,6 +15,7 @@ import {
 } from "./kicadLibrary";
 
 export interface PartCandidate {
+  datasheet?: string;
   libId: string;
   name: string;
   description: string;
@@ -59,8 +60,11 @@ type FootprintTarget =
 const FOOTPRINT_FALLBACKS: Array<[RegExp, FootprintTarget]> = [
   [/^Motor:Motor_Servo($|_)/, "Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical"],
   [/^Device:R(_Small)?$/, "Resistor_SMD:R_0402_1005Metric"],
-  [/^Device:C(_Small|_Polarized|_Polarized_Small)?$/, "Capacitor_SMD:C_0402_1005Metric"],
-  [/^Device:L(_Small)?$/, "Inductor_SMD:L_0603_1608Metric"],
+  [/^Device:C(_Small)?$/, "Capacitor_SMD:C_0402_1005Metric"],
+  // 极性/电解电容必须有极性且物理上能容纳该容量的封装；此前误落到 0402 非极性焊盘，
+  // 会让 470uF 电解在 BOM 里变成不可能存在的 0402 器件，而且无法标极性。
+  [/^Device:C_Polarized(_Small)?$/, "Capacitor_SMD:CP_Elec_6.3x5.8"],
+  [/^Device:(L|FerriteBead)(_Small)?$/, "Inductor_SMD:L_0603_1608Metric"],
   [/^Device:LED(_RGB|_ARGB|_KRBG|_RGBK|_RGBA|_KRGB|_RGBK)?$/, "LED_SMD:LED_0603_1608Metric"],
   [/^Device:(D|D_Schottky|D_TVS|D_Zener|D_Fast|D_Photo)(_Small)?$/, "Diode_SMD:D_SOD-123"],
   [/^Device:Polyfuse(_Small)?$/, "Fuse:Fuse_1206_3216Metric"],
@@ -79,6 +83,13 @@ const FOOTPRINT_FALLBACKS: Array<[RegExp, FootprintTarget]> = [
   [/^Switch:SW_Push(_45deg)?$/, "Button_Switch_SMD:SW_SPST_B3U-1000P"],
   [/^Switch:SW_SPST$/, "Button_Switch_SMD:SW_SPST_B3U-1000P"],
   [/^Connector:TestPoint$/, "TestPoint:TestPoint_Pad_D1.5mm"],
+  // 74xGxx / 74xx 的单门与四门缓冲器在官方符号库里不带 Footprint 属性。
+  // 不给默认封装就会被 searchPartCandidates 过滤掉，模型只能改去选网络库中同名却
+  // 实为 74VHC（CMOS 门限）的错件。这里按器件本身的常见封装回填：
+  // 1G125 → SOT-23-5（DBV），AHCT125 → SOIC-14。
+  [/^74xGxx:74AHCT1G125$/, "Package_TO_SOT_SMD:SOT-23-5"],
+  [/^74xGxx:74AHCT1G126$/, "Package_TO_SOT_SMD:SOT-23-5"],
+  [/^74xx:74AHCT125$/, "Package_SO:SOIC-14_3.9x8.7mm_P1.27mm"],
   // USB-C 16P 符号本身不带 Footprint 属性，用官方 HRO 16P 封装
   [
     /^Connector:USB_C_Receptacle_USB2\.0_16P$/,
@@ -160,6 +171,7 @@ export function toCandidate(
     libId: detail.libId,
     name: detail.name,
     description: detail.description,
+    ...(detail.datasheet ? { datasheet: detail.datasheet } : {}),
     keywords: detail.keywords,
     lcsc: detail.lcsc,
     pinCount: detail.pinCount,
@@ -301,8 +313,77 @@ export function suggestQueries(nameOrLibId: string): string[] {
 }
 
 /**
- * 修复轮不要「盲改」：把报错里不存在的 libId 展开成库里真实候选（带引脚表），
+ * 按「器件类别」找真实候选。模型凭记忆写的料号（INMP441）和库里任何符号都不相似，
+ * suggestParts 会返回空，修复轮就只剩「删掉」一条路（而删掉又会缺功能块）。
+ * 这里按类别检索本机库，给出模型可以直接照抄的 libId。
+ */
+const CATEGORY_QUERIES: Array<[RegExp, string[]]> = [
+  // 驻极体 ECM（2 脚模拟麦）：语音模组（CI-03T/SU-03T…）外围只允许这种麦，
+  // 不能拿 I2S MEMS（Sensor_Audio:*）顶替
+  [
+    /ecm|electret|condenser|驻极体|电容咪/i,
+    ["electret microphone", "ECM microphone", "microphone"],
+  ],
+  [
+    /microphone|\bmic\b|mems|sensor_audio|inmp|ics-?\d{4,5}|im69|im73|mp45|dmic|pdm/i,
+    // 先按 I2S 麦检索：库里排在前面的才是「BCLK/DATA」这类数字麦，别把模拟差分麦排到最前
+    ["I2S MEMS microphone", "MEMS microphone", "microphone"],
+  ],
+  [/amplifier|\bamp\b|class.?d|max98|pam8|lm386|8002|tpa\d/i, ["audio amplifier"]],
+  [/connector|receptacle|usb|type.?c/i, ["usb receptacle", "connector"]],
+  [/regulator|ldo|buck|boost|78\d\d|1117|xc62/i, ["regulator"]],
+  [/charger|battery|mcp73|tp4056|bq24|bq25/i, ["lithium charger"]],
+  [/oled|lcd|display/i, ["OLED"]],
+  [/servo|motor/i, ["servo"]],
+];
+
+export function suggestPartsByCategory(nameOrLibId: string, limit = 3): string[] {
+  const lib = getPartLibrary();
+  if (!lib) return [];
+  const text = String(nameOrLibId ?? "").trim();
+  if (!text) return [];
+  const found: string[] = [];
+  const seen = new Set<string>([text]);
+  for (const [pattern, queries] of CATEGORY_QUERIES) {
+    if (!pattern.test(text)) continue;
+    for (const query of queries) {
+      for (const candidate of searchPartCandidates(query, { limit: Math.max(limit * 3, 6) })) {
+        if (seen.has(candidate.libId)) continue;
+        seen.add(candidate.libId);
+        found.push(candidate.libId);
+        if (found.length >= limit) return found;
+      }
+    }
+    break;
+  }
+  return found;
+}
+
+/**
+ * 2 脚驻极体 ECM 候选（带封装、能落板）。
+ *
+ * 语音模组内部只有音频 Codec/偏置/放大，外部麦固定是 2 脚 ECM；而官方库里的
+ * `Sensor_Audio:*` 全是 I2S MEMS，`Device:Microphone` 又没有封装——按类别搜
+ * 「microphone」只会把 MEMS 排到最前。这里只留 2 脚且非 MEMS 的候选，
+ * 供覆盖率修复轮 / 提示词直接照抄。
+ */
+export function ecmPartCandidates(limit = 3): PartCandidate[] {
+  const candidates = searchPartCandidates("electret microphone", {
+    limit: 16,
+    minPins: 2,
+    maxPins: 2,
+  });
+  return candidates
+    .filter((candidate) => !/^Sensor_Audio:/i.test(candidate.libId))
+    .slice(0, Math.max(1, limit));
+}
+
+/**
+ * 修复轮不要「盲改」：把报错里不存在的 libId 展开成库里真实候选（带引脚号），
  * 让模型直接照抄，而不是再凭记忆编一个名字。
+ *
+ * 先按「名字相似」找；库里一个都不像时（INMP441 这种知名料号），退到按类别检索，
+ * 给出同类的真实器件——否则修复轮只剩「删掉」一条路，而删掉会缺功能块，模型只能原地打转。
  */
 export function renderUnknownPartCandidates(problems: string[]): string {
   const ids = new Set<string>();
@@ -315,12 +396,17 @@ export function renderUnknownPartCandidates(problems: string[]): string {
     "下面这些 libId 在 KiCad 库里不存在，必须改用真实存在的候选（libId 原样照抄，引脚号用括号里的）：",
   ];
   for (const libId of [...ids].slice(0, 4)) {
+    const similar = suggestParts(libId, 3);
+    const suggested = similar.length ? similar : suggestPartsByCategory(libId, 3);
     const options: string[] = [];
-    for (const candidateId of suggestParts(libId, 3)) {
+    for (const candidateId of suggested) {
       const candidate = readCandidate(candidateId);
       // 0 脚符号（Mechanical:MountingHole 等）不能当器件替代品
       if (!candidate?.footprint || candidate.pinCount <= 0) continue;
-      const pins = candidate.pins.slice(0, 10).map((pin) => pin.number).join("/");
+      const pins = candidate.pins
+        .slice(0, 8)
+        .map((pin) => (pin.name ? `${pin.number}=${pin.name}` : pin.number))
+        .join("/");
       options.push(`${candidateId}（引脚 ${pins}）`);
     }
     lines.push(
