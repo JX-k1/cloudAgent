@@ -56,6 +56,114 @@ export class ProductJsonCompileError extends Error {
   }
 }
 
+function isPythonIntLiteral(value: unknown): boolean {
+  if (typeof value === "number") return Number.isSafeInteger(value);
+  if (typeof value !== "string") return false;
+  const text = value.trim();
+  return /^[+-]?\d+(?:_\d+)*$/.test(text) && Number.isSafeInteger(Number(text.replace(/_/g, "")));
+}
+
+function firstPresentKey(
+  row: any,
+  keys: string[],
+): { key: string; value: unknown } | null {
+  for (const key of keys) {
+    if (row && Object.prototype.hasOwnProperty.call(row, key)) {
+      return { key, value: row[key] };
+    }
+  }
+  return null;
+}
+
+/**
+ * 在进入上游 build() 前找出会被 int() 转换的非数字字段。
+ *
+ * 上游对 duty/period/times/voice.brightness 等直接 int(value)，模型一旦把
+ * “last_brightness”这类变量名填进去，只会抛出一句没有字段路径的
+ * `invalid literal for int() with base 10`，修复轮不知道改哪里。这里提前给出
+ * spec 内的具体路径，供修复提示直接定位。
+ */
+export function findInvalidSpecIntegerFields(spec: any): string[] {
+  const issues: string[] = [];
+  const check = (path: string, value: unknown, hint = "必须填整数"): void => {
+    if (isPythonIntLiteral(value)) return;
+    issues.push(
+      `${path} 当前为 ${JSON.stringify(value)?.slice(0, 80)}，${hint}；不能填变量名或表达式`,
+    );
+  };
+
+  const voice = spec?.voice;
+  if (voice && typeof voice === "object") {
+    for (const key of ["volume", "speed", "brightness", "pitch"]) {
+      if (Object.prototype.hasOwnProperty.call(voice, key)) {
+        check(
+          `voice.${key}`,
+          voice[key],
+          key === "brightness"
+            ? "必须是 0–100 的整数（这是播报音色参数，不是灯亮度）"
+            : "必须是 0–100 的整数",
+        );
+      }
+    }
+    if (voice.exit && Object.prototype.hasOwnProperty.call(voice.exit, "time")) {
+      check("voice.exit.time", voice.exit.time, "必须是正整数（秒）");
+    }
+  }
+
+  if (Array.isArray(spec?.pins)) {
+    spec.pins.forEach((pin: any, index: number) => {
+      if (!/^PWM/i.test(pin?.function) || pin.params?.frequency === undefined) return;
+      const hz = pin.params.frequency;
+      if (!Number.isSafeInteger(hz) || hz <= 0) {
+        issues.push(`pins[${index}].params.frequency 必须是以 Hz 为单位的正整数，例如 500`);
+      }
+    });
+  }
+
+  const behaviors = Array.isArray(spec?.behaviors) ? spec.behaviors : [];
+  behaviors.forEach((behavior: any, bi: number) => {
+    const controls = Array.isArray(behavior?.controls) ? behavior.controls : [];
+    controls.forEach((control: any, ci: number) => {
+      const base = `behaviors[${bi}].controls[${ci}]`;
+      if (control?.type === "gpio") {
+        for (const key of ["duty", "period", "times"]) {
+          if (Object.prototype.hasOwnProperty.call(control, key)) {
+            check(
+              `${base}.${key}`,
+              control[key],
+              key === "duty"
+                ? control.op === "increase" || control.op === "decrease"
+                  ? "必须是固定整数步长（如 20）"
+                  : "必须是目标占空比整数（关灯用 0，开灯用约定档位，无法直接引用亮度变量）"
+                : "必须是整数",
+            );
+          }
+        }
+      }
+      if (
+        control?.type === "sys" &&
+        control?.sys_type === "timer" &&
+        control?.sys_opr === "timer_start"
+      ) {
+        const duration = firstPresentKey(control, ["time", "duration", "arg2"]);
+        if (duration && duration.value !== null && duration.value !== undefined) {
+          check(`${base}.${duration.key}`, duration.value, "必须是整数毫秒数");
+        }
+      }
+    });
+  });
+
+  const timers = Array.isArray(spec?.timers) ? spec.timers : [];
+  timers.forEach((timer: any, ti: number) => {
+    const duration = firstPresentKey(timer, ["time", "duration"]);
+    if (duration && duration.value !== null && duration.value !== undefined) {
+      check(`timers[${ti}].${duration.key}`, duration.value, "必须是整数毫秒数");
+    }
+  });
+
+  return issues;
+}
+
 function safeJsonParse(text: unknown): any {
   if (typeof text !== "string") return text;
   try {
@@ -130,6 +238,12 @@ export function summarizeProductJson(doc: any): ProductJsonSummary {
  * 条数/字数一多固件就超 Flash，而平台只会回一句「固件超大」。
  */
 export async function compileProductJson(spec: any): Promise<CompiledProductJson> {
+  const numericIssues = findInvalidSpecIntegerFields(spec);
+  if (numericIssues.length) {
+    throw new ProductJsonCompileError(
+      `spec 数值字段不合法：\n${numericIssues.map((line) => `- ${line}`).join("\n")}`,
+    );
+  }
   const lib = await loadProductJsonLib();
   let doc: any;
   try {
@@ -184,6 +298,22 @@ export function productJsonArtifactPath(
   const target = path.resolve(base, assertTaskId(taskId), fileName);
   if (!target.startsWith(`${base}${path.sep}`)) throw new Error("非法的产物路径");
   return target;
+}
+
+export interface SpecAttempt {
+  attempt: number;
+  model: string;
+  stage: "parse" | "capability" | "compile" | "validate" | "passed";
+  content: string;
+  spec?: unknown;
+  errors: string[];
+}
+
+/** 仅随任务保存诊断信息，不注册为用户下载产物。 */
+export async function saveSpecAttempt(taskId: string, record: SpecAttempt, settings: ProductJsonSettings) {
+  const file = productJsonArtifactPath(taskId, `spec-attempt-${record.attempt}.json`, settings);
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, JSON.stringify(record, null, 2), { mode: 0o600 });
 }
 
 /** 保存 spec / 产品版本 JSON / 校验报告，返回相对产物目录的路径与文件信息 */

@@ -560,6 +560,7 @@ const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS hardware_generation_jobs (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
     user_id INT NOT NULL,
+    base_design_id BIGINT NULL,
     project_id INT NOT NULL,
     conversation_id INT NULL,
     kind ENUM('generate','revise','preview') NOT NULL DEFAULT 'generate',

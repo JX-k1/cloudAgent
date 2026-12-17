@@ -679,6 +679,33 @@ def spread_placements(generator, parts, placements: dict) -> dict:
     return out
 
 
+def usb_power_bridge(pcb, targets):
+    """Try a short 45-degree escape inside a USB-C receptacle. KiCad verifies the candidate."""
+    from traceforge.kicad.pcb import read_board
+    from traceforge.kicad.edit import pcb_add_track
+    for fp in read_board(pcb).footprints:
+        if fp.lib_id != "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12" or fp.layer != "F.Cu":
+            continue
+        pads = {p.number: p for p in fp.pads if p.net in targets and p.kind == "smd"}
+        if not all(key in pads for key in ("A4", "A9", "B4", "B9")):
+            continue
+        a, b = pads["A4"], pads["A9"]
+        if len({pads[key].net for key in ("A4", "A9", "B4", "B9")}) != 1:
+            continue
+        dx, dy = b.x - a.x, b.y - a.y
+        span = abs(dx) + abs(dy)
+        if min(abs(dx), abs(dy)) > .001 or abs(span - 4.9) > .001:
+            continue
+        ux, uy = dx / span, dy / span
+        side = 1 if (fp.x - a.x)*uy - (fp.y - a.y)*ux > 0 else -1
+        def point(along, inward):
+            return (a.x + ux*along + side*uy*inward, a.y + uy*along - side*ux*inward)
+        pcb_add_track(pcb, a.net, [point(0, 0), point(0, .76), point(.84, 1.6),
+                                  point(span-.84, 1.6), point(span, .76), point(span, 0)], width=.4)
+        return True
+    return False
+
+
 def build_direct(design: Path, out: Path, *, route: bool, kicad_version: int, layout, trial, libs=None) -> dict:
     """Use a per-build generator. Never edit installed TraceForge source or class methods."""
     from traceforge.design.generate import Generator
@@ -689,6 +716,22 @@ def build_direct(design: Path, out: Path, *, route: bool, kicad_version: int, la
 
     started = time.time()
     spec = load_spec(design)
+    if os.environ.get("KICAD_ROUTE_RETRY") == "patch":
+        # The caller restores a hash-matched project into a fresh directory.
+        # Keep its schematic UUIDs, footprints, existing copper and plane zones.
+        from traceforge.kicad.route import RouteOptions, route_board as patch_board
+        pcb = first_file(out, ".kicad_pcb")
+        sch = first_file(out, ".kicad_sch")
+        targets = json.loads(os.environ["KICAD_PATCH_NETS"])
+        if not pcb or not sch or not targets:
+            raise ValueError("missing patch project or targets")
+        stats = dict(parts=len(read_board(pcb).footprints), board_mm=[spec.board.width, spec.board.height])
+        if len(targets) == 1 and usb_power_bridge(pcb, targets):
+            return dict(kind="direct", schematic=str(sch), pcb=str(pcb), stats=stats, route={"bridge": True})
+        options = RouteOptions(nets=targets, plane_assign={}, escape=False,
+                               grid=0.15, time_limit=60, repair_time=60)
+        routed = patch_board(pcb, options)
+        return dict(kind="direct", schematic=str(sch), pcb=str(pcb), stats=stats, route=routed.to_dict())
     fixed = {p.ref for p in spec.parts if p.at is not None}
     from layout_rules import anchor_groups, place_bypass
     anchor_groups(spec)
@@ -941,6 +984,8 @@ def main() -> int:
         print("[1/5] build: direct Traceforge API")
         build = build_direct(design, out, route=not args.no_route, kicad_version=9, libs=libs, layout=layout, trial=trial)
     except Exception as exc:  # noqa: BLE001 - fallback is intentional
+        if os.environ.get("KICAD_ROUTE_RETRY") == "patch":
+            raise
         print(f"direct build failed: {exc}", file=sys.stderr)
         traceforge = find_traceforge()
         if not traceforge:

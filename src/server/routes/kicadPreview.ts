@@ -1,3 +1,7 @@
+import { kicadPool } from "../../hardware/concurrency";
+import { reserveHardwareSlot, withHardwareSlot } from "../../db/hardwareJobs";
+import type { Request, Response, NextFunction } from "express";
+
 import { Router } from "express";
 import fsSync from "node:fs";
 import { requireAuth, type Session } from "../middleware";
@@ -21,6 +25,22 @@ import { inspectKicadEnv, probeKicadEnv } from "../../hardware/kicadEnv";
 import type { AppConfig } from "../../types";
 import { logger } from "../../logger";
 
+function limited(handler: (req: Request, res: Response, signal: AbortSignal) => Promise<unknown>) {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const slot = await reserveHardwareSlot(((req as any)._session as Session).userId);
+      if (!slot) {
+        res.set("Retry-After", "3").status(429).json({ error: "设计资源繁忙，请稍后重试" });
+        return;
+      }
+      await withHardwareSlot(slot, signal => handler(req, res, signal));
+    } catch (err) {
+      if (!res.headersSent) next(err);
+      else logger.warn({ err }, "释放硬件资源失败");
+    }
+  };
+}
+
 export function createKicadPreviewRouter(getConfig: () => AppConfig): Router {
   const router = Router();
 
@@ -31,7 +51,7 @@ export function createKicadPreviewRouter(getConfig: () => AppConfig): Router {
     try {
       res.json({
         env,
-        probe: deep ? await probeKicadEnv() : null,
+        probe: deep ? await kicadPool.run(() => probeKicadEnv()) : null,
       });
     } catch (err) {
       res.status(500).json({
@@ -41,7 +61,7 @@ export function createKicadPreviewRouter(getConfig: () => AppConfig): Router {
     }
   });
 
-  router.post("/auto", requireAuth, async (req, res) => {
+  router.post("/auto", requireAuth, limited(async (req, res, signal) => {
     const session = (req as any)._session as Session;
     const prompt = req.body?.prompt;
     const yaml = req.body?.yaml;
@@ -62,7 +82,7 @@ export function createKicadPreviewRouter(getConfig: () => AppConfig): Router {
         getConfig(),
         typeof prompt === "string" ? prompt : "",
         typeof yaml === "string" ? yaml : undefined,
-        { onTokenUsage: (call) => meter.add(call) },
+        { signal, onTokenUsage: (call) => meter.add(call) },
       );
       const usage = meter.snapshot() ?? kicadTokenUsage(result.usage, result.model);
       const passed = Boolean(result.ok && result.preview?.ok);
@@ -97,15 +117,15 @@ export function createKicadPreviewRouter(getConfig: () => AppConfig): Router {
       }
       res.status(status).json({ error: message });
     }
-  });
+  }));
 
-  router.post("/spec", requireAuth, async (req, res) => {
+  router.post("/spec", requireAuth, limited(async (req, res, signal) => {
     const prompt = req.body?.prompt;
     if (typeof prompt !== "string" || !prompt.trim()) {
       return res.status(400).json({ error: "缺少需求描述" });
     }
     try {
-      res.json(await generateKicadSpec(getConfig(), prompt));
+      res.json(await generateKicadSpec(getConfig(), prompt, { signal }));
     } catch (err) {
       const message = err instanceof Error ? err.message : "AI 生成 Spec 失败";
       logger.warn({ err }, "kicad spec generation failed");
@@ -119,22 +139,22 @@ export function createKicadPreviewRouter(getConfig: () => AppConfig): Router {
       }
       res.status(502).json({ error: message });
     }
-  });
+  }));
 
-  router.post("/previews", requireAuth, async (req, res) => {
+  router.post("/previews", requireAuth, limited(async (req, res, signal) => {
     const yaml = req.body?.yaml;
     if (typeof yaml !== "string" || !yaml.trim()) {
       return res.status(400).json({ error: "缺少 design.yaml" });
     }
     try {
-      const preview = await generateKicadPreview(yaml);
+      const preview = await generateKicadPreview(yaml, { signal });
       res.json({ preview });
     } catch (err) {
       const message = err instanceof Error ? err.message : "KiCad 预览生成失败";
       logger.warn({ err }, "kicad preview generation failed");
       res.status(502).json({ error: message });
     }
-  });
+  }));
 
   router.get("/previews/:id", requireAuth, async (req, res) => {
     try {

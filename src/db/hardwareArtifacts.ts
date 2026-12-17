@@ -23,13 +23,14 @@ export interface HardwareArtifactInput {
 
 export async function createHardwareArtifact(
   input: HardwareArtifactInput,
+  db: Pick<import("mysql2/promise").Pool, "execute"> = getPool(),
 ): Promise<HardwareArtifactRow> {
-  const [result] = await getPool().execute<ResultSetHeader>(
+  const [result] = await db.execute<ResultSetHeader>(
     `INSERT INTO hardware_artifacts (design_id, type, filename, storage_key, sha256, size)
      VALUES (?, ?, ?, ?, ?, ?)`,
     [input.designId, input.type, input.filename, input.storageKey, input.sha256, input.size],
   );
-  const [rows] = await getPool().execute(
+  const [rows] = await db.execute(
     `SELECT * FROM hardware_artifacts WHERE id = ?`,
     [result.insertId],
   );

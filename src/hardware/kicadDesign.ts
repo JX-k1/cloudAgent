@@ -30,7 +30,7 @@ import {
 import type { HardwareTokenUsage } from "./modelUsage";
 import { buildKicadSpecSummary } from "./specSummary";
 import { designVersionDescription } from "./designNote";
-import { saveArtifactFile } from "./storage/artifacts";
+import { saveArtifactFile, deleteArtifactFile } from "./storage/artifacts";
 
 /** kicadAuto / kicadSpec 返回的扁平用量结构 */
 export interface KicadTokenUsageLike {
@@ -125,6 +125,12 @@ export async function saveKicadPreviewAsDesign(input: {
   userId: number;
   projectId: number;
   preview: KicadPreviewResult;
+  job?: {
+    id: number;
+    baseDesignId: number | null;
+    resultJson: string;
+    log: import("../db/hardwareUsage").HardwareGenerationLogInput;
+  };
   model?: string | null;
   usage?: unknown;
   description?: string;
@@ -145,40 +151,60 @@ export async function saveKicadPreviewAsDesign(input: {
     `KiCad AI · ${preview.metrics.parts} 器件 · ${preview.metrics.board.width}×${preview.metrics.board.height}`,
   );
 
-  const design = await createHardwareDesign(input.projectId, {
-    description,
-    specJson: {
+  const prefix = `hardware/${input.projectId}/${crypto.randomUUID()}`;
+  const files: Array<{ type: string; suffix: string; storageKey: string; sha256: string; size: number }> = [];
+  let committing = false;
+  try {
+    for (const item of KICAD_ARTIFACTS) {
+      const source = kicadPreviewAsset(preview.id, item.asset);
+      if (!fsSync.existsSync(source)) continue;
+      const buffer = await fs.readFile(source);
+      const storageKey = `${prefix}/${item.suffix}`;
+      files.push({ ...item, storageKey, size: buffer.length,
+        sha256: crypto.createHash("sha256").update(buffer).digest("hex") });
+      await saveArtifactFile(storageKey, buffer);
+    }
+
+    return await createHardwareDesign(input.projectId, {
+      description,
+      specJson: {
+        kicadPreviewId: preview.id,
+        metrics: preview.metrics,
+        quality: preview.quality,
+        files: preview.files,
+        ...(summary ? { summary } : {}),
+      },
+      status: "checked",
+      model: String(input.model || "kicad").slice(0, 100),
+      usage: input.usage ?? null,
+      componentCount: preview.metrics.parts,
+      designKind: "kicad",
       kicadPreviewId: preview.id,
-      metrics: preview.metrics,
-      quality: preview.quality,
-      files: preview.files,
-      ...(summary ? { summary } : {}),
-    },
-    status: "checked",
-    model: String(input.model || "kicad").slice(0, 100),
-    usage: input.usage ?? null,
-    componentCount: preview.metrics.parts,
-    designKind: "kicad",
-    kicadPreviewId: preview.id,
-    kicadYaml: yaml,
-    kicadFiles: preview.files,
-  });
-
-  for (const item of KICAD_ARTIFACTS) {
-    const source = kicadPreviewAsset(preview.id, item.asset);
-    if (!fsSync.existsSync(source)) continue;
-    const buffer = await fs.readFile(source);
-    const storageKey = `hardware/${input.projectId}/design-${design.id}/${item.suffix}`;
-    await saveArtifactFile(storageKey, buffer);
-    await createHardwareArtifact({
-      designId: design.id,
-      type: item.type,
-      filename: `${project.name}-v${design.revision}-${item.suffix}`,
-      storageKey,
-      sha256: crypto.createHash("sha256").update(buffer).digest("hex"),
-      size: buffer.length,
+      kicadYaml: yaml,
+      kicadFiles: preview.files,
+      expectedDesignId: input.job ? input.job.baseDesignId : project.current_design_id,
+      beforeCommit: async (conn, design) => {
+        for (const file of files) {
+          await createHardwareArtifact({
+            ...file, designId: design.id,
+            filename: `${project.name}-v${design.revision}-${file.suffix}`,
+          }, conn);
+        }
+        if (input.job) {
+          const [result] = await conn.execute<import("mysql2/promise").ResultSetHeader>(
+            `UPDATE hardware_generation_jobs j JOIN hardware_run_slots s ON s.job_id=j.id
+             SET j.status='succeeded', j.phase='done', j.design_id=?, j.result_json=?
+             WHERE j.id=? AND j.project_id=? AND j.status='running' AND s.expires_at>NOW(3)`,
+            [design.id, input.job.resultJson, input.job.id, input.projectId]);
+          if (!result.affectedRows) throw new Error("任务已取消或执行租约过期");
+          await logHardwareGeneration(input.job.log, conn);
+        }
+        // If COMMIT loses its reply, files may already be referenced.
+        committing = true;
+      },
     });
+  } catch (err) {
+    if (!committing) await Promise.allSettled(files.map(f => deleteArtifactFile(f.storageKey)));
+    throw err;
   }
-
-  return design;
 }

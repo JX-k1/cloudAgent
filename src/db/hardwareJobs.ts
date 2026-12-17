@@ -1,3 +1,6 @@
+import { projectRequirement, promptHash } from "../hardware/promptSnapshot";
+import { randomUUID } from "node:crypto";
+import { limit } from "../hardware/concurrency";
 // Async hardware generation jobs.
 //
 // Chat no longer blocks on a 30–120s generation request: it enqueues a job and
@@ -18,10 +21,12 @@ export type HardwareJobStatus =
 export interface HardwareJobRow {
   id: number;
   user_id: number;
+  base_design_id?: number | null;
   project_id: number;
   conversation_id: number | null;
   kind: HardwareJobKind;
   prompt: string | null;
+  project_prompt_hash?: string | null;
   instruction: string | null;
   /** 本次任务使用的模型标识；历史任务可能为空（回退硬件场景默认模型） */
   model_name: string | null;
@@ -58,6 +63,24 @@ export async function ensureHardwareJobsTable(): Promise<void> {
       FOREIGN KEY (project_id) REFERENCES hardware_projects(id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+  await getPool().query(`CREATE TABLE IF NOT EXISTS hardware_run_slots (
+    token VARCHAR(36) PRIMARY KEY, user_id INT UNIQUE, project_id INT UNIQUE,
+    job_id BIGINT UNIQUE, expires_at DATETIME(3), INDEX (expires_at)
+  ) ENGINE=InnoDB`);
+  await getPool().query("INSERT IGNORE INTO hardware_run_slots(token) VALUES ('scheduler')");
+  const [columns] = await getPool().query<RowDataPacket[]>("SHOW COLUMNS FROM hardware_generation_jobs");
+  for (const [column, definition] of [
+    ["project_prompt_hash", "project_prompt_hash CHAR(64) NULL"],
+    ["base_design_id", "base_design_id BIGINT NULL"],
+    ["request_key", "request_key VARCHAR(96) CHARACTER SET ascii COLLATE ascii_bin NULL, ADD UNIQUE KEY uq_hw_request(project_id,request_key)"],
+  ]) {
+    if (columns.some(row => row.Field === column)) continue;
+    try {
+      await getPool().query(`ALTER TABLE hardware_generation_jobs ADD COLUMN ${definition}`);
+    } catch (err) {
+      if ((err as {code?: string}).code !== "ER_DUP_FIELDNAME") throw err;
+    }
+  }
   // 生成过程日志：给用户看的进度流水（阶段切换、每轮 ERC/DRC、修复与导出细节）
   await getPool().query(`
     CREATE TABLE IF NOT EXISTS hardware_job_logs (
@@ -134,27 +157,61 @@ export async function createHardwareJob(input: {
   conversationId?: number | null;
   kind: HardwareJobKind;
   prompt: string;
+  requestKey?: string;
+  expectedPrompt?: string;
+  expectedDesignId?: number | null;
   instruction?: string | null;
   /** 用户为本次任务选择的模型标识；null/未传时执行阶段回退硬件场景默认模型 */
   model?: string | null;
 }): Promise<HardwareJobRow> {
-  const [result] = await getPool().execute<ResultSetHeader>(
-    `INSERT INTO hardware_generation_jobs
-       (user_id, project_id, conversation_id, kind, prompt, instruction, model_name)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [
-      input.userId,
-      input.projectId,
-      input.conversationId ?? null,
-      input.kind,
-      input.prompt,
-      input.instruction ?? null,
-      input.model?.trim() || null,
-    ],
-  );
-  const job = await getHardwareJob(result.insertId);
-  if (!job) throw new Error("创建设计任务失败");
-  return job;
+  const conn = await getPool().getConnection();
+  try {
+    await conn.beginTransaction();
+    const [projects] = await conn.execute<RowDataPacket[]>(
+      "SELECT current_design_id FROM hardware_projects WHERE id=? AND user_id=? AND status <> 'archived' FOR UPDATE",
+      [input.projectId, input.userId]);
+    if (!projects.length) throw Object.assign(new Error("项目不存在"), { status: 404 });
+    if (input.expectedPrompt !== undefined) {
+      const [current] = await conn.execute<RowDataPacket[]>(
+        "SELECT source_prompt, description FROM hardware_projects WHERE id=?", [input.projectId]);
+      if (projectRequirement({source_prompt: current[0].source_prompt, description: current[0].description}) !== input.expectedPrompt)
+        throw Object.assign(new Error("项目需求已更新，请刷新后重试"), {status: 409});
+    }
+    const key = input.requestKey;
+    if (key !== undefined && !/^[A-Za-z0-9_.:-]{1,96}$/.test(key))
+      throw Object.assign(new Error("请求标识格式无效"), { status: 400 });
+    const [busy] = await conn.execute<RowDataPacket[]>(
+      `SELECT * FROM hardware_generation_jobs WHERE project_id=?
+       AND (request_key=? OR status IN ('queued','running'))
+       ORDER BY (request_key <=> ?) DESC, id DESC LIMIT 1`,
+      [input.projectId, key ?? null, key ?? null]);
+    const model = input.model?.trim() || null;
+    if (busy.length) {
+      const row = busy[0];
+      if ((key && row.request_key !== key) || row.kind !== input.kind ||
+          (row.prompt !== input.prompt && input.kind !== "revise") ||
+          row.instruction !== (input.instruction ?? null) || row.model_name !== model)
+        throw Object.assign(new Error("请求标识或项目任务冲突"), { status: 409 });
+      await conn.commit();
+      return row as HardwareJobRow;
+    }
+    if (input.expectedDesignId !== undefined && input.expectedDesignId !== projects[0].current_design_id)
+      throw Object.assign(new Error("设计版本已更新，请刷新后重试"), { status: 409 });
+    const [result] = await conn.execute<ResultSetHeader>(
+      `INSERT INTO hardware_generation_jobs
+        (user_id, project_id, conversation_id, kind, prompt, instruction, model_name, base_design_id, request_key, project_prompt_hash)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      [input.userId, input.projectId, input.conversationId ?? null, input.kind,
+       input.prompt, input.instruction ?? null, model, projects[0].current_design_id, key ?? null,
+       input.expectedPrompt === undefined ? null : promptHash(input.expectedPrompt)]);
+    const [rows] = await conn.execute<RowDataPacket[]>(
+      "SELECT * FROM hardware_generation_jobs WHERE id=?", [result.insertId]);
+    await conn.commit();
+    return rows[0] as HardwareJobRow;
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally { conn.release(); }
 }
 
 export async function getHardwareJob(id: number): Promise<HardwareJobRow | null> {
@@ -197,20 +254,84 @@ export async function getLatestHardwareJob(
   return (rows[0] as HardwareJobRow) ?? null;
 }
 
-/** Atomically take the oldest queued job (single worker, but safe for retries). */
-export async function claimNextHardwareJob(): Promise<HardwareJobRow | null> {
-  const [rows] = await getPool().execute<RowDataPacket[]>(
-    "SELECT id FROM hardware_generation_jobs WHERE status = 'queued' ORDER BY id ASC LIMIT 1",
-  );
-  const id = Number(rows[0]?.id || 0);
-  if (!id) return null;
+export type HardwareSlot = { token: string; job: HardwareJobRow | null };
 
-  const [result] = await getPool().execute<ResultSetHeader>(
-    "UPDATE hardware_generation_jobs SET status = 'running', phase = 'queued' WHERE id = ? AND status = 'queued'",
-    [id],
-  );
-  if (!result.affectedRows) return null;
-  return getHardwareJob(id);
+// Serialize only admission across replicas. A direct request yields to runnable jobs.
+export async function reserveHardwareSlot(directUser?: number): Promise<HardwareSlot | null> {
+  const conn = await getPool().getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.query("SELECT token FROM hardware_run_slots WHERE token='scheduler' FOR UPDATE");
+    const [slots] = await conn.query<RowDataPacket[]>(
+      "SELECT user_id FROM hardware_run_slots WHERE user_id IS NOT NULL");
+    if (slots.length >= limit("HW_JOB_CONCURRENCY", 1) ||
+        slots.some(row => row.user_id === directUser)) {
+      await conn.rollback();
+      return null;
+    }
+    const [rows] = await conn.query<RowDataPacket[]>(`
+      SELECT j.* FROM hardware_generation_jobs j
+      WHERE j.status='queued' AND NOT EXISTS (
+        SELECT 1 FROM hardware_run_slots s WHERE s.user_id=j.user_id OR s.project_id=j.project_id
+      ) ORDER BY j.id LIMIT 1`);
+    const job = (rows[0] as HardwareJobRow | undefined) ?? null;
+    if (directUser !== undefined ? job : !job) {
+      await conn.rollback();
+      return null;
+    }
+    if (job) {
+      const [result] = await conn.execute<ResultSetHeader>(
+        "UPDATE hardware_generation_jobs SET status='running' WHERE id=? AND status='queued'", [job.id]);
+      if (!result.affectedRows) {
+        await conn.rollback();
+        return null;
+      }
+      job.status = "running";
+    }
+    const token = randomUUID();
+    await conn.execute(`INSERT INTO hardware_run_slots(token,user_id,project_id,job_id,expires_at)
+      VALUES (?,?,?,?,NOW(3)+INTERVAL 90 SECOND)`,
+      [token, directUser ?? job!.user_id, job?.project_id ?? null, job?.id ?? null]);
+    await conn.commit();
+    return { token, job };
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally { conn.release(); }
+}
+
+export async function withHardwareSlot<T>(
+  slot: HardwareSlot, work: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  let renewing = false;
+  let deadline = setTimeout(() => controller.abort(), 75000);
+  const heartbeat = setInterval(async () => {
+    if (renewing || controller.signal.aborted) return;
+    renewing = true;
+    const started = Date.now();
+    try {
+      const [result] = await getPool().execute<ResultSetHeader>(
+        `UPDATE hardware_run_slots SET expires_at=NOW(3)+INTERVAL 90 SECOND
+         WHERE token=? AND expires_at>NOW(3)`, [slot.token]);
+      if (!result.affectedRows) controller.abort();
+      if (!controller.signal.aborted) {
+        clearTimeout(deadline);
+        deadline = setTimeout(() => controller.abort(), Math.max(0, 75000 - (Date.now() - started)));
+      }
+    } catch {
+      // Transient DB errors can retry until the last confirmed lease nears expiry.
+    } finally { renewing = false; }
+  }, 15000);
+  heartbeat.unref();
+  try {
+    return await work(controller.signal);
+  } finally {
+    clearInterval(heartbeat);
+    clearTimeout(deadline);
+    controller.abort();
+    await getPool().execute("DELETE FROM hardware_run_slots WHERE token=?", [slot.token]);
+  }
 }
 
 export async function updateHardwareJob(
@@ -222,7 +343,7 @@ export async function updateHardwareJob(
     designId?: number | null;
     resultJson?: string | null;
   },
-): Promise<void> {
+): Promise<boolean> {
   const sets: string[] = [];
   const params: any[] = [];
   if (patch.status !== undefined) {
@@ -245,19 +366,22 @@ export async function updateHardwareJob(
     sets.push("result_json = ?");
     params.push(patch.resultJson);
   }
-  if (!sets.length) return;
+  if (!sets.length) return false;
   params.push(id);
-  await getPool().execute(
-    `UPDATE hardware_generation_jobs SET ${sets.join(", ")} WHERE id = ?`,
-    params,
-  );
+  const guard = patch.status === "cancelled" ? "status IN ('queued','running')" :
+    "status='running' AND EXISTS (SELECT 1 FROM hardware_run_slots s WHERE s.job_id=hardware_generation_jobs.id AND s.expires_at>NOW(3))";
+  const [result] = await getPool().execute<ResultSetHeader>(
+    `UPDATE hardware_generation_jobs SET ${sets.join(", ")} WHERE id=? AND ${guard}`, params);
+  return result.affectedRows > 0;
 }
 
-/** Jobs left running by a crash/restart are marked failed so the UI can retry. */
+// A failed job is retried under a new id, never reassigned in place.
 export async function recoverStaleHardwareJobs(): Promise<number> {
   const [result] = await getPool().execute<ResultSetHeader>(
-    "UPDATE hardware_generation_jobs SET status = 'failed', error = '服务重启，任务中断，请重试' WHERE status = 'running'",
-  );
+    `UPDATE hardware_generation_jobs j LEFT JOIN hardware_run_slots s ON s.job_id=j.id
+     SET j.status='failed', j.error='执行租约已失效，请重试'
+     WHERE j.status='running' AND (s.token IS NULL OR s.expires_at<=NOW(3))`);
+  await getPool().execute("DELETE FROM hardware_run_slots WHERE expires_at<=NOW(3)");
   return result.affectedRows;
 }
 

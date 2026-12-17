@@ -184,7 +184,7 @@ defineExpose({ refresh });
           </el-table-column>
           <el-table-column label="项目" min-width="170" show-overflow-tooltip>
             <template #default="{ row }">
-              <span :class="{ 'hwadmin-muted': !row.projectName }">
+              <span :class="{ 'hwadmin-muted': !row.projectName }" class="hwadmin-name">
                 {{ row.projectName || `项目 #${row.projectId}` }}
               </span>
             </template>

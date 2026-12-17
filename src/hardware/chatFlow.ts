@@ -350,6 +350,7 @@ export async function startHardwareDesignFromBrief(input: {
 }
 
 export async function enqueueHardwareRevise(input: {
+  requestKey?: string;
   userId: number;
   project: HardwareProjectRow;
   instruction: string;
@@ -362,14 +363,11 @@ export async function enqueueHardwareRevise(input: {
 
   const basePrompt = await resolveHardwareProjectPrompt(input.project);
 
-  const latest = await getLatestHardwareJob(input.project.id, ["generate", "revise"]);
-  if (latest && (latest.status === "queued" || latest.status === "running")) {
-    return { jobId: latest.id };
-  }
-
   const job = await createHardwareJob({
     userId: input.userId,
     projectId: input.project.id,
+    expectedDesignId: input.project.current_design_id,
+    requestKey: input.requestKey,
     conversationId: input.conversationId ?? null,
     kind: "revise",
     prompt: basePrompt,

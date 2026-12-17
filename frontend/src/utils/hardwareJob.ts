@@ -7,6 +7,7 @@
 export interface PreviewJobLike {
   id: number;
   status: string;
+  previewPrompt?: string;
   updatedAt?: string | null;
   createdAt?: string | null;
 }
@@ -35,10 +36,12 @@ export function isJobRunning(job: PreviewJobLike | null | undefined): boolean {
 export function shouldRestorePreviewJob(
   job: PreviewJobLike | null | undefined,
   design: PreviewDesignLike,
+  projectPrompt?: string,
 ): boolean {
   if (!job) return false;
   if (isJobRunning(job)) return true;
   if (job.status === "cancelled") return false;
+  if (projectPrompt !== undefined && job.previewPrompt && job.previewPrompt.trim() !== projectPrompt.trim()) return false;
   const jobTime = jobTimestamp(job.updatedAt || job.createdAt);
   const designTime = jobTimestamp(design?.createdAt);
   return jobTime > designTime;

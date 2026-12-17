@@ -1,3 +1,4 @@
+import { isStripDesign } from "./stripRequirements";
 // 规划、覆盖检查与提示词（工具循环 P2 之外的共用部分）：
 //   ① 规划：模型把需求拆成功能块，只给「检索词 + 最少引脚数」
 //   ② 覆盖率：需求提到的功能块必须落到具体器件（按设计域区分要求）
@@ -175,6 +176,9 @@ export function augmentBlocks(
     } catch {
       // 日志失败不影响生成
     }
+  }
+  if (isStripDesign(text) && !/舵机|伺服|servo/i.test(text)) {
+    adapted.blocks = adapted.blocks.filter(b => !/舵机|伺服|servo/i.test([b.block, b.need, b.query].join(" ")));
   }
   return adapted.blocks.slice(0, 10);
 }

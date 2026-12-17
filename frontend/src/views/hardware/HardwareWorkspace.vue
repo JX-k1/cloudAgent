@@ -53,14 +53,17 @@ const noteSaving = ref(false);
 
 const isArchived = computed(() => project.value?.status === "archived");
 const projectPrompt = computed(
-  () => project.value?.source_prompt || project.value?.description || "",
+  () => project.value?.source_prompt?.trim() || project.value?.description?.trim() || "",
 );
 
+let loadId = 0;
 async function load() {
+  const request = ++loadId;
   loading.value = true;
   error.value = "";
   try {
     const detail = await getHardwareProject(props.projectId);
+    if (request !== loadId) return;
     project.value = detail.project;
     design.value = detail.design
       ? {
@@ -70,6 +73,7 @@ async function load() {
         }
       : null;
     const list = await listHardwareDesignVersions(props.projectId).catch(() => []);
+    if (request !== loadId) return;
     versions.value = list;
     if (viewingVersion.value) {
       viewingVersion.value =
@@ -77,9 +81,9 @@ async function load() {
     }
     emit("updated", detail.project);
   } catch (err) {
-    error.value = errMsg(err);
+    if (request === loadId) error.value = errMsg(err);
   } finally {
-    loading.value = false;
+    if (request === loadId) loading.value = false;
   }
 }
 
@@ -118,10 +122,13 @@ async function saveName() {
 }
 
 async function openHistory() {
+  const request = loadId;
   historyVisible.value = true;
   versionsLoading.value = true;
   try {
-    versions.value = await listHardwareDesignVersions(props.projectId);
+    const list = await listHardwareDesignVersions(props.projectId);
+    if (request !== loadId) return;
+    versions.value = list;
     selectedVersion.value =
       versions.value.find((item) => item.id === design.value?.id) ||
       versions.value[0] ||
@@ -129,7 +136,7 @@ async function openHistory() {
   } catch (err) {
     error.value = errMsg(err);
   } finally {
-    versionsLoading.value = false;
+    if (request === loadId) versionsLoading.value = false;
   }
 }
 
@@ -238,7 +245,16 @@ function versionStatusLabel(status: string): string {
   return "草稿";
 }
 
-watch(() => props.projectId, load);
+watch(() => props.projectId, () => {
+  project.value = null;
+  design.value = null;
+  historyVisible.value = false;
+  versionsLoading.value = false;
+  versions.value = [];
+  viewingVersion.value = null;
+  selectedVersion.value = null;
+  void load();
+});
 
 onMounted(() => {
   void load();
@@ -366,6 +382,8 @@ onMounted(() => {
       <section class="hw-preview-panel">
         <div class="hw-preview-stage">
           <HardwareKicadPanel
+            v-if="project?.id === projectId"
+            :key="projectId + '-' + (viewingVersion?.id ?? 'current')"
             :project-id="projectId"
             :prompt="projectPrompt"
             :preview-id="viewingVersion?.kicad_preview_id ?? null"

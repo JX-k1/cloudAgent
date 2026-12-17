@@ -80,6 +80,7 @@ const reasons: Record<string, string> = {
             <template v-else-if="row.datasheet?.startsWith('https://')">
               · <a :href="row.datasheet" target="_blank" rel="noopener noreferrer">手册待核实</a>
             </template>
+            <span v-if="!row.limits && row.pinCount > 2"> · 工作条件待核实</span>
           </li>
         </ul>
       </details>

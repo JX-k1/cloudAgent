@@ -3,6 +3,7 @@
 // 对话卡片走异步任务：入队后由这里轮询领取，用 KiCad 引擎（design.yaml →
 // Traceforge 编译 → kicad-cli ERC/DRC → 自动修复）生成，成功即落成正式版本。
 
+import { promptHash } from "./promptSnapshot";
 import type { AppConfig } from "../types";
 import { logger } from "../logger";
 import { autoGenerateKicad, type KicadAttempt, type KicadAutoResult } from "./kicadAuto";
@@ -22,7 +23,7 @@ import {
 import { getHardwareProject, type HardwareDesignRow } from "../db/hardware";
 import {
   appendHardwareJobLog,
-  claimNextHardwareJob,
+  reserveHardwareSlot, withHardwareSlot,
   getHardwareJob,
   recoverStaleHardwareJobs,
   updateHardwareJob,
@@ -143,7 +144,7 @@ function describeAttempt(attempt: KicadAttempt): string {
   return bits.join(" · ");
 }
 
-async function processJob(config: AppConfig, job: HardwareJobRow): Promise<void> {
+async function processJob(config: AppConfig, job: HardwareJobRow, lease: AbortSignal): Promise<void> {
   const project = await getHardwareProject(job.user_id, job.project_id);
   if (!project) {
     await failJob(job, new Error("硬件项目不存在或已归档"));
@@ -182,16 +183,24 @@ async function processJob(config: AppConfig, job: HardwareJobRow): Promise<void>
   // 取消要立刻生效：接口先改 DB 状态，这里每 2 秒轮询一次；AbortController 会中断
   // 模型调用和 KiCad 子进程，让 worker 尽快空出来执行后面的任务。
   const controller = new AbortController();
+  const signal = AbortSignal.any([lease, controller.signal]);
   activeRuns.set(job.id, controller);
   const cancelPoll = setInterval(() => {
     void getHardwareJob(job.id)
       .then((row) => {
-        if (row?.status === "cancelled") controller.abort();
+        if (row?.status !== "running") controller.abort();
       })
       .catch(() => {});
   }, 2000);
   cancelPoll.unref?.();
 
+  async function recordCancellation() {
+    const usage = meter.snapshot();
+    if (usage) await logKicadGeneration({
+      userId: job.user_id, model: usageModelName(usage), usage,
+      durationMs: Date.now() - startedAt, status: "failed", error: "任务中断",
+    });
+  }
   let result: KicadAutoResult;
   try {
     // 任务创建时记录了用户选择的模型（可能已被停用）：统一回退到硬件场景默认模型
@@ -202,9 +211,14 @@ async function processJob(config: AppConfig, job: HardwareJobRow): Promise<void>
         `原模型 ${job.model_name} 已不可用，改用 ${modelName || "后台默认模型"}`,
       ).catch(() => {});
     }
+    if (job.project_prompt_hash) {
+      const hash = promptHash(prompt);
+      await appendHardwareJobLog(job.id, "需求来源 " + (hash === job.project_prompt_hash ? "项目原文" : "已确认修改") +
+        " · 项目 " + job.project_id + " · SHA256 " + hash.slice(0, 12)).catch(() => {});
+    }
     result = await autoGenerateKicad(config, prompt, undefined, {
       modelName,
-      signal: controller.signal,
+      signal,
       onPhase: async (phase) => {
         await updateHardwareJob(job.id, { phase }).catch(() => {});
         void appendHardwareJobLog(job.id, `阶段：${PHASE_LOG[phase] || phase}`);
@@ -219,7 +233,9 @@ async function processJob(config: AppConfig, job: HardwareJobRow): Promise<void>
       onTokenUsage: (call) => meter.add(call),
     });
   } catch (err) {
+    if (lease.aborted) throw new Error("硬件执行租约续期失败");
     if (isHardwareCancelled(err) || controller.signal.aborted) {
+      await recordCancellation();
       await appendHardwareJobLog(job.id, "任务已被用户停止，已释放执行资源").catch(() => {});
       return;
     }
@@ -251,7 +267,8 @@ async function processJob(config: AppConfig, job: HardwareJobRow): Promise<void>
 
   // 用户在生成期间取消：保留任务状态，不创建新版本
   const latest = await getHardwareJob(job.id);
-  if (latest?.status === "cancelled") {
+  if (latest?.status !== "running") {
+    await recordCancellation();
     await appendHardwareJobLog(job.id, "任务已被用户停止");
     return;
   }
@@ -331,6 +348,12 @@ async function processJob(config: AppConfig, job: HardwareJobRow): Promise<void>
     design = await saveKicadPreviewAsDesign({
       userId: job.user_id,
       projectId: project.id,
+      job: {
+        id: job.id, baseDesignId: job.base_design_id ?? null,
+        log: { userId: job.user_id, model: result.model, usage, kind: logKind, durationMs },
+        resultJson: JSON.stringify({ model: result.model, usage, durationMs,
+          attempts: result.attempts, metrics: preview.metrics, previewId: preview.id }),
+      },
       preview,
       model: result.model,
       usage,
@@ -343,6 +366,7 @@ async function processJob(config: AppConfig, job: HardwareJobRow): Promise<void>
       await appendHardwareJobLog(job.id, "任务已被用户停止").catch(() => {});
       return;
     }
+    if ((await getHardwareJob(job.id))?.status === "succeeded") return;
     // 模型已经跑完、只是落库失败：token 一样消耗掉了，按失败记账
     const message = err instanceof Error ? err.message : String(err);
     await appendHardwareJobLog(job.id, `保存失败：${message.slice(0, 300)}`).catch(() => {});
@@ -357,47 +381,28 @@ async function processJob(config: AppConfig, job: HardwareJobRow): Promise<void>
     return;
   }
 
-  await logKicadGeneration({
-    userId: job.user_id,
-    model: result.model,
-    usage,
-    kind: logKind,
-    durationMs,
-  });
-
   await appendHardwareJobLog(
     job.id,
     `生成完成并保存为 v${design.revision}（${Math.round(durationMs / 1000)}s）：${preview.metrics.parts} 器件 · 板框 ${preview.metrics.board.width}×${preview.metrics.board.height}`,
-  );
-  await updateHardwareJob(job.id, {
-    status: "succeeded",
-    phase: "done",
-    designId: design.id,
-    resultJson: JSON.stringify({
-      model: result.model,
-      usage,
-      durationMs,
-      attempts: result.attempts,
-      metrics: preview.metrics,
-      previewId: preview.id,
-    }),
-  });
+  ).catch(() => {});
 }
 
 async function tick(config: AppConfig): Promise<void> {
   if (ticking) return;
   ticking = true;
   try {
-    const job = await claimNextHardwareJob();
-    if (!job) return;
-    try {
-      await processJob(config, job);
-    } catch (err) {
-      if (isHardwareCancelled(err)) {
-        await appendHardwareJobLog(job.id, "任务已停止").catch(() => {});
-      } else {
-        await failJob(job, err);
-      }
+    for (;;) {
+      const slot = await reserveHardwareSlot();
+      if (!slot?.job) break;
+      const job = slot.job;
+      void withHardwareSlot(slot, async lease => {
+        try {
+          await processJob(config, job, lease);
+        } catch (err) {
+          if (!isHardwareCancelled(err)) await failJob(job, err);
+        }
+      }).catch(err => logger.warn({ err, jobId: job.id }, "硬件任务收尾失败"))
+        .finally(() => void tick(config));
     }
   } catch (err) {
     logger.warn({ err }, "硬件任务轮询失败");
@@ -410,15 +415,13 @@ export async function startHardwareJobWorker(
   config: AppConfig,
   options: { recoverStale?: boolean } = {},
 ): Promise<void> {
-  // 只有服务进程启动时才回收「上次残留的 running」；脚本/测试进程再起一个
-  // worker 时不能回收，否则会把正在跑的任务误判为中断。
+  if (timer || process.env.HW_WORKER_ENABLED === "0") return;
   if (options.recoverStale !== false) {
-    const recovered = await recoverStaleHardwareJobs().catch(() => 0);
-    if (recovered > 0) {
-      logger.warn({ count: recovered }, "启动时清理中断的硬件任务");
-    }
+    const recover = () => recoverStaleHardwareJobs().catch(err =>
+      logger.warn({ err }, "硬件租约回收失败"));
+    await recover();
+    setInterval(recover, 15000).unref();
   }
-  if (timer) return;
   timer = setInterval(() => {
     void tick(config);
   }, WORKER_INTERVAL_MS);

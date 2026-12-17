@@ -23,7 +23,7 @@ import {
   PRODUCTJSON_PLATFORM_URL,
   type ProductJsonSettings,
 } from "./config";
-import { saveProductJsonArtifacts, type ProductJsonSummary } from "./compile";
+import { saveProductJsonArtifacts, saveSpecAttempt, type ProductJsonSummary } from "./compile";
 import { runProductJsonLive, type LiveFirmwareResult } from "./live";
 import type { ProductJsonModule } from "./lib";
 import { buildProductJsonSpec } from "./spec";
@@ -136,6 +136,13 @@ export async function runProductJsonPipeline(
       requirement: input.requirement,
       voice: input.voice,
       attempts: input.settings.specAttempts,
+      onAttempt: async (record) => {
+        const labels = { parse: "解析失败", capability: "能力不匹配", compile: "编译失败", validate: "校验失败", passed: "校验通过" };
+        const detail = [`第 ${record.attempt} 次配置${labels[record.stage]}`, record.errors[0]]
+          .filter(Boolean).join("：").slice(0, 300);
+        phase("配置", `spec_attempt_${record.attempt}`, detail);
+        await saveSpecAttempt(input.taskId, record, input.settings);
+      },
       signal: input.signal,
       onLog: (line) => log(line),
       onUsage: input.onUsage,

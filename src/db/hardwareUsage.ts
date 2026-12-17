@@ -40,9 +40,10 @@ export interface HardwareGenerationLogInput {
 /** 记录一次 KiCad 生成/修复的用量（每日额度也按当天记录数统计） */
 export async function logHardwareGeneration(
   input: HardwareGenerationLogInput,
+  db: Pick<import("mysql2/promise").Pool, "execute"> = getPool(),
 ): Promise<void> {
   const usage = input.usage ?? null;
-  await getPool().execute(
+  await db.execute(
     `INSERT INTO hardware_generation_logs
       (user_id, model, kind, status, input_tokens, output_tokens, total_tokens, duration_ms, usage_json, error)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

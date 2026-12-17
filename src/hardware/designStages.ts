@@ -1,3 +1,4 @@
+import { stripSelectionErrors } from "./stripRequirements";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { z } from "zod";
 import { collectPartEvidence, summarizeEvidence } from "./partEvidence";
@@ -60,6 +61,8 @@ export async function wireSelectedParts(config: AppConfig, design: DesignJson, o
   onUsage?: (call: HardwareTokenCall) => void; log: (line: string) => void;
 }, deps: { invoke?: typeof invokeHardwareModel; evidence?: typeof collectPartEvidence } = {}) {
   const parts = selectedParts(design);
+  const errors = stripSelectionErrors(parts, options.requirement, design.board);
+  if (errors.length) throw new Error("选型偏离需求 " + errors.join("；"));
   const evidence = await (deps.evidence ?? collectPartEvidence)(parts, options.signal);
   assertNotCancelled(options.signal);
   options.log(summarizeEvidence(evidence));
@@ -67,7 +70,7 @@ export async function wireSelectedParts(config: AppConfig, design: DesignJson, o
   if (missing.length) throw new Error("缺少实选器件引脚证据，无法自动接线 " + missing.map(e => e.id).join("、"));
   for (const row of evidence.filter(r => r.pins.length > 2))
     options.log([row.id, row.source, row.sha256.slice(0, 12), row.document?.route,
-      row.limits?.source, row.document || row.limits ? "" : "工作条件待核实"].filter(Boolean).join(" · "));
+      row.limits?.source, row.limits ? "" : "工作条件待核实"].filter(Boolean).join(" · "));
   options.log("详细电路设计 · 已锁定选型与板框，正在分配引脚和网络");
   const result = await (deps.invoke ?? invokeHardwareModel)(config, [
     new SystemMessage([

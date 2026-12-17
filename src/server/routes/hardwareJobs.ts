@@ -3,6 +3,7 @@
 // 对话卡片点「一键生成硬件」后走这里：建项目 → 入队 → 卡片轮询 job 状态。
 // 真正的生成由 src/hardware/jobs.ts 的 worker 用 KiCad 引擎完成。
 
+import { validateSubmission, projectRequirement } from "../../hardware/promptSnapshot";
 import { Router } from "express";
 import { requireAuth, type Session } from "../middleware";
 import { getCurrentHardwareDesign, getHardwareProject } from "../../db/hardware";
@@ -49,6 +50,7 @@ function publicJob(job: HardwareJobRow | null) {
     id: job.id,
     projectId: job.project_id,
     kind: job.kind,
+    previewPrompt: job.kind === "preview" ? job.prompt : undefined,
     status: job.status,
     phase: job.phase,
     error: job.error,
@@ -160,20 +162,11 @@ export function createHardwareJobsRouter(): Router {
       const project = await getHardwareProject(session.userId, projectId);
       if (!project) return res.status(404).json({ error: "硬件项目不存在" });
 
+      const requestKey = req.get("Idempotency-Key");
       const rawKind = String(req.body?.kind || "generate");
       const kind =
         rawKind === "revise" ? "revise" : rawKind === "preview" ? "preview" : "generate";
       const instruction = String(req.body?.instruction || "").trim();
-
-      // 预览任务与正式生成互不复用：聊天卡片看的是 generate/revise，
-      // 工作台看的是 preview，混用会让两边的「生成中」指向别的任务。
-      const latest = await getLatestHardwareJob(
-        project.id,
-        kind === "preview" ? ["preview"] : ["generate", "revise"],
-      );
-      if (latest && (latest.status === "queued" || latest.status === "running")) {
-        return res.status(200).json({ job: publicJob(latest), reused: true });
-      }
 
       // 先校验模型参数：模型 ID 非法时直接 400，不消耗当日额度
       const model = await resolveJobModelName(session.userId, req.body?.modelConfigId);
@@ -181,6 +174,7 @@ export function createHardwareJobsRouter(): Router {
 
       if (kind === "revise") {
         const { jobId } = await enqueueHardwareRevise({
+          requestKey,
           userId: session.userId,
           project,
           instruction,
@@ -193,11 +187,14 @@ export function createHardwareJobsRouter(): Router {
 
       const prompt =
         String(req.body?.prompt || "").trim() ||
-        (project.source_prompt || "").trim() ||
-        [project.name, project.description].filter(Boolean).join("\n");
+        projectRequirement(project) || project.name.trim();
       if (!prompt) return res.status(400).json({ error: "缺少设计需求" });
 
+      validateSubmission(projectRequirement(project), prompt, req.body?.projectPrompt, req.body?.confirmOverride);
       const job = await createHardwareJob({
+        expectedPrompt: projectRequirement(project),
+        requestKey,
+        expectedDesignId: project.current_design_id,
         userId: session.userId,
         projectId: project.id,
         conversationId: project.source_conversation_id ?? null,
@@ -292,7 +289,9 @@ export function createHardwareJobsRouter(): Router {
     if (job.status !== "queued" && job.status !== "running") {
       return res.status(409).json({ error: "任务已结束，无法取消" });
     }
-    await updateHardwareJob(job.id, { status: "cancelled", phase: "cancelled" });
+    if (!await updateHardwareJob(job.id, { status: "cancelled", phase: "cancelled" })) {
+      return res.status(409).json({ error: "任务已结束，无法取消" });
+    }
     // 立刻中断正在跑的任务，让 worker 尽快执行后面的任务（否则新任务会长时间显示"排队中"）
     cancelHardwareJobRun(job.id);
     res.json({ ok: true });

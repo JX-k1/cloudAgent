@@ -288,6 +288,8 @@ export async function createHardwareDesign(
     kicadPreviewId?: string | null;
     kicadYaml?: string | null;
     kicadFiles?: unknown;
+    expectedDesignId?: number | null;
+    beforeCommit?: (conn: import("mysql2/promise").PoolConnection, design: HardwareDesignRow) => Promise<void>;
   }
 ): Promise<HardwareDesignRow> {
   const conn = await getPool().getConnection();
@@ -295,11 +297,16 @@ export async function createHardwareDesign(
     await conn.beginTransaction();
 
     const [projectRows] = await conn.execute(
-      `SELECT id FROM hardware_projects WHERE id = ? FOR UPDATE`,
+      `SELECT id, current_design_id FROM hardware_projects WHERE id = ? AND status <> 'archived' FOR UPDATE`,
       [projectId]
     );
     if (!(projectRows as Array<{ id: number }>).length) {
       throw new Error("项目不存在");
+    }
+
+    const current = (projectRows as HardwareProjectRow[])[0].current_design_id;
+    if (input.expectedDesignId !== undefined && current !== input.expectedDesignId) {
+      throw Object.assign(new Error("设计版本已更新，请刷新后重试"), { status: 409 });
     }
 
     const [maxRows] = await conn.execute(
@@ -340,8 +347,10 @@ export async function createHardwareDesign(
       `SELECT * FROM hardware_designs WHERE id = ?`,
       [result.insertId]
     );
+    const design = (rows as HardwareDesignRow[])[0];
+    await input.beforeCommit?.(conn, design);
     await conn.commit();
-    return (rows as HardwareDesignRow[])[0];
+    return design;
   } catch (error) {
     await conn.rollback();
     throw error;

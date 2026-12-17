@@ -112,3 +112,9 @@ test("日志时间格式化成 HH:mm:ss", () => {
   assert.equal(formatLogTime(""), "");
   assert.equal(formatLogTime(null), "");
 });
+test("不同需求的已完成预览不覆盖当前项目，运行中的任务仍可跟踪", () => {
+  const job = {id: 52, status: "succeeded", updatedAt: "2026-12-17 15:35:46", previewPrompt: "JL-17T模组控制4舵机"};
+  assert.equal(shouldRestorePreviewJob(job, null, "ESP32-S3 灯带"), false);
+  assert.equal(shouldRestorePreviewJob(job, null, job.previewPrompt), true);
+  assert.equal(shouldRestorePreviewJob({...job, status:"running"}, null, "ESP32-S3 灯带"), true);
+});

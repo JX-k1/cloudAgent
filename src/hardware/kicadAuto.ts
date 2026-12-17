@@ -1,3 +1,4 @@
+import { betterRepairBase, needsPlacement, patchTargets } from "./routeRepair";
 import { reviewEngineering } from "./engineeringReview";
 import { createHash } from "node:crypto";
 import { betterCandidate, normalizePowerNetsYaml, repairEndpoints, ElectricalValidationError } from "./designQuality";
@@ -278,6 +279,8 @@ export async function autoGenerateKicad(
   const attempted = new Set<string>();
   const maxRounds = autoRoundLimit();
   let best: { preview: KicadPreviewResult; yaml: string; model: string } | undefined;
+  let repairBase: typeof best;
+  let patch: {id: string; nets: string[]} | undefined;
   let retry: "space" | "fine" | undefined;
   const tried = new Set<string>();
   let error = "工程检查未通过";
@@ -311,7 +314,8 @@ export async function autoGenerateKicad(
     try {
       const preview = await generateKicadPreview(yaml, {
         onLog: line => reportLog(hooks, line), signal: hooks?.signal,
-        requirement, routeRetry: retry, documents,
+        requirement, routeRetry: retry, documents, patch,
+        keepSpacing: retry === "fine" && repairBase?.preview.quality?.build.retry === "space",
         review: providedYaml?.trim() ? undefined : (input, quality) =>
           reviewEngineering(config, model, requirement, input, quality, call => {
             usage = addUsage(usage, call);
@@ -348,16 +352,21 @@ export async function autoGenerateKicad(
       ].includes(i.code));
       if (!m.ercErrors && !issues.length) {
         // PCB-only failures never go to the language model. Keep BOM, pinout and board dimensions fixed.
-        const collision = q.drcTypes.some(t => /courtyard|hole|overlap/.test(t));
+        if (!repairBase || betterRepairBase(preview, repairBase.preview)) repairBase = { preview, yaml, model };
+        const collision = needsPlacement(repairBase.preview.quality!.drcTypes);
         const choices = collision ? ["space", "fine"] as const : ["fine", "space"] as const;
         retry = choices.find(c => !tried.has(c));
         await reportAttempt(hooks, attempt);
         if (!retry || !m.drcErrors && !m.unconnected || round === maxRounds) break;
         tried.add(retry);
-        if (!best) break;
-        yaml = best.yaml;
-        model = best.model;
-        reportLog(hooks, retry === "space" ? "按原板框恢复器件间距后重布" : "固定电路，细化布线网格后重试");
+        yaml = repairBase.yaml;
+        model = repairBase.model;
+        const base = repairBase.preview;
+        const nets = retry === "fine" && base.metrics.unconnected
+          ? patchTargets(base, await readKicadPreviewReport(base.id, "drc")) : [];
+        patch = nets.length ? {id: base.id, nets} : undefined;
+        reportLog(hooks, patch ? "保留布局和已有走线，局部补线 " + nets.join("、") :
+          retry === "space" ? "按原板框恢复器件间距后重布" : "固定电路，细化布线网格后重试");
         continue;
       }
       const erc = await readKicadPreviewReport(preview.id, "erc");
@@ -369,6 +378,16 @@ export async function autoGenerateKicad(
       if (isHardwareCancelled(err)) throw err;
       const message = err instanceof Error ? err.message : String(err);
       Object.assign(attempt, { action: "compile-error", error: message.slice(-1200), ok: false });
+      if (patch) {
+        reportLog(hooks, message.slice(-300));
+        if (round < maxRounds && !tried.has("space")) {
+          await reportAttempt(hooks, attempt);
+          tried.add("space");
+          patch = undefined;
+          retry = "space";
+          continue;
+        }
+      }
       if (!best) error = message;
       // A timeout, unavailable CLI or malformed report is not evidence of a circuit error.
       if (err instanceof ElectricalValidationError) {
@@ -391,6 +410,8 @@ export async function autoGenerateKicad(
       model = repaired.model;
       usage = addUsage(usage, repaired.usage);
       retry = undefined;
+      repairBase = undefined;
+      patch = undefined;
       tried.clear();
     } catch (err) {
       if (isHardwareCancelled(err)) throw err;

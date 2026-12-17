@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import type { Quality } from "./qualityTypes";
 import { parse, stringify } from "yaml";
+import { stripBoardErrors } from "./stripRequirements";
 import { buildDesignYaml, normalizePowerNets, type DesignJson, type DesignPartJson } from "./kicadDesignBuild";
 import { lintDesign } from "./kicadElecLint";
 import { detectDesignDomain } from "./designDomain";
@@ -99,7 +100,7 @@ export function validateElectrical(yaml: string, requirement = "") {
   const built = buildDesignYaml({ ...design, parts });
   const profile = resolveModuleProfile(requirement || parts.map(p => p.symbol).join(" "), getEnabledSpecPartsSync())
     ?? resolveModuleProfile(parts.map(p => p.symbol).join(" "));
-  const errors = [...built.errors, ...built.substitutions];
+  const errors = [...built.errors, ...built.substitutions, ...stripBoardErrors(requirement, design.board)];
   const lint = lintDesign(built, {
     domain: detectDesignDomain(requirement + "\n" + yaml),
     module3V3: module3V3IsWired(built, profile),

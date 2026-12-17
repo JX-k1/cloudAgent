@@ -36,6 +36,10 @@ services:
       - "127.0.0.1:${CONNECTOR_WS_PORT:-3012}:${CONNECTOR_WS_PORT:-3012}"
     environment:
       NODE_ENV: production
+      HW_JOB_CONCURRENCY: ${HW_JOB_CONCURRENCY:-1}
+      HW_MODEL_CONCURRENCY: ${HW_MODEL_CONCURRENCY:-2}
+      HW_KICAD_CONCURRENCY: ${HW_KICAD_CONCURRENCY:-1}
+      HW_WORKER_ENABLED: "${HW_WORKER_ENABLED:-1}"
       LOG_LEVEL: ${LOG_LEVEL:-info}
       # 对话模型配置（API Key、Base URL、模型等）请在管理后台“平台配置 → 模型配置”中维护
       CORS_ORIGINS: ${CORS_ORIGINS:-}

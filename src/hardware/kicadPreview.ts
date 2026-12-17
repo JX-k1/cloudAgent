@@ -1,3 +1,4 @@
+import { kicadPool } from "./concurrency";
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
@@ -170,34 +171,24 @@ function run(
       }
     };
     const timeoutMs = opts.timeoutMs ?? 180_000;
-    const timeout = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      killProcessTree(child);
-      // 不带完整命令行：绝对路径对用户没意义，也容易把日志撑爆
-      reject(
-        new CommandTimeoutError(
-          `命令超时（>${Math.round(timeoutMs / 1000)}s）：${path.basename(command)}`,
-        ),
-      );
-    }, timeoutMs);
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
+    let stopError: Error | undefined;
+    const stop = (error: Error) => {
+      if (settled || stopError) return;
+      stopError = error;
       clearTimeout(timeout);
       killProcessTree(child);
-      reject(new HardwareJobCancelledError());
     };
-    if (opts.signal?.aborted) {
-      onAbort();
-      return;
-    }
-    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    const timeout = setTimeout(() => stop(new CommandTimeoutError(
+      `命令超时（>${Math.round(timeoutMs / 1000)}s）：${path.basename(command)}`,
+    )), timeoutMs);
+    const onAbort = () => stop(new HardwareJobCancelledError());
+    if (opts.signal?.aborted) onAbort();
+    else opts.signal?.addEventListener("abort", onAbort, { once: true });
 
     child.stdout.on("data", (chunk) => pushChunk(chunk, "stdout"));
     child.stderr.on("data", (chunk) => pushChunk(chunk, "stderr"));
     child.on("error", (error) => {
-      if (settled) return;
+      if (settled || stopError) return;
       settled = true;
       clearTimeout(timeout);
       opts.signal?.removeEventListener("abort", onAbort);
@@ -208,6 +199,7 @@ function run(
       settled = true;
       clearTimeout(timeout);
       opts.signal?.removeEventListener("abort", onAbort);
+      if (stopError) return reject(stopError);
       // 最后一行没有换行符时补发
       emitLine(stdoutRest);
       emitLine(stderrRest);
@@ -284,7 +276,30 @@ export function spreadEnvFromSettings(settings: {
   };
 }
 
+async function restoreRepairProject(id: string, work: string, yaml: string) {
+  const source = previewDir(id);
+  const saved = await fs.readFile(path.join(source, "design.yaml"), "utf8");
+  if (saved !== yaml) throw new Error("补线基准与当前规格不一致");
+  const zip = await JSZip.loadAsync(await fs.readFile(path.join(source, "project.zip")), {checkCRC32: true});
+  const quality = JSON.parse(await zip.file("quality.json")!.async("string")) as Quality;
+  if (quality.build.inputSha256 !== crypto.createHash("sha256").update(yaml).digest("hex") ||
+      quality.issues.length || quality.drcTypes.some(t => t !== "unconnected_items"))
+    throw new Error("补线基准工程校验失败");
+  for (const entry of Object.values(zip.files)) {
+    if (entry.dir || entry.name === "quality.json") continue;
+    if (/[\\:]/.test(entry.name) || entry.name.split("/").some(s => !s || s === "." || s === "..") ||
+        !/^(?:libs\/.+|sym-lib-table|fp-lib-table|[^/]+\.kicad_(?:pro|pcb|sch|dru|prl))$/.test(entry.name))
+      throw new Error("补线基准工程文件名无效");
+    const dest = path.join(work, entry.name);
+    await fs.mkdir(path.dirname(dest), {recursive: true});
+    await fs.writeFile(dest, await entry.async("nodebuffer"), {flag: "wx"});
+  }
+  return quality;
+}
+
 interface PreviewHooks {
+  patch?: {id: string; nets: string[]};
+  keepSpacing?: boolean;
   documents?: Quality["documents"];
   onLog?: (line: string) => void;
   signal?: AbortSignal;
@@ -308,7 +323,7 @@ export async function generateKicadPreview(
 
   const id = crypto.randomUUID();
   try {
-    return await buildPreview(id, yaml, hooks);
+    return await kicadPool.run(() => buildPreview(id, yaml, hooks), hooks?.signal);
   } catch (err) {
     // 失败/超时的中间产物不要留在 previews 下（成功路径由 buildPreview 自己清 work）
     await fs.rm(previewDir(id), { recursive: true, force: true }).catch(() => {});
@@ -370,6 +385,7 @@ async function buildPreview(
   const dir = previewDir(id);
   const work = workDir(id);
   await fs.mkdir(work, { recursive: true });
+  const patchBase = hooks?.patch ? await restoreRepairProject(hooks.patch.id, work, yaml) : undefined;
   const designPath = path.join(work, "design.yaml");
   await fs.writeFile(designPath, yaml, "utf-8");
 
@@ -384,7 +400,9 @@ async function buildPreview(
     PYTHONIOENCODING: "utf-8",
     PYTHONUTF8: "1",
     KICAD_CLI: kicadCli,
-    KICAD_ROUTE_RETRY: hooks?.routeRetry ?? "",
+    KICAD_ROUTE_RETRY: hooks?.patch ? "patch" : hooks?.routeRetry ?? "",
+    KICAD_PATCH_NETS: JSON.stringify(hooks?.patch?.nets ?? []),
+    ...(hooks?.keepSpacing ? { KICAD_SPREAD_LAYOUT: "0" } : {}),
     // 需求明确要求主控/模组尽量靠板边时，让生成器在首次布局时就把主模块钉到下边可用位置；
     // 未要求时保持原来的自动布局，避免改变历史回归基线。
     ...(wantsPrimaryEdgePlacement(hooks?.requirement ?? "")
@@ -485,6 +503,11 @@ async function buildPreview(
   if (!qualityMatches(quality, yaml, report?.checks)) {
     throw new Error("检查报告不完整，或未匹配当前规格和检查结果");
   }
+  if (patchBase && (quality.issues.length || quality.conflictPads.length || quality.checks.erc_errors ||
+      quality.drcTypes.some(type => type !== "unconnected_items") ||
+      quality.checks.unconnected_pads >= patchBase.checks.unconnected_pads)) {
+    throw new Error("局部补线未减少断线或引入新问题，保留原候选");
+  }
   // Re-read final parts after any repair. Never issue network requests for a supplied YAML preview.
   const evidence = await collectPartEvidence(decodeDesign(yaml).parts, hooks?.signal, { lookup: async () => undefined });
   quality.evidence = evidence.map(row => ({
@@ -493,6 +516,12 @@ async function buildPreview(
   }));
   quality.documents = hooks?.documents?.filter(doc => evidence.some(row =>
     row.id === doc.id && row.footprint === doc.footprint));
+  for (const row of evidence) {
+    if (row.limits || !/^(RF_Module|Regulator_|74x|MCU_|Battery_Management|Power_Management)/i.test(row.id)) continue;
+    const hasDoc = quality.documents?.some(doc => doc.id === row.id && doc.footprint === row.footprint);
+    quality.notes.push({code: "LIMITS_UNVERIFIED", target: row.id,
+      detail: (hasDoc ? "已摘录资料，" : "未取得匹配手册，") + "待核实供电范围、输入输出电平、额定电流、封装及推荐外围电路"});
+  }
   const passed = report.ok === true && passesChecks(quality);
   if (passed && hooks?.review) {
     log("独立复核 · 对照需求、供电和布局证据");

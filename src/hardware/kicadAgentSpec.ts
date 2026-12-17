@@ -427,6 +427,7 @@ export async function runPartSelectionAgent(
   let jsonNudges = 0;
   let missingNudges = 0;
   let forceNext = true;
+  const previousSearches = new Map<string, number>();
   const fetchState = {
     fetchCalls: 0,
     maxFetches: 2,
@@ -531,9 +532,15 @@ export async function runPartSelectionAgent(
     for (const call of calls) {
       toolCalls += 1;
       const { output, record } = await runTool(call.name, (call.args ?? {}) as Record<string, unknown>, fetchState);
+      let content = output;
       if (call.name === "search_parts" && record.ok) {
         const found = JSON.parse(output);
-        if (found.results?.length || found.networkResults?.length) searchCalls += 1;
+        if (found.results?.length || found.networkResults?.length) {
+          searchCalls += 1;
+          const previous = previousSearches.get(output);
+          if (previous) content = JSON.stringify({duplicateOfStep: previous, note: "候选与前次完全相同，请使用已有结果或更换检索词"});
+          else previousSearches.set(output, step);
+        }
       }
       log.push(record);
       try {
@@ -543,7 +550,7 @@ export async function runPartSelectionAgent(
       }
       messages.push(
         new ToolMessage({
-          content: output,
+          content,
           tool_call_id: call.id ?? `tool-${toolCalls}`,
           name: call.name,
         }),

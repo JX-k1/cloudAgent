@@ -47,6 +47,23 @@ CFG = Settings(20, 175, 9)
 
 
 class LayoutTests(unittest.TestCase):
+    def test_usb_bridge_only_joins_same_net_vbus_pairs(self):
+        from generate import usb_power_bridge
+        fp = footprint("J1", 10, 10, ["+5V"]*4, "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12")
+        for pad, number, y in zip(fp.pads, ("A4", "B9", "A9", "B4"), (7.55, 7.55, 12.45, 12.45)):
+            pad.number, pad.x, pad.y = number, 14, y
+        with patch("traceforge.kicad.pcb.read_board", return_value=NS(footprints=[fp])), \
+                patch("traceforge.kicad.edit.pcb_add_track") as add:
+            self.assertFalse(usb_power_bridge("test", ["CC1"]))
+            self.assertTrue(usb_power_bridge("test", ["+5V"]))
+            points = add.call_args.args[2]
+            self.assertEqual(points[0], (14, 7.55))
+            self.assertAlmostEqual(points[-1][1], 12.45)
+            self.assertLess(points[2][0], 14)
+            fp.pads[-1].net = "GND"
+            self.assertFalse(usb_power_bridge("test", ["+5V"]))
+            add.assert_called_once()
+
     def test_settings_and_dense_board(self):
         with patch.dict(os.environ, {"KICAD_SPREAD_COST": "NaN", "KICAD_SPREAD_RADIUS": "-2"}):
             self.assertEqual(Settings.read().weight, 0)

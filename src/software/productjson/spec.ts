@@ -12,7 +12,7 @@ import type { HardwareTokenCall } from "../../hardware/modelUsage";
 import { getModelConfigForScopeSync } from "../../db/modelConfigs";
 import type { RequirementBrief } from "../../server/services/requirementBrief";
 
-import { compileProductJson, type CompiledProductJson } from "./compile";
+import { compileProductJson, type CompiledProductJson, type SpecAttempt } from "./compile";
 import {
   capabilityPromptText,
   getAcousticModel,
@@ -34,7 +34,7 @@ export class ProductJsonSpecError extends Error {
 
 const CONTROL_TABLE = [
   "控制项 controls[].type 只有这几种：",
-  "- gpio：function、op 取 set/pulse/increase/decrease、voltage 取 high/low、duty、period、times",
+  "- gpio：function、op 取 set/pulse/increase/decrease、voltage 取 high/low、duty（整数）、period（整数）、times（整数）",
   '- uart_send：data 是十六进制字符串（如 "AA 55 01 00 55 AA"），function 可省略（默认 UART1_TX）',
   "- uart_baud_sync：function 可省略",
   "- play：texts 是播报文本数组；用组合播报时按顺序列多条短词条（同一词条只合成一次音频）",
@@ -153,7 +153,9 @@ export function specSystemPrompt(
     `- 播报文本去重后合计控制在 ${voiceChars ?? (module.flashLimitKb >= 2048 ? 240 : 120)} 字、60 条以内；` +
       "能用一条短词条复用的（比如每条播报都以「已开机」开头），不要另写近义长句；",
     "- 唤醒词 3–6 个中文字，不能含数字；",
-    "- controls 里的 function 必须是能力字典里该模组存在的引脚功能名；用了哪个功能就不要再写 pins 覆盖；",
+    '- controls 的 function 必须来自能力字典。需求指定引脚或同一功能有多个可用引脚时，必须在 pins 中显式指定 pin 和 function，优先遵守已确认的接线。唯一且未指定的功能可自动分配。',
+    '- 需求指定 PWM 频率或范围时，必须把符合要求的整数 Hz 写到对应 pins[].params.frequency，不能只写在版本描述中。',
+    ...(module.name === "CI-03T" ? ['- CI-03T 示例：要求 PWM0 用 16 脚、500 Hz 时写 "pins":[{"pin":"16","function":"PWM0","params":{"frequency":500}}]。'] : []),
     ...(isJl
       ? [
           "- 本模组的控制项只能选 GPIO_* / UARTn_TX|RX / PWM_* 这类功能；" +
@@ -163,6 +165,13 @@ export function specSystemPrompt(
       : []),
     "- 一个用户功能 = 一个 behavior：开关类用 gpio set，调光类用 gpio increase/decrease，",
     "  串口上报用 uart_send，纯语音播报用 play，重启等系统动作用 sys；",
+    "- 所有数值字段必须是 JSON 数字字面量，不能填变量名、字符串占位符或表达式：" +
+      "`controls[].duty / period / times`、`voice.volume / speed / brightness`、定时器 `time` 都只接受整数。" +
+      "调光时 `duty` 是每次增加/减少的固定步长（例如 20% 档位写 `\"op\":\"increase\",\"duty\":20`），" +
+      "不要把 `last_brightness` 之类的变量名写进 `duty`；" +
+      "`voice.brightness` 是播报音色的亮度参数（默认用 50），不是灯的亮度，灯亮度不要写进 voice。" +
+      "普通调光用 set 设置开灯目标档位、关灯设 0，increase/decrease 的 duty 才是步长。不得擅自添加亮度记忆。",
+    '- 若明确要求直接 PWM 开灯恢复上次亮度，当前配置无法把变量绑定到 duty。不得改成固定值冒充恢复，也不能删除该需求。此时只返回 {"unsupported":"pwm_brightness_memory"}。',
     "- 串口收到指令再响应时 trigger 写 [\"uart_in\"]，并给 msgno（0–255）；",
     "- 定时器：先在 timers 里声明 {\"name\":\"timer1h\",\"time\":3600,\"action\":\"要执行的行为名\",\"reply\":\"可选播报\"}；" +
       "time 是毫秒，action 必须是已存在的行为；启动定时器写 " +
@@ -330,6 +339,20 @@ function repairMessage(previous: any, errors: string[]): BaseMessage {
   );
 }
 
+/** 防止重试把明确要求的亮度恢复静默改成固定占空比。仅检查直接驱动 PWM 的方案。 */
+export function pwmMemoryConflict(spec: any, requirement: string): boolean {
+  const clauses = requirement.split(/[，。；、,;\n]/).filter((part) =>
+    /(?:恢复|记住|保留|沿用)(?:上次|之前|关灯前|上一次)(?:的)?亮度|亮度记忆|记忆亮度/.test(part));
+  const wantsMemory = clauses.some((part) =>
+    !/不需|无需|不要求|不支持|不恢复|不要|取消|禁用|不记忆|不保留|不启用|不做|不带|不含|不必|不沿用|不记住|可选|关闭亮度记忆|外部控制器/.test(part));
+  if (spec?.unsupported === "pwm_brightness_memory") return !clauses.length || wantsMemory;
+  return wantsMemory && Array.isArray(spec?.behaviors) && spec.behaviors.some((b: any) =>
+    Array.isArray(b?.controls) && b.controls.some((c: any) =>
+      c?.type === "gpio" && /^PWM/i.test(c.function) && (c.op ?? "set") === "set",
+    ),
+  );
+}
+
 function specModelName(): string | null {
   return (
     getModelConfigForScopeSync("chat")?.modelName ??
@@ -349,6 +372,7 @@ export interface BuildProductJsonSpecInput {
   attempts?: number;
   signal?: AbortSignal;
   onLog?: (line: string) => void;
+  onAttempt?: (record: SpecAttempt) => Promise<void>;
   onUsage?: (call: HardwareTokenCall) => void;
 }
 
@@ -409,9 +433,7 @@ export async function buildProductJsonSpec(
   ];
 
   const maxAttempts = Math.max(1, Math.min(4, input.attempts ?? 2));
-  let lastSpec: any = null;
   let lastErrors: string[] = [];
-  let lastContent = "";
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     if (input.signal?.aborted) throw new Error("已取消");
@@ -429,15 +451,33 @@ export async function buildProductJsonSpec(
         }
       },
     });
-    lastContent = response.content;
+    const record = async (stage: SpecAttempt["stage"], errors: string[], spec?: unknown) => {
+      try {
+        await input.onAttempt?.({ attempt, stage, model: response.model, content: response.content, spec, errors });
+      } catch (err) {
+        log(`第 ${attempt} 次配置诊断保存失败：${String(err)}`);
+      }
+    };
     const parsed = extractJsonObject(response.content);
     if (!parsed) {
       lastErrors = ["输出里没有 JSON 对象"];
+      await record("parse", lastErrors);
       log(`第 ${attempt} 次：模型输出不是 JSON，已提示重试`);
       messages.push(new HumanMessage("上一次输出不是 JSON。只输出一个 JSON 对象，不要任何解释。"));
       continue;
     }
 
+    if (pwmMemoryConflict(parsed.value, input.brief.softwareRequirement || input.requirement)) {
+      const reason = "当前产品版本配置无法将上次亮度绑定到 PWM 占空比。请确认是否改用固定开灯档位，或采用可保存和恢复亮度的控制方案。";
+      await record("capability", [reason], parsed.value);
+      throw new ProductJsonSpecError(reason, [reason]);
+    }
+    if (parsed.value.unsupported === "pwm_brightness_memory") {
+      lastErrors = ["需求未要求直接 PWM 恢复亮度，请按实际需求生成完整配置，不要添加亮度记忆。"];
+      await record("capability", lastErrors, parsed.value);
+      messages.push(new HumanMessage(lastErrors[0]));
+      continue;
+    }
     const normalized = normalizeSpec(parsed.value, input.module);
     const preferred = input.voice ? applyVoicePreference(normalized, input.voice) : normalized;
     // 组合播报：把重复出现的短片段拆成独立词条，避免「每种状态一整句」把固件音频撑爆。
@@ -449,18 +489,19 @@ export async function buildProductJsonSpec(
           `${optimized.plan?.after.chars} 字）`,
       );
     }
-    lastSpec = spec;
     let compiled: CompiledProductJson;
     try {
       compiled = await compileProductJson(spec);
     } catch (err) {
       lastErrors = [err instanceof Error ? err.message : String(err)];
+      await record("compile", lastErrors, spec);
       log(`第 ${attempt} 次：spec 编译失败：${lastErrors[0].slice(0, 200)}`);
       messages.push(repairMessage(spec, lastErrors));
       continue;
     }
 
     if (compiled.ok) {
+      await record("passed", [], spec);
       log(
         `spec 校验通过：${compiled.summary.productName} · ${compiled.summary.commands} 条命令 · ` +
           `${compiled.summary.actions} 个行为 · ${compiled.summary.pins} 个引脚配置`,
@@ -469,6 +510,7 @@ export async function buildProductJsonSpec(
     }
 
     lastErrors = compiled.errors;
+    await record("validate", lastErrors, spec);
     log(`第 ${attempt} 次：校验未通过（${compiled.errors.length} 个错误），带报告重试`);
     messages.push(repairMessage(spec, compiled.errors));
   }
@@ -478,7 +520,6 @@ export async function buildProductJsonSpec(
     [
       `产品版本配置未通过校验（${maxAttempts} 次尝试）`,
       detail,
-      lastContent ? `模型最后输出：${lastContent.replace(/\s+/g, " ").slice(0, 300)}` : "",
     ]
       .filter(Boolean)
       .join("\n"),

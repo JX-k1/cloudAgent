@@ -60,6 +60,7 @@ const usage = ref<HardwareUsage | null>(null);
 const modelStore = useModelStore();
 /** 生成任务：状态落库，切换页面/刷新后可以恢复进度 */
 const job = ref<HardwareJobView | null>(null);
+const otherPreview = ref<HardwareJobView | null>(null);
 /** 生成过程日志（阶段切换、每轮 ERC/DRC、Traceforge / kicad-cli 输出） */
 const logs = ref<HardwareJobLog[]>([]);
 const logCursor = ref(0);
@@ -244,18 +245,25 @@ async function resumeJob() {
           jobTimestamp(left.updatedAt || left.createdAt),
       );
     const latest = candidates[0];
-    if (!latest) return;
+    if (!latest || stopped || loading.value || job.value) return;
     if (!shouldRestorePreviewJob(latest, card.design)) return;
+    if (!shouldRestorePreviewJob(latest, card.design, defaultPrompt.value)) {
+      otherPreview.value = latest;
+      return;
+    }
+    if (isJobRunning(latest) && latest.previewPrompt) promptText.value = latest.previewPrompt;
     job.value = latest;
     logOpen.value = isJobRunning(latest);
     // 恢复这个任务已经产生的日志（历史生成的日志也留在这里，方便回看失败原因）
     try {
       const { logs: history } = await getHardwareJobLogs(latest.id, 0);
+      if (stopped || job.value?.id !== latest.id) return;
       resetLogs();
       appendLogs(history);
     } catch {
       // 日志读取失败不影响生成状态恢复
     }
+    if (stopped || job.value?.id !== latest.id) return;
     if (isJobRunning(latest)) {
       schedule();
       return;
@@ -267,6 +275,19 @@ async function resumeJob() {
     }
   } catch {
     // 恢复失败不影响页面其他功能
+  }
+}
+
+async function viewOtherPreview() {
+  const previous = otherPreview.value;
+  if (!previous || loading.value || running.value) return;
+  loading.value = true;
+  try {
+    job.value = previous;
+    otherPreview.value = null;
+    await applyFinishedJob(previous, { scroll: false });
+  } finally {
+    loading.value = false;
   }
 }
 
@@ -341,6 +362,7 @@ async function loadPreview(
 ) {
   try {
     const preview = await getKicadPreview(id);
+    if (stopped || (!meta && job.value?.kind === "preview")) return;
     result.value = {
       ok: preview.ok,
       preview,
@@ -359,6 +381,7 @@ async function loadPreview(
 async function loadProject() {
   try {
     const detail = await getHardwareProject(props.projectId);
+    if (stopped) return null;
     const raw =
       detail.project.source_prompt || detail.project.description || "";
     localPrompt.value = raw.trim();
@@ -381,7 +404,7 @@ watch(
     if (previewId) {
       void loadPreview(previewId);
     } else {
-      void loadProject().then(() => resumeJob());
+      void loadProject().then(() => { if (!stopped) return resumeJob(); });
     }
   },
   { immediate: true },
@@ -407,25 +430,29 @@ onBeforeUnmount(() => {
 });
 
 async function run() {
-  if (loading.value || running.value) return;
+  if (loading.value || running.value || !promptText.value.trim()) return;
+  const prompt = promptText.value.trim();
+  const projectPrompt = defaultPrompt.value;
+  const confirmOverride = prompt !== projectPrompt;
+  if (confirmOverride && !window.confirm(
+    "本次预览将使用修改后的需求，项目原文保持不变。\n\n项目需求\n" + projectPrompt +
+    "\n\n本次需求\n" + prompt + "\n\n确认按本次需求生成？"
+  )) return;
   loading.value = true;
   error.value = "";
   savedRevision.value = null;
   saveError.value = "";
   try {
-    const prompt =
-      promptText.value.trim() ||
-      props.prompt?.trim() ||
-      localPrompt.value.trim() ||
-      "做一块 ESP32-S3 的 WS2812B 灯带控制器：60×40mm，2 层，USB-C 供电，3.3V LDO，74AHCT1G125 电平转换，5V/GND/DATA 输出端子，RESET/BOOT 按键，状态 LED，JLCPCB 可采购。";
     // 生成走任务队列：任务状态落库，离开页面再回来还能接着看进度
     // 显式带上当前选择的模型 ID：即使偏好保存还没完成，也不会用错模型
     const created = await createHardwareJob(props.projectId, {
       kind: "preview",
-      prompt,
+      prompt, projectPrompt, confirmOverride,
       modelConfigId:
         modelStore.optionsFor("hardware")?.selectedModelConfigId ?? undefined,
     });
+    if (stopped) return;
+    otherPreview.value = null;
     job.value = created;
     result.value = null;
     error.value = "";
@@ -573,6 +600,7 @@ function closeSaveDialog() {
 
       <textarea
         v-model="promptText"
+        :readonly="loading || running"
         class="hw-kicad-request-input"
         rows="4"
         maxlength="10000"
@@ -581,8 +609,8 @@ function closeSaveDialog() {
 
       <div class="hw-kicad-request-footer">
         <div class="hw-kicad-request-meta">
-          <span>默认来自项目需求（上限 1 万字）</span>
-          <button v-if="promptChanged" type="button" @click="resetPrompt">恢复项目需求</button>
+          <span>{{ promptChanged ? "本次需求已修改，提交前将核对" : "来自项目需求（上限 1 万字）" }}</span>
+          <button v-if="promptChanged && !running && !loading" type="button" @click="resetPrompt">恢复项目需求</button>
           <em>{{ promptText.length }} / 10000 字</em>
         </div>
         <button
@@ -595,6 +623,12 @@ function closeSaveDialog() {
           {{ running ? "生成中..." : loading ? "提交中..." : "开始生成" }}
         </button>
       </div>
+
+      <details v-if="otherPreview || (job?.previewPrompt && job.previewPrompt.trim() !== promptText.trim())">
+        <summary>{{ otherPreview ? '上次预览使用了不同需求，点击核对' : '当前任务与输入框需求不同，点击查看任务原文' }}</summary>
+        <p style="white-space: pre-wrap">{{ (otherPreview || job)?.previewPrompt }}</p>
+        <button v-if="otherPreview" type="button" :disabled="loading" @click="viewOtherPreview">查看上次任务结果</button>
+      </details>
 
       <div v-if="running || loading" class="hw-kicad-loading">
         <span class="hw-spinner"></span>

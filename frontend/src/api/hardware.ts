@@ -271,6 +271,7 @@ export type HardwareJobStatus =
   | "cancelled";
 
 export interface HardwareJobView {
+  previewPrompt?: string;
   id: number;
   projectId: number;
   kind: "generate" | "revise" | "preview";
@@ -411,6 +412,9 @@ export async function getHardwareJobLogs(
 export async function createHardwareJob(
   projectId: number,
   input: {
+    requestKey?: string;
+    projectPrompt?: string;
+    confirmOverride?: boolean;
     kind?: "generate" | "revise" | "preview";
     prompt?: string;
     instruction?: string;
@@ -421,7 +425,9 @@ export async function createHardwareJob(
   const { data } = await http.post<{ job: HardwareJobView }>(
     `/hardware/projects/${projectId}/jobs`,
     input,
-    { timeout: 30000 },
+    { timeout: 30000, headers: {
+      "Idempotency-Key": input.requestKey ?? globalThis.crypto?.randomUUID?.(),
+    } },
   );
   return data.job;
 }

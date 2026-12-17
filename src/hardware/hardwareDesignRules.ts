@@ -5,6 +5,7 @@
 //   - LDO 输出不能只接指示灯/阻容而没有实际负载；
 //   - 明确要求单点共地时，不能悄悄用整片铺地当作已满足。
 
+import { isStripDesign, stripSelectionErrors } from "./stripRequirements";
 import type { BuiltDesign, BuiltDesignPart, DesignJson } from "./kicadDesignBuild";
 import { nextPartRef, type LintIssue } from "./kicadElecLint";
 import type { ModulePeripheralProfile } from "./moduleProfiles";
@@ -191,6 +192,65 @@ function independentPowerInputIssues(
     message: `需求要求两路独立电源输入/互不取电，但原理图中只识别到 ${sourceRefs.size} 个独立供电源域` +
       `${sourceRefs.size ? `（${[...sourceRefs.values()].join("；")}）` : ""}；各路负载不能共用同一个稳压前 VCC`,
   }];
+}
+
+function stripTopologyIssues(parts: BuiltDesignPart[], text: string): LintIssue[] {
+  if (!isStripDesign(text) || !/2\s*P\s*可插拔/i.test(text) || !/330\s*(?:Ω|欧|ohm)/i.test(text)) return [];
+  const issues: LintIssue[] = [];
+  const fail = (message: string) => issues.push({ severity: "error", code: "STRIP_TOPOLOGY", target: "LED", message });
+  const nets = (p: BuiltDesignPart) => p.pins.map(pin => pin.net);
+  const terminals = parts.filter(isPluggableTerminal);
+  const input = terminals.find(p => p.pins.length === 2 && nets(p).some(isGroundName) &&
+    terminals.some(out => out.pins.length === 3 && nets(p).every(n => nets(out).includes(n))));
+  const power = input && nets(input).find(n => !isGroundName(n));
+  const ground = input && nets(input).find(isGroundName);
+  if (!power || !ground || (inferVoltageFromNetName(power) ?? 5) !== 5) {
+    fail("灯带 2P 输入与 3P 输出须共享外部 5V 和灯带地");
+    return issues;
+  }
+  const outputs = terminals.filter(p => p.pins.length === 3 && nets(p).includes(power) && nets(p).includes(ground));
+  const data = outputs.flatMap(nets).filter(n => n !== power && n !== ground);
+  const mcu = parts.find(p => /ESP32[-_ ]?S3/i.test(p.libId));
+  const signals = new Set(mcu?.pins.filter(pin => !isPowerLike(pin.net)).map(pin => pin.net));
+  const drivers = new Set<string>();
+  for (const chip of parts.filter(p => /AHCT(?:1G)?125/i.test(p.libId))) {
+    const channels = /1G125/i.test(chip.libId) ? [[2,4]] : [[2,3],[5,6],[9,8],[12,11]];
+    const net = (number: number) => chip.pins.find(p => p.number === String(number))?.net;
+    for (const [a, y] of channels) {
+      const source = net(a), out = net(y);
+      if (source && out && source !== out && signals.has(source)) drivers.add(out);
+    }
+  }
+  const matched = parts.some(r => {
+    if (r.libId !== "Device:R" || !/^330(?:[rΩ]|ohm)?$/i.test(r.value.trim()) || r.pins.length !== 2) return false;
+    const [a,b] = nets(r);
+    return a !== b && ((drivers.has(a) && data.includes(b)) || (drivers.has(b) && data.includes(a)));
+  });
+  if (!matched || data.some(n => drivers.has(n)) || (/1\s*路/.test(text) && data.length !== 1))
+    fail("灯带数据须从 ESP32-S3 经同一 AHCT 通道和 330Ω 串阻到达 3P 端子");
+
+  const usb = parts.filter(isUsbConnector);
+  if (/不得由.*USB|禁止.*USB.*取电/i.test(text)) {
+    const reachable = new Set(usb.flatMap(p => p.pins.filter(pin =>
+      /VBUS/i.test(pin.name) || /^[AB](4|9)$/.test(pin.number)).map(pin => pin.net)));
+    for (let size = -1; size !== reachable.size;) {
+      size = reachable.size;
+      for (const p of parts) {
+        if (p.pins.length !== 2 || !/^(?:Device:(?:Fuse|Polyfuse|FerriteBead|L|D(?:_Schottky)?|R)|.*NetTie.*)$/.test(p.libId)) continue;
+        if (nets(p).some(n => reachable.has(n))) nets(p).forEach(n => reachable.add(n));
+      }
+    }
+    if (reachable.has(power)) fail("USB VBUS 存在向灯带电源供电的路径");
+  }
+  if (/单点共地/.test(text)) {
+    const logic = usb.flatMap(nets).find(isGroundName);
+    const links = parts.filter(p => (p.libId.includes("NetTie") ||
+      (p.libId === "Device:R" && /^0(?:\.0+)?(?:r|Ω|ohm)?$/i.test(p.value.trim()))) &&
+      nets(p).includes(ground) && logic && nets(p).includes(logic));
+    if (!logic || logic === ground || links.length !== 1)
+      fail("灯带地与 USB 逻辑地须分网并由唯一的 0Ω 或 NetTie 汇接");
+  }
+  return issues;
 }
 
 function singlePointGroundIssues(built: BuiltDesign, requirement: string): LintIssue[] {
@@ -435,6 +495,9 @@ export function analyzeDesignRequirementImplementation(
   }
   issues.push(...regulatorIssues);
   issues.push(...independentPowerInputIssues(built, requirement));
+  for (const message of stripSelectionErrors(built.parts, requirement))
+    issues.push({severity: "error", code: "STRIP_SELECTION", target: "BOM", message});
+  issues.push(...stripTopologyIssues(built.parts, requirement));
   issues.push(...singlePointGroundIssues(built, requirement));
   issues.push(...pluggableTerminalIssues(built, requirement));
   issues.push(...ahctLevelShifterIssues(built, requirement));

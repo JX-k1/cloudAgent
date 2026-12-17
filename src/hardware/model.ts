@@ -1,3 +1,4 @@
+import { modelPool } from "./concurrency";
 // 硬件链路共用的模型调用封装：模型来源统一是管理后台的模型配置
 // （scope="hardware" 的默认模型），KiCad design.yaml 生成与修复都走这里。
 
@@ -235,7 +236,7 @@ export async function invokeHardwareModel(
     for (;;) {
       try {
         const model = createModel(config, modelName, { ...options, maxTokens });
-        const response = await model.invoke(messages, { signal: options.signal });
+        const response = await modelPool.run(() => model.invoke(messages, { signal: options.signal }), options.signal);
         const call = readTokenCall(response, options.modelLabel || "model", modelName);
         // 先记账再看内容：内容为空 / 被截断后重试的调用同样烧了 token，
         // 生成失败时这些用量也必须能写进 hardware_generation_logs
