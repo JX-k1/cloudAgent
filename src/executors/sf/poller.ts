@@ -46,6 +46,7 @@ import { invalidateMessages } from "../../redis";
 import { resolveSfBackend } from "./backend";
 import { masterKey, sfMcpTool, sfRequest, workspaceAuthFrom } from "./client";
 import { handleSfAction } from "./actions";
+import { invalidateProductSfArtifacts } from "./artifacts";
 import {
   buildFallbackReviewGuide,
   buildReviewDecisionInput,
@@ -839,6 +840,8 @@ async function finalize(
   const saved = await getTask(link.task_id);
   if (saved?.status !== status) throw new Error("SF 任务终态尚未落库");
   await updateSfTaskLink(link.task_id, { poll_state: "done", pending_action: null });
+  // 有新的终态产物时清掉进程内的产物列表缓存，避免刚完成却读到之前的空结果。
+  invalidateProductSfArtifacts();
   if (!streamed) await appendCompletionMessage(link.task_id, status, result);
   await syncBriefExecution(link.task_id, status);
   log.info({ taskId: link.task_id, status, firmwareLink }, "SF 任务已终态");

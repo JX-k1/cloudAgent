@@ -36,7 +36,7 @@ import {
   setRequirementBriefExecution,
 } from "../../db/requirementBriefs";
 import { getTask } from "../../db/tasks";
-import { listProductSfArtifacts } from "../../executors/sf/artifacts";
+import { listProductSfArtifactsDetailed } from "../../executors/sf/artifacts";
 import type { RequirementBriefRecord } from "../../db/requirementBriefs";
 
 const router = Router();
@@ -392,11 +392,11 @@ router.get("/:id/sf-artifacts", async (req, res) => {
   try {
     const product = await getProduct(session.userId, id);
     if (!product) return res.status(404).json({ error: "产品不存在" });
-    const artifacts = await listProductSfArtifacts(session.userId, id, {
+    const result = await listProductSfArtifactsDetailed(session.userId, id, {
       force: String(req.query.refresh ?? "") === "1",
     });
     res.setHeader("Cache-Control", "no-store");
-    res.json({ artifacts });
+    res.json({ artifacts: result.items, failed: result.failed });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "加载平台交付产物失败" });
   }

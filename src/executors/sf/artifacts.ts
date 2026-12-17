@@ -22,8 +22,8 @@ const log = createChildLogger("sf-artifacts");
 const DEFAULT_CACHE_TTL_MS = 60_000;
 /** 有任务拉取失败（平台抖动/超时）时只缓存很短时间，避免把「空列表」钉住 60s */
 const FAILURE_CACHE_TTL_MS = 10_000;
-/** 单次平台请求预算：读列表不是关键路径，宁可降级成「暂无平台产物」 */
-const DEFAULT_REQUEST_TIMEOUT_MS = 3_500;
+/** 单次平台请求预算：后台按需补拉，允许比首屏稍慢，避免刚完成时一次超时就显示空 */
+const DEFAULT_REQUEST_TIMEOUT_MS = 8_000;
 /** 一个产品最多聚合多少个已完成任务（与 SQL 的 LIMIT 保持一致） */
 const MAX_TASKS = 10;
 
@@ -38,8 +38,14 @@ export interface ListSfArtifactsOptions {
   force?: boolean;
 }
 
-const cache = new Map<string, { at: number; items: ProductFirmwareArtifact[] }>();
-const inflight = new Map<string, Promise<ProductFirmwareArtifact[]>>();
+export interface ProductSfArtifactsResult {
+  items: ProductFirmwareArtifact[];
+  /** 有已完成任务没取到平台产物（超时/报错），前端应重试而不是展示成“没有固件” */
+  failed: boolean;
+}
+
+const cache = new Map<string, { at: number; result: ProductSfArtifactsResult }>();
+const inflight = new Map<string, Promise<ProductSfArtifactsResult>>();
 
 function cacheKey(userId: number, productId: number): string {
   return `${userId}:${productId}`;
@@ -76,12 +82,25 @@ export async function listProductSfArtifacts(
   productId: number,
   options: ListSfArtifactsOptions = {},
 ): Promise<ProductFirmwareArtifact[]> {
+  return (await listProductSfArtifactsDetailed(userId, productId, options)).items;
+}
+
+/**
+ * 同 listProductSfArtifacts，但把平台拉取是否失败一并返回。
+ * 「任务刚完成，SF 一时超时」与「确实没有固件」必须区分，否则页面会把空数组
+ * 永久显示成“还没有固件”，也不会再发起下一次拉取。
+ */
+export async function listProductSfArtifactsDetailed(
+  userId: number,
+  productId: number,
+  options: ListSfArtifactsOptions = {},
+): Promise<ProductSfArtifactsResult> {
   const ttlMs = options.ttlMs ?? DEFAULT_CACHE_TTL_MS;
   const key = cacheKey(userId, productId);
 
   if (!options.force && ttlMs > 0) {
     const hit = cache.get(key);
-    if (hit && Date.now() - hit.at < ttlMs) return hit.items;
+    if (hit && Date.now() - hit.at < ttlMs) return hit.result;
   }
 
   // 同一产品的并发请求（产品页 + 固件页同时打开）合并成一次
@@ -89,11 +108,11 @@ export async function listProductSfArtifacts(
   if (pending) return pending;
 
   const task = loadProductSfArtifacts(userId, productId, options)
-    .then(({ items, failed }) => {
-      const effectiveTtl = failed ? Math.min(ttlMs, FAILURE_CACHE_TTL_MS) : ttlMs;
-      if (effectiveTtl > 0) cache.set(key, { at: Date.now(), items });
+    .then((result) => {
+      const effectiveTtl = result.failed ? Math.min(ttlMs, FAILURE_CACHE_TTL_MS) : ttlMs;
+      if (effectiveTtl > 0) cache.set(key, { at: Date.now(), result });
       else cache.delete(key);
-      return items;
+      return result;
     })
     .finally(() => inflight.delete(key));
 
@@ -101,17 +120,11 @@ export async function listProductSfArtifacts(
   return task;
 }
 
-interface SfArtifactsLoadResult {
-  items: ProductFirmwareArtifact[];
-  /** 有任务没取到（平台超时/报错），调用方据此缩短缓存 */
-  failed: boolean;
-}
-
 async function loadProductSfArtifacts(
   userId: number,
   productId: number,
   options: ListSfArtifactsOptions,
-): Promise<SfArtifactsLoadResult> {
+): Promise<ProductSfArtifactsResult> {
   const [rows] = (await getPool().execute(
     `SELECT t.task_id, t.task_name, t.conversation_id, t.created_at,
             c.title AS conversation_title, l.plan_id, l.project_id
@@ -129,7 +142,10 @@ async function loadProductSfArtifacts(
 
   // 绑定或后端不可用（SF 关闭/配置缺失）时直接降级，不抛错拖垮产品页
   const binding = await getSfBinding(userId).catch(() => null);
-  if (!binding) return { items: [], failed: false };
+  if (!binding) {
+    log.warn({ userId, productId }, "SF 绑定不可用，平台固件产物本次未取到");
+    return { items: [], failed: true };
+  }
   const backend = await resolveSfBackend().catch((err) => {
     log.warn(
       { productId, err: err instanceof Error ? err.message : err },
@@ -137,7 +153,7 @@ async function loadProductSfArtifacts(
     );
     return null;
   });
-  if (!backend) return { items: [], failed: false };
+  if (!backend) return { items: [], failed: true };
 
   const base = {
     baseUrl: backend.base_url,

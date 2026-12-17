@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { getProduct, getProductSfArtifacts } from "@/api/products";
 import { downloadProductJson, downloadSoftwareDoc } from "@/api/software";
@@ -190,7 +190,7 @@ function artifactName(artifact: ProductFirmwareArtifact): string {
   if (artifact.kind === "doc") return artifact.filename || "协议文档（Markdown）";
   if (artifact.kind === "doc_csv") return artifact.filename || "指令表（CSV）";
   if (artifact.kind === "doc_manual") return artifact.filename || "产品说明文档（Markdown）";
-  return artifact.filename || "厂商平台固件包";
+  return artifact.filename || "平台固件包";
 }
 
 function artifactMeta(artifact: ProductFirmwareArtifact): string {
@@ -251,13 +251,19 @@ async function downloadArtifact(artifact: ProductFirmwareArtifact): Promise<void
  * 平台交付产物是「慢数据」：详情接口已经不再同步等它，这里在首屏渲染后再补。
  * 失败只影响这一块，用户仍能下载本地产物。
  */
-async function loadSfArtifacts(): Promise<void> {
-  if (!detail.value?.sfFirmwareReady) return;
+let sfRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let sfRetryAttempt = 0;
+const SF_RETRY_DELAYS_MS = [500, 1500, 3000];
+
+async function loadSfArtifacts(): Promise<{ failed: boolean }> {
+  if (!detail.value) return { failed: false };
   sfSyncing.value = true;
   sfError.value = "";
   try {
-    const platformArtifacts = await getProductSfArtifacts(productId.value);
-    if (!detail.value || !platformArtifacts.length) return;
+    // 打开页面时强制跳过服务端缓存：任务刚完成时缓存里可能是旧列表。
+    const result = await getProductSfArtifacts(productId.value, { refresh: true });
+    const platformArtifacts = result.artifacts;
+    if (!detail.value) return { failed: false };
     const seen = new Set(
       detail.value.firmwareArtifacts.map(
         (item) => `${item.kind}-${item.task_id}-${item.filename ?? ""}`,
@@ -271,11 +277,45 @@ async function loadSfArtifacts(): Promise<void> {
       merged.push(item);
     }
     detail.value.firmwareArtifacts = merged;
+    if (result.failed) {
+      sfError.value = "平台交付产物暂时没有取回";
+      return { failed: true };
+    }
+    return { failed: false };
   } catch (e) {
     sfError.value = e instanceof Error ? e.message : String(e);
+    return { failed: true };
   } finally {
     sfSyncing.value = false;
   }
+}
+
+/**
+ * 平台产物按需补拉。任务刚完成时本地任务状态、SF 交付列表和平台读接口可能
+ * 短暂不同步；一次返回空不能直接当成“没有固件”，否则页面会永久停在空态。
+ * 这里自动退避重试几次，期间显示“正在同步平台产物”。
+ */
+async function syncSfArtifacts(resetAttempts = true): Promise<void> {
+  if (sfRetryTimer) {
+    clearTimeout(sfRetryTimer);
+    sfRetryTimer = null;
+  }
+  if (resetAttempts) sfRetryAttempt = 0;
+  const { failed } = await loadSfArtifacts();
+  const empty = artifacts.value.length === 0;
+  if (!failed && !empty) return;
+  if (sfRetryAttempt >= SF_RETRY_DELAYS_MS.length) {
+    if (failed) sfError.value = "平台交付产物暂时没有取回，请稍后刷新页面重试";
+    return;
+  }
+  if (failed) sfError.value = "平台交付产物暂时没有取回，正在自动重试…";
+  const delay = SF_RETRY_DELAYS_MS[sfRetryAttempt++];
+  sfRetryTimer = setTimeout(() => {
+    sfRetryTimer = null;
+    void syncSfArtifacts(false);
+  }, delay);
+  // 自动重试等待期间保持“正在同步平台产物”，不要闪一下“还没有固件”。
+  sfSyncing.value = true;
 }
 
 onMounted(async () => {
@@ -285,13 +325,20 @@ onMounted(async () => {
       await router.replace({ name: "product", params: { id: productId.value } });
       return;
     }
-    // 首屏先给本地产物，平台产物随后补（不 await，避免列表等平台）
-    void loadSfArtifacts();
+    // 本地列表先渲染，平台产物随后补（不 await，避免列表等平台）。
+    // 即使 sfFirmwareReady 暂时是 false 也要试一次：任务状态和页面读取
+    // 存在极短的竞态，只信这一个布尔值会让页面永远不发起补拉。
+    void syncSfArtifacts();
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
     loading.value = false;
   }
+});
+
+onUnmounted(() => {
+  if (sfRetryTimer) clearTimeout(sfRetryTimer);
+  sfRetryTimer = null;
 });
 </script>
 

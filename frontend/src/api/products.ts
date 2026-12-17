@@ -73,12 +73,15 @@ export async function getProductOverview(productId: number): Promise<ProductOver
 export async function getProductSfArtifacts(
   productId: number,
   options: { refresh?: boolean } = {},
-): Promise<ProductFirmwareArtifact[]> {
-  const { data } = await http.get<{ artifacts: ProductFirmwareArtifact[] }>(
+): Promise<{ artifacts: ProductFirmwareArtifact[]; failed: boolean }> {
+  const { data } = await http.get<{
+    artifacts: ProductFirmwareArtifact[];
+    failed?: boolean;
+  }>(
     `/products/${productId}/sf-artifacts`,
     { params: options.refresh ? { refresh: "1" } : undefined },
   );
-  return data.artifacts ?? [];
+  return { artifacts: data.artifacts ?? [], failed: data.failed === true };
 }
 
 /** 产品的需求简报分组：主需求 / 变更 / 待确认 / 历史 */

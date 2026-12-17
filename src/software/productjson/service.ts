@@ -81,7 +81,7 @@ interface SavedManual {
 function manualLine(manual: SavedManual | null): string {
   if (!manual) return "";
   const base = `说明文档：\`${manual.filename}\`（${humanBytes(manual.sizeBytes)}）`;
-  return manual.link ? `${base} · [下载说明文档](${manual.link})` : base;
+  return manual.link ? `${base} · [下载文档](${manual.link})` : base;
 }
 
 function summarize(summary: ProductJsonSummary): string {
