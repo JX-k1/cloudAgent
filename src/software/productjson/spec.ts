@@ -43,7 +43,7 @@ const CONTROL_TABLE = [
 ].join("\n");
 
 const SYS_WHITELIST = [
-  "sys_type 白名单：play / asr / timer / timers / process / doa / boot",
+  "sys_type 白名单：play / asr / timer / process / doa / boot",
   "sys_opr 白名单（只列常用的）：user_player_stop、user_player_set_volume_min/max/mid/up/down、" +
     "user_player_speaker_mute/unmute、user_player_shutup_mode/exit、user_player_beep_mode、" +
     "user_player_normal_mode、user_asr_goto_sleep/goto_awakend、user_asr_recognize_enable/disable、" +
@@ -174,7 +174,7 @@ export function specSystemPrompt(
     '- 若明确要求直接 PWM 开灯恢复上次亮度，当前配置无法把变量绑定到 duty。不得改成固定值冒充恢复，也不能删除该需求。此时只返回 {"unsupported":"pwm_brightness_memory"}。',
     "- 串口收到指令再响应时 trigger 写 [\"uart_in\"]，并给 msgno（0–255）；",
     "- 定时器：先在 timers 里声明 {\"name\":\"timer1h\",\"time\":3600,\"action\":\"要执行的行为名\",\"reply\":\"可选播报\"}；" +
-      "time 是毫秒，action 必须是已存在的行为；启动定时器写 " +
+      "time 是毫秒，action 必须是已存在的行为；仅供超时触发的行为用 trigger:[]，省略 words 和 reply，可在 controls 中启动下一个定时器。启动定时器写 " +
       "{\"type\":\"sys\",\"sys_type\":\"timer\",\"sys_opr\":\"timer_start\",\"data\":\"timer1h\"}；" +
       "停止单个定时器带 data，停止全部定时器写不带 data 的 timer_stop（生成器会自动逐个停止）；" +
       "定时器名 2–15 字符且在 timers 内唯一，timer_start 不写 time 时自动取同名 time；",

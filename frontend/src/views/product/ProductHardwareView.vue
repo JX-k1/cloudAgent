@@ -129,7 +129,6 @@ onMounted(load);
         />
         <div v-else class="product-detail-empty">
           <p>选择左侧硬件设计查看详情</p>
-          <span>或新建一个硬件草稿。</span>
         </div>
       </section>
     </main>

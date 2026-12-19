@@ -24,6 +24,7 @@ import {
   type RequirementConflict,
 } from "../../hardware/requirementFeasibility";
 import type { TokenUsage } from "../../types";
+import { ONLINE_VOICE_GUIDANCE, isOnlineVoiceRequirement } from "../../software/productjson/defaultModule";
 
 export type RequirementBriefStatus =
   | "clarifying"
@@ -194,6 +195,8 @@ const BRIEF_SYSTEM_PROMPT_BASE = `你是一个软硬件产品需求分析师。�
 13. 平台没有的能力必须写入 gaps，capabilityKey 用短英文/下划线，severity 只能是 blocking、degraded、nice_to_have；recommendations 最多 4 条，gaps 最多 5 条。**已收录在【平台已收录的 KiCad 器件】里的物料不属于缺口**，不要为它们生成 gaps；主控芯片/模组本身也不属于缺口。
 14. 选择题的推荐项优先使用【平台已收录的 KiCad 器件】里的物料；没有对应器件时再推荐通用主流方案。
 15. 主控选型规则：
+   - ${ONLINE_VOICE_GUIDANCE}
+   - 以下主控选择题和默认选型仅适用于确实需要硬件主控的产品，纯软件需求跳过。
    - 【目标芯片/模块】已给出，或用户本次输入/历史对话里明确点名了芯片、模组、开发板（例如 ESP32-S3、CI-03T、SU-03T、STM32F103）→ 直接用它，**不要**再问主控，也不要换成别的。
    - 没指定时，**不要默认 ESP32-S3**，也**不要**自己拍板：questions 的第一条必须是“主控用哪颗”的选择题，2–4 个选项优先来自【平台已收录的 KiCad 器件】，其余用行业通用主流型号，每个选项的 description 写清适用场景（要不要联网、是否离线语音、成本/体积/开发难度），并标一个 recommended。选项的 value 用具体型号名（例如 "ESP32-S3"、"CI-03T"）。
    - **离线语音类需求**（离线语音、语音识别、语音控制、语音指令、唤醒词、命令词、声控等）且用户没指定模组时：主控选择题的推荐项固定为 **CI-03T**（平台离线语音默认首推，可直接生成产品版本 JSON → 固件），description 写明“离线语音首选，平台已支持自动生成固件”，source 用 ai、不要因此记 gaps。
@@ -310,12 +313,13 @@ export function guardHardwareRequirementFeasibility(
 }
 
 /** 【目标芯片/模块】上下文：未指定时要求模型让用户选择，而不是默认 ESP32-S3 */
-export function chipContextLine(chipName?: string): string {
+export function chipContextLine(chipName?: string, requirement = ""): string {
   const name = String(chipName ?? "").trim();
   if (name) {
     return `【目标芯片/模块】\n${name}`;
   }
-  return "【目标芯片/模块】\n未指定：如果用户本次输入或历史对话里没有明确主控型号/模组，必须在 questions 里让用户选择主控（2–4 个候选，优先用平台已收录的 KiCad 器件，其余用行业通用主流型号，标一个推荐项），不要默认 ESP32-S3；用户已经指定过的不要再问。离线语音类需求（离线语音、语音识别、语音控制、语音指令、唤醒词、命令词、声控等）的推荐项固定是 CI-03T（平台默认首推，可直接生成产品版本 JSON → 固件）。";
+  if (isOnlineVoiceRequirement(requirement)) return `【目标芯片/模块】\n${ONLINE_VOICE_GUIDANCE}`;
+  return "【目标芯片/模块】\n未指定：仅当需要硬件主控且用户没有明确主控型号/模组时，必须在 questions 里让用户选择主控（2–4 个候选，优先用平台已收录的 KiCad 器件，其余用行业通用主流型号，标一个推荐项），不要默认 ESP32-S3；用户已经指定过的不要再问。仅离线语音硬件需求默认首推 CI-03T。";
 }
 
 function cleanText(value: unknown, max: number): string {
@@ -758,6 +762,17 @@ function fallbackBrief(input: string): RequirementBrief {
   return { ...brief, feasibility: assessSoftwareFeasibility(brief) };
 }
 
+// 模型仍可能照搬目录中的离线模组，整题移除以免留下失效的 recommended 值。
+export function guardOnlineVoiceRecommendations(brief: RequirementBrief, requirement: string): void {
+  if (!isOnlineVoiceRequirement(requirement)) return;
+  const offline = /离线语音(?:模组|模块|芯片)|(?:SU|CI)[-\s]?(?:03T|23T|63T|73T|95C)/i;
+  brief.recommendations = brief.recommendations.filter(item =>
+    !offline.test(`${item.name} ${item.catalogId || ""}`));
+  brief.questions = brief.questions.filter(item =>
+    !offline.test([item.question, item.recommended, ...item.options.flatMap(o => [o.value, o.label])].join(" ")));
+  if (brief.status === "clarifying" && !brief.questions.length) brief.status = "awaiting_confirmation";
+}
+
 export async function buildRequirementBrief(
   input: BuildRequirementBriefInput,
 ): Promise<RequirementBrief> {
@@ -782,7 +797,7 @@ export async function buildRequirementBrief(
     input.productContext
       ? `【产品上下文】\n${input.productContext.slice(0, 3000)}`
       : "【产品上下文】\n暂无",
-    chipContextLine(input.chipName),
+    chipContextLine(input.chipName, guidanceQuery),
     hardwareProfile
       ? `【硬件事实约束（已核实，必须服从；与用户要求冲突时必须先提问，不要照抄进可执行需求）】\n${renderModuleGuidance(hardwareProfile).join("\n")}`
       : "",
@@ -846,6 +861,7 @@ export async function buildRequirementBrief(
       updatedAt: new Date().toISOString(),
     };
 
+    guardOnlineVoiceRecommendations(brief, guidanceQuery);
     if (!brief.plan.length) {
       brief.plan = ["确认需求范围", "实现核心功能", "验证并交付"];
     }

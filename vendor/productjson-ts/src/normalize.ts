@@ -905,6 +905,7 @@ export class Builder {
     const acts: any[] = [];
     let uart_idx = 0;
     const behaviors = this._behaviors();
+    const timerTargets = new Set(this._timer_defs().map((t: any) => pyGet(t, "action")));
     for (let i = 0; i < behaviors.length; i += 1) {
       const b = behaviors[i];
       const action = pyGet(b, "action");
@@ -912,6 +913,9 @@ export class Builder {
         throw new SpecError(`第 ${i + 1} 个行为缺少 action 名`);
       }
       let trig = pyGet(b, "trigger", ["cmd"]);
+      // 仅供超时事件复用的控制序列由下方 _TIMER_OUT_ 展开，不能再生成无触发的命令。
+      if (Array.isArray(trig) && !trig.length && timerTargets.has(action) &&
+          !pyTruthy(pyGet(b, "words")) && !pyTruthy(pyGet(b, "reply"))) continue;
       if (typeof trig === "string") {
         trig = [trig];
       }
@@ -931,7 +935,7 @@ export class Builder {
       const reply = pyStr(pyOr(pyGet(b, "reply"), ""));
 
       cmds.push({
-        num: pyStr(i + 1),
+        num: pyStr(cmds.length + 1),
         tips: "", wordTips: "",
         action: action,
         trigger: trig,
@@ -1093,6 +1097,11 @@ export class Builder {
 
   /** 一个 spec 控制项可能展开成多个平台控制项（未指定名字的 timer_stop 展开为停止所有定时器） */
   private _build_control_list(c: any, action: any): any[] {
+    // 旧提示词同时列出 timers 和 timer。两种写法都要走相同的参数补全和停止展开。
+    if (pyGet(c, "type") === "sys" && pyGet(c, "sys_type") === "timers" &&
+        ["timer_start", "timer_stop"].includes(pyGet(c, "sys_opr"))) {
+      c = { ...c, sys_type: "timer" };
+    }
     if (
       pyGet(c, "type") === "sys" &&
       pyGet(c, "sys_type") === "timer" &&

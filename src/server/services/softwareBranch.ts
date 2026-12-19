@@ -22,6 +22,7 @@ import {
 } from "../../software/productjson/lib";
 import {
   DEFAULT_VOICE_MODULE,
+  isOnlineVoiceRequirement,
   looksLikeDocumentationWork,
   looksLikeOfflineVoiceRequirement,
   mentionsOtherMcu,
@@ -179,6 +180,15 @@ export async function resolveSoftwareBranch(input: {
         : "本次需求是输出文档/协议说明，不涉及固件生成。",
     };
   }
+  // 旧简报可能残留模型推荐的离线模组，不能据此把网页任务派给固件生成器。
+  if (isOnlineVoiceRequirement(softwareIntentText(input.brief)) &&
+      !input.chipNames?.some(Boolean) && !findModuleInText(input.brief.userMessage || "", modules)) {
+    return {
+      branch: "remote", module: null, reason: "在线或网页语音需求，交给软件执行器",
+      libError: null, forced: false, unsupportedModules: [], notice: "",
+    };
+  }
+
   if (hit) {
     return {
       branch: "productjson",

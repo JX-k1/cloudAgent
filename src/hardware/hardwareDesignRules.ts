@@ -1,3 +1,4 @@
+import { requiresI2sAudioAmplifier } from "./audioRequirements";
 // 需求约束在原理图层的确定性核对。
 //
 // 这些规则与具体板名无关，只读取「需求声称的电源/接地约束 + 结构化网表」：
@@ -390,18 +391,6 @@ function pwmPinIssues(
       target: `${module.ref}.${pin.number}`,
       message: `${module.ref}.${pin.number}（${pin.name}）没有在 ${profile.name} 的已核实 PWM 引脚中，不能直接作为舵机 PWM；可用引脚：${pins.join("、")}`,
     }));
-}
-
-/** 需求是否明确把“功放”限定为 I2S/数字音频输入，而不是任意模拟功放。 */
-function requiresI2sAudioAmplifier(requirement: string): boolean {
-  const clauses = String(requirement ?? "").split(/[。；;\n]/);
-  return clauses.some((clause) => {
-    for (const match of clause.matchAll(/功放|放大器|audio\s*amplifier|class[-\s]*d\s*amplifier/gi)) {
-      const window = clause.slice(Math.max(0, (match.index ?? 0) - 28), (match.index ?? 0) + match[0].length + 36);
-      if (/I2S|I²S|数字(?:音频)?输入/i.test(window)) return true;
-    }
-    return false;
-  });
 }
 
 type I2sAmpRolePin = { role: "DIN" | "BCLK" | "LRCLK"; number: string; name: string };

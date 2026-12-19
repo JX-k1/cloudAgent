@@ -5,6 +5,8 @@ import test from "node:test";
 import { SystemMessage } from "@langchain/core/messages";
 import { collectPartEvidence, extractDocument } from "../src/hardware/partEvidence";
 import { mergeWiring, wireSelectedParts } from "../src/hardware/designStages";
+import { augmentBlocks } from "../src/hardware/kicadSpecPlan";
+import { findBuiltinModuleProfile } from "../src/hardware/moduleProfiles";
 import { applyElectricalPatch, repairEndpoints, guardDraftRepair } from "../src/hardware/designQuality";
 import { analyzeElectricalGraph, parseResistance, MIC, DW } from "../src/hardware/electricalGraph";
 import { invokeRepair, repairTool } from "../src/hardware/repairTools";
@@ -50,6 +52,34 @@ test("详细设计独立调用，传递实际资料，忽略选型阶段的臆�
     });
   assert.deepEqual(result.design.board, selection.board);
   assert.deepEqual(result.design.parts, [{...sample, pins:{5:"+3V3"}, nc:[4]}]);
+});
+
+test("SU-63T 主控描述含音频功能时仍保留 mcu", () => {
+  const mcu = { block: "mcu", need: "SU-63T 蓝牙语音模组，内置音频 Codec 与功放", query: "SU-63T voice module", minPins: 18 };
+  const profile = findBuiltinModuleProfile("SU-63T");
+  assert.ok(profile);
+  const blocks = augmentBlocks([mcu], "SU-63T，ECM 咪头接麦克风输入脚，USB 转串口", profile);
+  assert.deepEqual(blocks.find(block => block.block === "mcu"), mcu);
+});
+
+test("模型回传 board 时仅采纳接线，不能覆盖锁定的板框或绕过其他字段校验", async () => {
+  const logs: string[] = [];
+  const board = { width: 60, height: 40, layers: 2, ground_plane: "GND" };
+  const run = (extra: object) => wireSelectedParts({} as never, { ...selection, board },
+    { model: "fake", requirement: "USB 供电", rules: "board.ground_plane 填 GND", log: line => logs.push(line) }, {
+      evidence: (parts, signal) => collectPartEvidence(parts, signal, { read, catalog: [], lookup: async () => undefined }),
+      invoke: async (_, messages) => {
+        assert.match(String(messages[0].content), /禁止返回 board/);
+        return { model: "fake", usage, content: JSON.stringify({ ...JSON.parse(response), board: { width: 99 }, ...extra }) };
+      },
+    });
+  const result = await run({ power_nets: ["+3V3"] });
+  assert.equal(result.design.board, board);
+  assert.deepEqual(result.design.parts, [{ ...sample, pins: { 5: "+3V3" }, nc: [4] }]);
+  assert.deepEqual(result.design.power_nets, ["+3V3"]);
+  assert.ok(logs.some(line => line.includes("已忽略接线结果中的 board")));
+  await assert.rejects(run({ extra: true }), /详细电路设计接线校验失败.*extra/s);
+  await assert.rejects(run({ parts: { U11: { pins: {}, libId: "other" } } }), /libId/);
 });
 
 test("详细设计不能丢器件、改板框、换料、重复接 NC 或修改不存在的器件", () => {

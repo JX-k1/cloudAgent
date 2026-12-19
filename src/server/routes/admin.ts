@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { requireAdmin } from "../middleware";
+import zbit from "./zbit";
 import { registerUser, countAdmins, setUserAdmin } from "../../db/users";
 import {
   validatePhone,
@@ -117,6 +118,7 @@ import { getProvider } from "../../executors/registry";
 const router = Router();
 
 router.use(requireAdmin);
+router.use("/zbit",zbit);
 
 router.get("/products", async (req, res) => {
   try {

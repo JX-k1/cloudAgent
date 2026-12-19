@@ -1,3 +1,5 @@
+import { requestedAudioPhrases, requiresI2sAudioAmplifier, wantsDigitalMic } from "./audioRequirements";
+export { wantsDigitalMic } from "./audioRequirements";
 // 目标模组的「内部已集成外设」知识：硬件生成时用它避免重复设计。
 //
 // 背景：语音模组（CI-03T / SU-03T / SU-23T…）内部已经带音频 Codec、麦克风偏置/放大和功放，
@@ -329,10 +331,6 @@ function audioInterfaceOf(text: string, wordSource: string): MicInterface {
   return "unknown";
 }
 
-/** 需求是否明确要数字麦克风（有了就不该按「咪头走 2P 端子」处理） */
-export function wantsDigitalMic(text: string): boolean {
-  return /(I2S|MEMS|DMIC|PDM|数字麦克风|数字咪头)/i.test(String(text ?? ""));
-}
 
 /** 器件目录行 -> 模组画像（只关心带音频/集成信息的行） */
 export function profileFromSpecPart(row: ModuleSpecPartLike): ModulePeripheralProfile | null {
@@ -534,7 +532,8 @@ export function renderModuleElectricalFacts(
   return facts;
 }
 
-const MIC_BLOCK_RE = /麦克风|咪头|拾音|microphone|\bmic\b/i;
+const CONTROLLER_BLOCK_RE = /主控|单片机|\bmcu\b|microcontroller|main controller|voice module|语音模组/i;
+const MIC_BLOCK_RE = /语音输入|麦克风|咪头|拾音|microphone|\bmic\b/i;
 const SPEAKER_BLOCK_RE = /喇叭|扬声器|speaker|\bspk\b/i;
 const AUDIO_FUNCTION_RE = /功放|amplifier|codec|音频|audio/i;
 
@@ -560,16 +559,19 @@ export function adaptBlocksForModule(
     query: "Conn_01x02",
     minPins: 2,
   });
+  // 主控的描述常包含喇叭、功放或麦克风，不能按这些外围关键词删改主控。
+  const isController = (block: FunctionalBlock) => CONTROLLER_BLOCK_RE.test(block.block) ||
+    profile?.aliases?.some(alias => alias.toUpperCase() === block.block.trim().toUpperCase());
   /** 咪头/喇叭走端子外接：把对应功能块改成 2P 端子，不再要求器件本体 */
   const rewriteTerminals = (block: FunctionalBlock): FunctionalBlock | null => {
     const label = `${block.block} ${block.need} ${block.query}`;
+    if (isController(block)) return null;
     if (micTerminal && MIC_BLOCK_RE.test(label)) {
       changes.push(`「${block.block}」改为 2P 端子：需求要求咪头走端子外接，板上不放麦克风器件`);
-      // 模组自带偏置/放大时才说「在模组内部」；ESP32-S3 这类没有音频链路的不能这么写，否则提示词会误导
       return asTerminal(
         block,
         profile?.mic === "external-element"
-          ? "咪头外接端子（PH2.0/2P，偏置/放大在模组内部）"
+          ? "咪头外接端子（PH2.0/2P，偏置按模组规格书连接）"
           : "咪头外接端子（PH2.0/2P）",
         "microphone connector",
       );
@@ -595,6 +597,7 @@ export function adaptBlocksForModule(
   const integratedAudio = profile.integrated.some((item) => /音频|功放|Codec/i.test(item));
 
   const kept = blocks.filter((block) => {
+    if (isController(block)) return true;
     const label = `${block.block} ${block.need} ${block.query}`;
     const isMic = MIC_BLOCK_RE.test(label);
     const isSpeaker = !isMic && SPEAKER_BLOCK_RE.test(label);
@@ -611,6 +614,7 @@ export function adaptBlocksForModule(
   });
 
   const adapted = kept.map((block) => {
+    if (isController(block)) return block;
     // 需求要求咪头/喇叭走端子外接（「咪头接口使用 PH2.0/2P 端子」）：端子就是落地点，不要再放器件本体
     const terminal = rewriteTerminals(block);
     if (terminal) return terminal;
@@ -619,7 +623,7 @@ export function adaptBlocksForModule(
     if (profile.mic !== "external-element") return block;
     return {
       ...block,
-      need: "驻极体咪头（ECM）直连模组 MIC±（偏置/放大在模组内部）",
+      need: "驻极体咪头（ECM）直连模组 MIC±（偏置按模组规格书连接）",
       query: "electret microphone",
       minPins: 2,
     };
@@ -639,8 +643,8 @@ export function checkModulePeripheralConflicts(
   const errors: string[] = [];
   const label = (part: { ref: string; libId: string }) => `${part.ref}（${part.libId}）`;
 
-  const micParts = parts.filter((part) => /^(Sensor_Audio|Audio|Device:Microphone)/i.test(part.libId));
-  const ampParts = parts.filter((part) => /^Amplifier_Audio:/i.test(part.libId));
+  const micParts = parts.filter((part) => MIC_PART_RE.test(part.libId));
+  const ampParts = parts.filter((part) => AMP_PART_RE.test(part.libId));
 
   if (profile.mic === "integrated" || profile.mic === "socket") {
     for (const part of micParts) {
@@ -664,8 +668,8 @@ export function checkModulePeripheralConflicts(
   return errors;
 }
 
-const MIC_PART_RE = /^(Sensor_Audio|Microphone|Audio):|^Device:Microphone/i;
-const AMP_PART_RE = /^Amplifier_Audio:/i;
+const MIC_PART_RE = /^(Sensor_Audio|Microphone):|^Audio:(?!MAX98357|Speaker)|^Device:Microphone/i;
+const AMP_PART_RE = /^(?:Amplifier_Audio:|Audio:MAX98357)/i;
 const SPK_PART_RE = /^(Device:Speaker|Speaker:|Audio:Speaker)/i;
 /** 需求明确要求独立功放（"必须用 8002A"）时不删功放芯片 */
 const MANDATORY_AMP_RE = /(必须|务必|一定|强制|指定)[^。；;，,\n]{0,20}(8002|功放|amplifier)/i;
@@ -693,7 +697,8 @@ export function dropRedundantAudioParts<T extends { parts?: unknown }>(
   const micIntegrated = profile?.mic === "integrated" || profile?.mic === "socket";
   const micAnalogOnModule = profile?.mic === "external-element";
   const ampIntegrated = Boolean(profile?.integrated.some((item) => /功放/i.test(item)));
-  const ampMandatory = MANDATORY_AMP_RE.test(String(requirement ?? ""));
+  const ampMandatory = requiresI2sAudioAmplifier(requirement) ||
+    requestedAudioPhrases(requirement).some(phrase => MANDATORY_AMP_RE.test(phrase));
   // 喇叭本身不可能「内置在载板上」：模组带功放、或需求走端子时，板上的喇叭器件都是多余的
   const spkOnModule = spkViaTerminal || ampIntegrated;
   const dropAmp = ampIntegrated && !ampMandatory;

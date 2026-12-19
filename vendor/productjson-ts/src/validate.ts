@@ -1270,7 +1270,12 @@ function checkActions(
           rep.error("L2", "M11", cp + ".params.sys_args", "sys_args 必须是对象（不能是数组）");
         }
         const sysArgsDict = isDict(sysArgs) ? sysArgs : {};
-        if (sysType === "timer") {
+        if (opr === "timer_start" || opr === "timer_stop") {
+          if (sysType !== "timer") {
+            rep.error("L2", "M11", cp + ".params.sys_type", `${opr} 必须使用 sys_type=timer`);
+          }
+        }
+        if (sysType === "timer" || opr === "timer_start" || opr === "timer_stop") {
           const timerName = pyStr(pget(sysArgsDict, "arg1"));
           if (!timerName) {
             rep.error("L2", "M11", cp + ".params.sys_args.arg1", "定时器控制必须指定定时器名（arg1）");

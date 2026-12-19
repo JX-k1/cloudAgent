@@ -86,6 +86,7 @@ const routes: RouteRecordRaw[] = [
     children: [
       { path: "", redirect: "/admin/overview" },
       { path: "overview", name: "admin-overview", component: () => import("@/views/admin/OverviewView.vue") },
+      { path: "zbit-test", name: "admin-zbit-test", component: () => import("@/views/admin/ZbitTestView.vue") },
       {
         path: "eda-chats",
         name: "admin-eda-chats",

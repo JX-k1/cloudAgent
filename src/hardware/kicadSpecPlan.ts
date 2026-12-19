@@ -1,3 +1,4 @@
+import { requestedAudioPhrases } from "./audioRequirements";
 import { isStripDesign } from "./stripRequirements";
 // 规划、覆盖检查与提示词（工具循环 P2 之外的共用部分）：
 //   ① 规划：模型把需求拆成功能块，只给「检索词 + 最少引脚数」
@@ -155,7 +156,10 @@ export function augmentBlocks(
   const existing = new Set(blocks.map((block) => block.block.toLowerCase()));
   const result = [...blocks];
   for (const hint of BLOCK_HINTS) {
-    if (!hint.test.test(text)) continue;
+    if (hint.block.block === "microphone") {
+      if (blocks.some(({ block }) => /语音输入|咪头|麦克风|microphone/i.test(block))) continue;
+      if (!requestedAudioPhrases(text).some((phrase) => hint.test.test(phrase))) continue;
+    } else if (!hint.test.test(text)) continue;
     if ([...existing].some((name) => name.includes(hint.block.block) || hint.block.block.includes(name))) {
       continue;
     }
@@ -223,7 +227,7 @@ export function checkDesignCoverage(
   // 注意：模组资料里 ECM 的落地点本来就写成「ECM 咪头（或 2P 咪头座）」，所以需求没点名板载咪头时，
   // 一颗真正接在 MIC±/GND 上的 2P 连接器就算覆盖——上一版只认 huaqiu_* 器件，把修复轮补的
   // 「MIC_P + GND」2P 咪头座判成不合格，整轮白白失败。
-  const micBlock = blocks.find((block) => /microphone|麦克风|咪头/i.test(block.block));
+  const micBlock = blocks.find((block) => /microphone|语音输入|麦克风|咪头/i.test(block.block));
   if (micBlock) {
     const micText = `${micBlock.block} ${micBlock.need} ${micBlock.query}`;
     const ecm = isEcmRequirement(micText);

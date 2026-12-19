@@ -508,7 +508,7 @@ onUnmounted(() => {
               已重派，等待总指挥继续…
             </span>
             <button type="button" :disabled="actionState('plan_resume') !== 'idle'" @click="runAction('plan_resume')">
-              {{ actionState("plan_resume") === "sending" ? "重派中…" : actionState("plan_resume") === "sent" ? "已重派" : "重派总指挥" }}
+              {{ actionState("plan_resume") === "sending" ? "重派中…" : actionState("plan_resume") === "sent" ? "已重派" : "重派" }}
             </button>
           </div>
         </div>

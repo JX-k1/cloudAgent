@@ -37,6 +37,7 @@ import taskRoutes from "./routes/tasks";
 import conversationRoutes from "./routes/conversations";
 import feedbackRoutes from "./routes/feedback";
 import adminRoutes from "./routes/admin";
+import { startWorker as startZbitWorker } from "../zbit/jobs";
 import sfAdminRoutes from "./routes/sfAdmin";
 import { startSfPoller, stopSfPoller } from "../executors/sf/poller";
 import { startInboxStream, stopInboxStream } from "../executors/sf/inbox";
@@ -343,6 +344,7 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
 
   const port = parseInt(process.env.WEB_PORT || "3000", 10);
   const server = app.listen(port, () => {
+    server.once("close",startZbitWorker());
     logger.info({ port }, "Web 服务已启动");
   });
   server.on(

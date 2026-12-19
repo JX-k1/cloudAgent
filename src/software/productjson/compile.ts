@@ -142,7 +142,6 @@ export function findInvalidSpecIntegerFields(spec: any): string[] {
       }
       if (
         control?.type === "sys" &&
-        control?.sys_type === "timer" &&
         control?.sys_opr === "timer_start"
       ) {
         const duration = firstPresentKey(control, ["time", "duration", "arg2"]);

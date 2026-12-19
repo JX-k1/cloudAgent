@@ -1044,6 +1044,10 @@ async function generateAutonomousSpec(
     // 用户主动停止：原样抛出，不写成"选型失败"
     if (isHardwareCancelled(err)) throw err;
     const message = err instanceof Error ? err.message : String(err);
+    if (message.startsWith("详细电路设计接线校验失败")) {
+      specLog(hooks, message);
+      throw err;
+    }
     // 区分「工具循环本身坏了」和「选出来的器件没通过校验」：日志写清楚才能定位问题
     const validationFailure = /校验失败|不是有效 JSON|缺少 name|没有连接任何引脚/.test(message);
     const reason = validationFailure

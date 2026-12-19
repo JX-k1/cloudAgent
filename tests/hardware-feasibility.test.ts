@@ -3,6 +3,8 @@ import test from "node:test";
 
 import {
   findBuiltinModuleProfile,
+  wantsDigitalMic,
+  dropRedundantAudioParts,
   renderModuleElectricalFacts,
   renderModuleGuidance,
 } from "../src/hardware/moduleProfiles";
@@ -24,9 +26,35 @@ import {
   type RequirementBrief,
 } from "../src/server/services/requirementBrief";
 import { composeHardwareRequirement } from "../src/hardware/kicadAuto";
-import { checkRequirementCoverage } from "../src/hardware/kicadSpecPlan";
+import { augmentBlocks, checkRequirementCoverage } from "../src/hardware/kicadSpecPlan";
 
 const CI = findBuiltinModuleProfile("CI-03T")!;
+test("CI-03T 招财猫：保留主控和单个 ECM 输入，禁止项不触发 I2S 功放校验", () => {
+  const requirement = "桌面式前台招财猫摆件的主控载板。主控采用 CI-03T 离线语音模组（22 脚半孔焊盘，VCC 输入 3.6–5.5V，典型 5V，输入电流 >550mA，模组内部已有 LDO，不再外加 3.3V 稳压给 VCC 供电；脚 3 的 3V3 是内部 LDO 输出，只能带 <20mA 小负载，不作输入，也不回灌）。供电：单路 5V 直流输入（2P DC 插座或接线端子，额定输出 ≥2A），同时为 CI-03T 和舵机供电。舵机接口：载板放置 3P 排针或端子（5V、GND、PWM 信号）外接 5V 微型舵机；舵机 PWM 信号走 CI-03T 的硬件 PWM 引脚，优先 GPIO16，并避开脚 17（PG_EN，上电为高电平会进入烧录模式）。语音输入：2 脚驻极体 ECM 咪头（或 2P 咪头座），信号端接模组 MIC±/M1±，偏置端经 2.2kΩ 电阻接模组 B1；模组内部已有 Codec 和音频放大，不再设计 MEMS/I2S 麦克风、麦克风放大或独立功放。如需语音回应，喇叭直接接模组 SPK±（或 2P 喇叭插座），不再增加功放器件。预留 UART0 烧录口（PB5/TX、PB6/RX）测试点或排针。2 层 PCB，板框不超过 100×100mm；外壳与结构仅提供设计建议，不承诺量产。";
+  const controller = { block: "主控模组", need: "内置功放，直推喇叭", query: "CI-03T", minPins: 22 };
+  const blocks = augmentBlocks([controller,
+    { block: "语音输入", need: "咪头", query: "microphone", minPins: 2 },
+  ], requirement, CI);
+  assert.deepEqual(blocks[0], controller);
+  assert.deepEqual(blocks.filter(b => b.query === "electret microphone").map(b => b.block), ["语音输入"]);
+  assert.equal(wantsDigitalMic(requirement), false);
+  assert.deepEqual(analyzeDesignRequirementImplementation(built([]), requirement, CI)
+    .filter(issue => issue.code.startsWith("AUDIO_AMP")), []);
+  const parts = [{ libId: "Sensor_Audio:ICS-43434" }, { libId: "Audio:MAX98357A" }];
+  assert.deepEqual(dropRedundantAudioParts({ parts }, CI, requirement).design.parts, []);
+});
+
+test("数字接口按输入输出和否定范围分别判断", () => {
+  const missing = (text: string) => analyzeDesignRequirementImplementation(built([]), text)
+    .some(issue => issue.code === "AUDIO_AMP_MISSING");
+  assert.equal(missing("I2S MEMS 麦克风与模拟功放"), false);
+  assert.equal(missing("不再增加 I2S 数字功放"), false);
+  assert.equal(missing("不使用 MEMS 麦克风，必须使用 I²S 数字功放"), true);
+  assert.equal(missing("功放采用 I2S 输入"), true);
+  assert.equal(wantsDigitalMic("ECM 咪头，I2S 数字功放"), false);
+  assert.equal(wantsDigitalMic("板载 I2S MEMS 麦克风，不用功放"), true);
+  assert.deepEqual(augmentBlocks([], "不再设计 MEMS/I2S 麦克风"), []);
+});
 const SU23 = findBuiltinModuleProfile("SU-23T")!;
 const BROKEN_CI_REQUIREMENT =
   "供电分两路：一路 5V 舵机独立电源输入；另一路经板载 5V→3.3V LDO 单独给 CI-03T，两路不互相取电，全板单点共地。";

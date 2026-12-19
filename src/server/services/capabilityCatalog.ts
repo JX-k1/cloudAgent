@@ -4,6 +4,7 @@ import {
   type SpecPartSummaryRow,
 } from "../../db/hardwareSpecParts";
 import { listProductJsonModules } from "../../software/productjson/lib";
+import { ONLINE_VOICE_GUIDANCE } from "../../software/productjson/defaultModule";
 import type {
   BriefRecommendation,
   BriefRecommendationKind,
@@ -211,8 +212,9 @@ export async function buildCapabilityCatalog(
           )
           .join("\n")
       : "（暂无）",
-    "离线语音产品默认首推 CI-03T；用户明确点名其它型号时才换。",
-    "SU-63T 是蓝牙双模，生成时默认开启小程序、控件取平台产品模板；用户明确说不要小程序时才关。",
+    ONLINE_VOICE_GUIDANCE,
+    "仅离线语音硬件产品默认首推 CI-03T；用户明确点名其它型号时才换。",
+    "仅在已选定 SU-63T 蓝牙双模时，生成时默认开启小程序、控件取平台产品模板；用户明确说不要小程序时才关。",
     ...(softwareModules.some((item) => item.name === "JL-17T")
       ? [
           "JL-17T 是杰理 AC791N：中文单语言、8MB Flash、WiFi+BLE 小程序（版本 JSON 默认不启用，" +

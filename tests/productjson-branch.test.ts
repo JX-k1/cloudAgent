@@ -1008,6 +1008,22 @@ test("自学习模板按族区分：yzs 用 startStudy 系列，qytl 用 (CWSL_*
   );
 });
 
+test("在线语音需求不走离线固件，即使简报误推了 SU-63T", async () => {
+  const userMessage = "帮我做一个适合在B站玩的小游戏，用上语音模块";
+  for (const text of [userMessage, "网页语音控制", "在线语音识别", "浏览器声控游戏", "H5语音模块"]) {
+    assert.equal(looksLikeOfflineVoiceRequirement(text), false, text);
+  }
+  assert.equal(looksLikeOfflineVoiceRequirement("无需联网的语音控制开关"), true);
+  const brief = makeBrief({ userMessage, recommendations: [
+    { kind: "module", name: "SU-63T", required: true, source: "ai", catalogId: null },
+  ] });
+  const decision = await withEnv({ SOFTWARE_PRODUCTJSON: "auto" }, () =>
+    resolveSoftwareBranch({ brief, chipNames: [undefined] }),
+  );
+  assert.equal(decision.branch, "remote");
+  assert.equal(decision.module, null);
+});
+
 test("未指定模组的离线语音需求：默认首推 CI-03T 并提示用户", async () => {
   const brief = makeBrief({
     summary: "离线语音台灯",
@@ -1414,4 +1430,40 @@ test("CI-03T：红外控制缺设备 / 缺命令时被拦截", async () => {
   assert.equal(report.ok, false);
   assert.ok(report.errors.some((line) => line.includes("发送的命令为空")));
   assert.ok(report.errors.some((line) => line.includes("匹配的设备为空")));
+});
+
+test("CI-03T 七段摆手只生成一个语音行为，旧 timers 也补齐参数并在导入前拒绝数组", async () => {
+  const spec = timerSpec();
+  const duties = [7, 11, 7, 11, 7, 11, 9];
+  const start = (n: number) => ({ type: "sys", sys_type: "timers", sys_opr: "timer_start", data: "swing" + n });
+  spec.pins = [{ pin: "16", function: "PWM0", params: { frequency: 60 } }];
+  spec.timers = duties.map((_, i) => ({ name: "swing" + (i+1), time: 400, action: "Step" + i }));
+  spec.behaviors = [
+    { action: "Wave", trigger: ["cmd"], words: ["摆摆手"], controls: [
+      { type: "sys", sys_type: "timers", sys_opr: "timer_stop" }, start(1),
+    ] },
+    ...duties.map((duty, i) => ({ action: "Step" + i, trigger: [], controls: [
+      { type: "gpio", function: "PWM0", op: "set", duty },
+      ...(i < 6 ? [start(i+2)] : []),
+    ] })),
+  ];
+  const result = await compileProductJson(spec);
+  assert.ok(result.ok, result.errors.join("\n"));
+  const version = result.doc._ver_list[0];
+  const acts = JSON.parse(version.action_config);
+  assert.equal(acts.length, 9);
+  assert.equal(acts[1].ctrl_items.length, 8);
+  for (let i = 0; i < 7; i++) {
+    const params = acts[i+1].ctrl_items.at(-1).params;
+    assert.equal(params.sys_type, "timer");
+    assert.deepEqual(params.sys_args, {arg1: "swing" + (i+1), arg2: 400, arg3: "1"});
+    assert.equal(acts[i+2].ctrl_items[0].params.duty, duties[i]);
+  }
+  assert.equal(acts[8].ctrl_items.length, 1);
+  const broken = acts[2].ctrl_items[1].params;
+  broken.sys_type = "timers";
+  broken.sys_args = [];
+  version.action_config = JSON.stringify(acts);
+  const {runProductJsonLive} = await import("../src/software/productjson/live");
+  await assert.rejects(runProductJsonLive({settings: getProductJsonSettings(), doc: result.doc}), /导入前配置校验失败[\s\S]*sys_args/);
 });

@@ -20,9 +20,21 @@ export const DEFAULT_VOICE_MODULE = "CI-03T";
 const OFFLINE_VOICE_PATTERN =
   /(离线语音|语音识别|语音控制|语音指令|语音交互|语音模组|语音模块|语音芯片|唤醒词|唤醒语|命令词|声控|智能语音|语音开关|语音灯|语音面板|语音插座|语音风扇|语音窗帘|语音空调|语音取暖器)/;
 
+export const ONLINE_VOICE_GUIDANCE =
+  "在线、联网、云端或网页场景（含浏览器、H5、B站、哔哩哔哩、直播间）优先于离线语音选型规则。即使用户说“语音模块”，也不要推荐 SU-63T、CI-03T 等离线语音模组或把它们列为选项。纯软件场景不问主控，hardwareRequirement 留空，按软件语音功能规划麦克风采集、浏览器语音识别或在线语音服务。运行方式不清楚时先确认运行环境。";
+
+export function hasOnlineContext(text: string): boolean {
+  const positive = text.replace(/(?:无需|不需要|不支持|不要|不用|不|禁止)\s*(?:接入|使用|依赖)?\s*(?:联网|在线|网络|网页|云端|互联网)/g, " ");
+  return /在线|联网|云端|云语音|网页|浏览器|网站|直播间|弹幕|哔哩哔哩|b\s*站|bilibili|\b(?:web|webapp|browser|online|html5?|h5)\b/i.test(positive);
+}
+
+export function isOnlineVoiceRequirement(text: string): boolean {
+  return hasOnlineContext(text) && /语音|声控|唤醒词|命令词|麦克风|\b(?:voice|speech|asr)\b/i.test(text);
+}
+
 /** 需求文本是否属于「离线语音产品」范畴 */
 export function looksLikeOfflineVoiceRequirement(text: string): boolean {
-  return OFFLINE_VOICE_PATTERN.test(String(text ?? ""));
+  return OFFLINE_VOICE_PATTERN.test(String(text ?? "")) && !hasOnlineContext(text);
 }
 
 /**

@@ -7,6 +7,7 @@ import {
   assessSoftwareFeasibility,
   briefSystemPrompt,
   chipContextLine,
+  guardOnlineVoiceRecommendations,
   type RequirementBrief,
 } from "../src/server/services/requirementBrief";
 
@@ -42,6 +43,24 @@ test("主控未指定 + 离线语音：推荐项固定首推 CI-03T", () => {
   const line = chipContextLine();
   assert.match(line, /CI-03T/);
   assert.match(line, /默认首推/);
+});
+
+test("B站语音游戏不要求选主控，过滤模型误推的离线模组", () => {
+  const text = "帮我做一个适合在B站玩的小游戏，用上语音模块";
+  const line = chipContextLine(undefined, text);
+  assert.match(line, /浏览器语音识别/);
+  assert.doesNotMatch(line, /让用户选择主控|默认首推/);
+  const brief = briefWithHardware();
+  brief.status = "clarifying";
+  brief.questions = [{ id: "chip", question: "主控用哪颗", options: [{ label: "蓝牙双模", value: "SU63T" }] }];
+  brief.recommendations = [
+    { kind: "module", name: "SU-63T", required: true, source: "ai", catalogId: null },
+    { kind: "cloud", name: "在线语音识别", required: false, source: "ai", catalogId: null },
+  ];
+  guardOnlineVoiceRecommendations(brief, text);
+  assert.deepEqual(brief.recommendations.map(item => item.name), ["在线语音识别"]);
+  assert.deepEqual(brief.questions, []);
+  assert.equal(brief.status, "awaiting_confirmation");
 });
 
 function briefWithHardware(): RequirementBrief {

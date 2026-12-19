@@ -122,6 +122,12 @@ export async function runProductJsonLive(input: RunLiveInput): Promise<LiveFirmw
   };
 
   const lib: ProductJsonLib = await loadProductJsonLib(settings);
+  const report = lib.validate(input.doc);
+  if (!report.ok) {
+    const details = report.items.filter((item: any) => item.severity === "error")
+      .map((item: any) => `${item.path} ${item.message}`).join("\n");
+    throw new ProductJsonLiveError(`导入前配置校验失败：${details}`);
+  }
   if (!lib.LiveClient) {
     throw new ProductJsonLiveError("生成器没有导出 LiveClient，无法连平台构建固件");
   }
