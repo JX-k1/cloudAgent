@@ -78,7 +78,7 @@ function isActive(key: string): boolean {
         <span>返回首页</span>
       </router-link>
       <span class="product-nav-divider" aria-hidden="true"></span>
-      <strong class="product-nav-name">{{ productName || "产品空间" }}</strong>
+      <strong class="product-nav-name" :title="productName || undefined">{{ productName || "产品空间" }}</strong>
     </div>
     <nav class="product-nav-tabs">
       <router-link

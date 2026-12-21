@@ -4,6 +4,7 @@
 // 远端执行器拿不到这份 JSON，只能猜命令。这里读本地 product.json，确定性生成
 // Markdown 协议文档 + 指令表 CSV，再走与固件分支一致的任务卡/SSE/产物登记流程。
 
+import { briefOutcome } from "./briefOutcome";
 import { randomUUID } from "node:crypto";
 
 import {
@@ -243,7 +244,7 @@ export async function runProductDocFlow(params: ProductDocFlowParams): Promise<v
         taskId,
         name: taskName,
         description,
-        status: task?.status || finalStatus,
+        status: finalStatus,
         result: task?.result || "",
         firmwareLink: "",
         phases: phasesEmitted,
@@ -256,11 +257,7 @@ export async function runProductDocFlow(params: ProductDocFlowParams): Promise<v
     }
   }
 
-  const label =
-    task?.status === "completed" ? "已完成" : task?.status === "failed" ? "执行失败" : "已超时";
-  let text = `已按确认的计划执行，任务${label}。`;
-  if (task?.result) text += `\n\n${task.result.slice(0, 1200)}`;
-
+  const text = briefOutcome(finalStatus, task?.result);
   write(`data: ${JSON.stringify({ text })}\n\n`);
   await addMessage(params.conversationId, "ai", text).catch(() => {});
   try {

@@ -1,3 +1,4 @@
+import { configureJl, prepareJlSpec } from "./jlFeatures";
 // spec → 产品版本 JSON：编译、三层校验、摘要与落盘。
 //
 // 上游的 build() 只补机械字段，不做业务校验；所以这里必须紧接着跑 validate()，
@@ -246,7 +247,8 @@ export async function compileProductJson(spec: any): Promise<CompiledProductJson
   const lib = await loadProductJsonLib();
   let doc: any;
   try {
-    doc = lib.build(spec);
+    doc = lib.build(spec.product?.module === "JL-17T" ? prepareJlSpec(spec) : spec);
+    if (doc._p_system_ === "jl_ac791n" && spec.jl) configureJl(doc,spec.jl);
   } catch (err) {
     throw new ProductJsonCompileError(err instanceof Error ? err.message : String(err));
   }

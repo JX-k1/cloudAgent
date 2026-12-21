@@ -81,6 +81,13 @@ export async function ensureHardwareJobsTable(): Promise<void> {
       if ((err as {code?: string}).code !== "ER_DUP_FIELDNAME") throw err;
     }
   }
+  await getPool().query(`CREATE TABLE IF NOT EXISTS hardware_design_questions (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY, project_id INT NOT NULL,
+    design_id INT NOT NULL, question TEXT NOT NULL, answer MEDIUMTEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    INDEX (project_id, design_id, id),
+    FOREIGN KEY (project_id) REFERENCES hardware_projects(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
   // 生成过程日志：给用户看的进度流水（阶段切换、每轮 ERC/DRC、修复与导出细节）
   await getPool().query(`
     CREATE TABLE IF NOT EXISTS hardware_job_logs (

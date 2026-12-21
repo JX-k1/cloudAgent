@@ -33,9 +33,11 @@ import { cacheMessages, invalidateMessages, invalidateConversationList } from ".
 import { detectTaskCategory } from "../../../taskDetector";
 import { streamChat } from "../../services/chatService";
 import { resolveTargetChipFromBrief } from "../../services/targetChip";
+import { ONLINE_VOICE_GUIDANCE, isOnlineVoiceRequirement } from "../../../software/productjson/defaultModule";
 import { isStopIntent } from "../../services/stopIntent";
 import { getProvider } from "../../../executors/registry";
 import {
+  isBriefQuestion,
   briefExplanation,
   briefMessageContent,
   buildRequirementBrief,
@@ -226,7 +228,8 @@ export async function handleMessage(
 
     // 正在澄清/等待确认的简报优先处理，避免用户补充信息时又被分类成新任务
     const activeBrief = await getActiveRequirementBrief(convId, session.userId);
-    if (activeBrief) {
+    const answeringQuestion = !!activeBrief && isBriefQuestion(message);
+    if (activeBrief && !answeringQuestion) {
       // 简报更新同样是一次模型调用，先告诉前端处于“更新简报”阶段
       safeWrite(`data: ${JSON.stringify({ status: "brief_update" })}\n\n`);
       let briefUsage: TokenUsage | null = null;
@@ -272,7 +275,7 @@ export async function handleMessage(
 
     // 用户说“停一下 / 不做了 / 需求改了”时，SF 任务不调取消接口，只转交项目 lead agent。
     // 放在简报澄清分支之后：正在澄清需求时的“取消”仍然按更新简报处理，避免误伤。
-    if (isStopIntent(message)) {
+    if (!answeringQuestion && isStopIntent(message)) {
       const running = await listRunningTasksByConversation(convId).catch(() => []);
       const sfTask = running.find((row) => row.executor === "sf");
       if (sfTask) {
@@ -293,7 +296,7 @@ export async function handleMessage(
 
     // 会话里已有硬件项目时，先识别“改电路”的意图，命中则排队修改而不是走普通问答。
     // 关闭对话硬件生成后跳过这一步：不再产生新的硬件生成任务，消息按普通问答处理。
-    const hardwareProject = hardwareEnabled
+    const hardwareProject = hardwareEnabled && !answeringQuestion
       ? await findLatestHardwareProjectByConversation(session.userId, convId)
       : null;
     // 只发附件、没有文字时不猜“改电路”意图：没有可判断的自然语言输入，
@@ -397,7 +400,7 @@ export async function handleMessage(
       .slice(-1)[0]?.content;
     // 只发附件、没有文字时不做任务分类：没有可分类的自然语言输入，
     // 直接按普通对话回答（附件内容会在下面的流式请求里补给模型）。
-    const detection = message.trim()
+    const detection = !answeringQuestion && message.trim()
       ? await detectTaskCategory(message, {
           previousReply,
           model: chatModel,
@@ -415,7 +418,7 @@ export async function handleMessage(
         usage: classifyUsage,
       });
     }
-    await updateConversationCategory(convId, detection?.category ?? "none").catch(() => {});
+    if (!answeringQuestion) await updateConversationCategory(convId, detection?.category ?? "none").catch(() => {});
     log.info(
       { convId, category: detection?.category ?? "none", taskName: detection?.taskName },
       "任务分类完成"
@@ -483,7 +486,15 @@ export async function handleMessage(
       log.info({ convId }, "chat 分类：直接回答，不创建任务");
     }
 
-    const contextPrefix = productContext;
+    const contextPrefix = [
+      productContext,
+      answeringQuestion ? "待确认简报摘要：" + activeBrief?.brief.summary : "",
+    ].filter(Boolean).join("\n");
+    const systemPrompt = [
+      modelConfig.systemPrompt,
+      isOnlineVoiceRequirement(message + "\n" + contextPrefix) ? ONLINE_VOICE_GUIDANCE : "",
+      answeringQuestion ? "本轮只逐项回答用户疑问，不修改简报或启动任务。" : "",
+    ].filter(Boolean).join("\n");
     const replyStartedAt = Date.now();
     /** 本轮工具调用（思考过程）；结束后落一条 system 消息，刷新/切会话仍能展开 */
     const thinkingEntries: Array<{ kind: string; names: string[]; detail: string }> = [];
@@ -505,12 +516,13 @@ export async function handleMessage(
     const { fullContent, usage: combinedUsage } = await streamChat(
       {
         model: chatModel,
-        systemPrompt: modelConfig.systemPrompt,
+        systemPrompt,
         maxHistoryTokens: modelConfig.maxHistoryTokens,
         history,
         input: composedInput,
         imageParts: preparedAttachments?.imageParts,
         contextPrefix,
+        ...(answeringQuestion ? { tools: [] } : {}),
         userId: session.userId,
         conversationId: convId,
       },

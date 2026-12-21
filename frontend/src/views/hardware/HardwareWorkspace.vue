@@ -79,7 +79,7 @@ async function load() {
       viewingVersion.value =
         list.find((item) => item.id === viewingVersion.value?.id) || null;
     }
-    emit("updated", detail.project);
+    emit("updated", { ...detail.project, current_revision: detail.design?.revision ?? null });
   } catch (err) {
     if (request === loadId) error.value = errMsg(err);
   } finally {
@@ -147,6 +147,12 @@ function viewVersion(version: HardwareDesignVersion) {
   }
   viewingVersion.value = version;
   historyVisible.value = false;
+}
+
+function viewRecordVersion(id: number) {
+  const item = versions.value.find(v => v.id === id);
+  if (item) viewVersion(item);
+  else notice.value = "版本列表已变化，请重新打开版本历史";
 }
 
 function returnToCurrent() {
@@ -342,6 +348,11 @@ onMounted(() => {
         >
           版本历史
         </button>
+        <router-link v-if="project?.product_id && !viewingVersion" class="hw-btn hw-btn-ghost"
+          :to="{ name: 'product-chat', params: { id: project.product_id },
+            query: project.source_conversation_id ? { conversationId: project.source_conversation_id } : {} }">
+          {{ project.source_conversation_id ? "打开关联对话" : "产品对话" }}
+        </router-link>
         <button
           v-if="isArchived"
           class="hw-btn hw-btn-primary"
@@ -386,6 +397,10 @@ onMounted(() => {
             :key="projectId + '-' + (viewingVersion?.id ?? 'current')"
             :project-id="projectId"
             :prompt="projectPrompt"
+            :design-id="design?.id"
+            :revision="viewingVersion?.revision ?? design?.revision"
+            :readonly="isArchived || !!viewingVersion"
+            @view-version="viewRecordVersion"
             :preview-id="viewingVersion?.kicad_preview_id ?? null"
             @saved="onKicadSaved"
           />

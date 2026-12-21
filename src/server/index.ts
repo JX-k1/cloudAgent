@@ -316,7 +316,7 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
   app.use(
     "/api/hardware",
     hardwareJsonParser,
-    createHardwareJobsRouter(),
+    createHardwareJobsRouter(() => config),
     createHardwareRouter(() => config),
   );
   app.use("/api/eda", createEdaRouter());

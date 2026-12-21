@@ -128,6 +128,7 @@ export async function saveKicadPreviewAsDesign(input: {
   job?: {
     id: number;
     baseDesignId: number | null;
+    requirement?: string;
     resultJson: string;
     log: import("../db/hardwareUsage").HardwareGenerationLogInput;
   };
@@ -169,6 +170,7 @@ export async function saveKicadPreviewAsDesign(input: {
       description,
       specJson: {
         kicadPreviewId: preview.id,
+        ...(input.job?.requirement ? { requirement: input.job.requirement } : {}),
         metrics: preview.metrics,
         quality: preview.quality,
         files: preview.files,

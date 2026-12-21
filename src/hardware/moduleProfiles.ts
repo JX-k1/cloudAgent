@@ -560,7 +560,7 @@ export function adaptBlocksForModule(
     minPins: 2,
   });
   // 主控的描述常包含喇叭、功放或麦克风，不能按这些外围关键词删改主控。
-  const isController = (block: FunctionalBlock) => CONTROLLER_BLOCK_RE.test(block.block) ||
+  const isController = (block: FunctionalBlock) => CONTROLLER_BLOCK_RE.test(block.block.replace(/[_-]+/g, " ")) ||
     profile?.aliases?.some(alias => alias.toUpperCase() === block.block.trim().toUpperCase());
   /** 咪头/喇叭走端子外接：把对应功能块改成 2P 端子，不再要求器件本体 */
   const rewriteTerminals = (block: FunctionalBlock): FunctionalBlock | null => {

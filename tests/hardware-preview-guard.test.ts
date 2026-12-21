@@ -2,7 +2,21 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { validateSubmission, projectRequirement } from "../src/hardware/promptSnapshot";
 import { stripSelectionErrors } from "../src/hardware/stripRequirements";
-import { betterRepairBase, patchTargets } from "../src/hardware/routeRepair";
+import { betterRepairBase, patchTargets, nextRouteStrategy, footprintFailure } from "../src/hardware/routeRepair";
+
+test("封装错误停止重布，断线修复分别尝试补线、网格和重排", () => {
+  for (const type of ["malformed_courtyard", "drill_out_of_range"]) {
+    assert.ok(footprintFailure([type]));
+    assert.equal(nextRouteStrategy([type, "unconnected_items"], new Set(), []), undefined);
+  }
+  const tried = new Set<string>();
+  for (const expected of ["patch", "fine", "space", "targeted", "repack"]) {
+    assert.equal(nextRouteStrategy(["unconnected_items"], tried, ["GND"]), expected);
+    tried.add(expected);
+  }
+  assert.equal(nextRouteStrategy(["unconnected_items"], tried, ["GND"]), undefined);
+  assert.equal(nextRouteStrategy(["courtyards_overlap"], new Set(), []), "space");
+});
 import { augmentBlocks } from "../src/hardware/kicadSpecPlan";
 import { analyzeDesignRequirementImplementation } from "../src/hardware/hardwareDesignRules";
 import type { BuiltDesign, BuiltDesignPart } from "../src/hardware/kicadDesignBuild";

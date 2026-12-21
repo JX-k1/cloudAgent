@@ -24,7 +24,7 @@ import {
   type RequirementConflict,
 } from "../../hardware/requirementFeasibility";
 import type { TokenUsage } from "../../types";
-import { ONLINE_VOICE_GUIDANCE, isOnlineVoiceRequirement } from "../../software/productjson/defaultModule";
+import { ONLINE_VOICE_GUIDANCE, isOnlineVoiceRequirement, requestsVoiceController, isWebVoiceContext, mentionsOtherMcu } from "../../software/productjson/defaultModule";
 
 export type RequirementBriefStatus =
   | "clarifying"
@@ -371,6 +371,13 @@ function uniqueMatches(text: string, pattern: RegExp): string[] {
   return result;
 }
 
+/** 待确认期间只回答咨询，选项提交和带变更指令的混合输入仍要更新简报。 */
+export function isBriefQuestion(input: string): boolean {
+  const text = input.trim();
+  if (/请根据下面的选择|更新需求简报|(?:请|帮我|我要|需要|同时|顺便|另外|并且|然后|^|[，,。；;]\s*)(?:把|将|改成|改为|换成|增加|添加|加上|去掉|删除|取消|选用|采用|设计|生成|制作|实现|做一个)|我选|按推荐|按方案|确认并开始/i.test(text)) return false;
+  return /什么|怎么|如何|为什么|为何|哪[个里种些]|能否|可否|可以吗|有啥|区别|解释|科普|请教|[吗呢？?]\s*$|\b(?:what|why|how|where|when|could you explain)\b/i.test(text);
+}
+
 /**
  * 软件任务只放行软件范围；硬件设计走单独的硬件草稿流程。
  * 这是确定性的可行性门禁，不依赖模型判断，避免把硬件需求误派给代码执行器。
@@ -421,7 +428,7 @@ export function assessSoftwareFeasibility(
   const capabilities: string[] = [];
   // 只有硬件、且没有任何软件/固件产物信号时，确认后跳过软件任务
   const hardwareOnly =
-    hardwareMatches.length > 0 && !SOFTWARE_SIGNAL_PATTERN.test(text);
+    hardwareMatches.length > 0 && !SOFTWARE_SIGNAL_PATTERN.test(text) && !requestsVoiceController(text);
 
   if (hardwareMatches.length) {
     reasons.push(
@@ -449,7 +456,10 @@ export function assessSoftwareFeasibility(
   if (/(后端|服务端|API|数据库|MySQL|Redis|Node|Python|Java|Go)/i.test(text)) {
     capabilities.push("后端服务与数据库");
   }
-  if (/(微信小程序|小程序|移动端|App|Android|iOS)/i.test(text)) {
+  const mobileScope = [brief.userMessage, brief.summary, brief.softwareRequirement, ...brief.goals, ...brief.deliverables]
+    .join("\n")
+    .replace(/(?:无需|不需要|不用|不要|不做|不含|不涉及|不支持|不依赖|不开发|排除|无|without|no\b)[^，。；\n]{0,16}?(?:小程序|移动端|手机端|\b(?:app|android|ios)\b)(?:[、/和或及 ]*(?:微信小程序|小程序|移动端|手机端|\b(?:app|android|ios)\b))*/gi, "");
+  if (/(?:小程序|移动端|手机端|\b(?:app|android|ios)\b)/i.test(mobileScope)) {
     capabilities.push("移动端/小程序");
   }
   if (/(CLI|命令行|脚本|自动化)/i.test(text)) {
@@ -765,9 +775,32 @@ function fallbackBrief(input: string): RequirementBrief {
 // 模型仍可能照搬目录中的离线模组，整题移除以免留下失效的 recommended 值。
 export function guardOnlineVoiceRecommendations(brief: RequirementBrief, requirement: string): void {
   if (!isOnlineVoiceRequirement(requirement)) return;
+  // 明确选定模组时保留它，即使外围设备另有联网需求。
+  if (!isWebVoiceContext(requirement) && /(?:SU|CI)[- ]?\d{2}[TC]/i.test(requirement)) return;
   const offline = /离线语音(?:模组|模块|芯片)|(?:SU|CI)[-\s]?(?:03T|23T|63T|73T|95C)/i;
   brief.recommendations = brief.recommendations.filter(item =>
     !offline.test(`${item.name} ${item.catalogId || ""}`));
+  if (!isWebVoiceContext(requirement) && !mentionsOtherMcu(requirement) &&
+      !/英文识别|英语识别|多语言|仅软件|纯软件/i.test(requirement)) {
+    for (const q of brief.questions) {
+      if (!/主控|语音芯片|语音模[块组]|核心模[块组]/.test(q.question) &&
+          !q.options.some(o => /JL[- ]?17T/i.test(o.value + " " + o.label))) continue;
+      if (!/选|哪|型号|用|方案/.test(q.question) && !q.options.some(o => /ESP32|JL[- ]?17T/i.test(o.value))) continue;
+      const jl = q.options.find(o => /JL[- ]?17T/i.test(o.value + " " + o.label)) ?? {
+        label: "JL-17T", value: "JL-17T", description: "中文语音与联网，平台可直接生成固件",
+      };
+      q.options = [jl, ...q.options.filter(o => o !== jl && !offline.test(o.label + " " + o.value))].slice(0, 4);
+      q.recommended = jl.value;
+      // 避免旧推荐理由和首选项相矛盾，确认前不把备选 ESP32 锁成目标主控。
+      if (/ESP32/i.test(q.why || "")) q.why = "JL-17T 支持中文语音和联网，可由平台直接生成固件。";
+      brief.recommendations = brief.recommendations.filter(item =>
+        !/ESP32/i.test(item.name) || !["chip", "module", "component"].includes(item.kind));
+      for (const option of q.options) {
+        if (/ESP32/i.test(option.value + option.label)) option.description = "适合有嵌入式开发经验、需要自行调试的场景。";
+      }
+      for (const option of q.options) option.recommended = option === jl;
+    }
+  }
   brief.questions = brief.questions.filter(item =>
     !offline.test([item.question, item.recommended, ...item.options.flatMap(o => [o.value, o.label])].join(" ")));
   if (brief.status === "clarifying" && !brief.questions.length) brief.status = "awaiting_confirmation";

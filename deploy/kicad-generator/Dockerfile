@@ -14,11 +14,12 @@ RUN apt-get update \
 WORKDIR /app
 
 COPY requirements.txt /app/requirements.txt
+COPY patch_traceforge.py /app/patch_traceforge.py
 # traceforge-pcb 要求 Python 3.11+（kicad/kicad:9.0 基于 Debian 12，自带 3.11）
 RUN python3 -c "import sys; assert sys.version_info >= (3, 11), 'traceforge-pcb 需要 Python 3.11+，当前 %s' % sys.version" \
     && python3 -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir --disable-pip-version-check -r /app/requirements.txt \
-    && /opt/venv/bin/python -c "import traceforge; print('traceforge ok')"
+    && /opt/venv/bin/python /app/patch_traceforge.py
 
 COPY generate.py datasheet.py topology.py quality.py quality_score.py schematic_review.py placement.py layout_rules.py layout_search.py layout_trials.py layout_labels.py /app/
 COPY design.yaml /app/design.yaml

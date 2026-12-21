@@ -4,6 +4,14 @@
 // 真正的生成由 src/hardware/jobs.ts 的 worker 用 KiCad 引擎完成。
 
 import { validateSubmission, projectRequirement } from "../../hardware/promptSnapshot";
+import type { AppConfig } from "../../types";
+import { SystemMessage, HumanMessage } from "@langchain/core/messages";
+import { getPool } from "../../db/connection";
+import { invokeHardwareModel, resolveHardwareModelName } from "../../hardware/model";
+import { createTokenUsageMeter } from "../../hardware/modelUsage";
+import { logKicadGeneration } from "../../hardware/kicadDesign";
+import { publishDesignUpdate, readDesignContext } from "../../hardware/designContext";
+import { reserveHardwareSlot, withHardwareSlot } from "../../db/hardwareJobs";
 import { Router } from "express";
 import { requireAuth, type Session } from "../middleware";
 import { getCurrentHardwareDesign, getHardwareProject } from "../../db/hardware";
@@ -50,6 +58,7 @@ function publicJob(job: HardwareJobRow | null) {
     id: job.id,
     projectId: job.project_id,
     kind: job.kind,
+    instruction: job.kind === "revise" ? job.instruction : undefined,
     previewPrompt: job.kind === "preview" ? job.prompt : undefined,
     status: job.status,
     phase: job.phase,
@@ -112,7 +121,7 @@ function errorStatus(err: unknown): number {
   return kicadErrorStatus(err, 500);
 }
 
-export function createHardwareJobsRouter(): Router {
+export function createHardwareJobsRouter(getConfig: () => AppConfig): Router {
   const router = Router();
   router.use(requireAuth);
 
@@ -151,6 +160,69 @@ export function createHardwareJobsRouter(): Router {
     }
   });
 
+  router.get("/projects/:id/records", async (req, res) => {
+    const { userId } = (req as any)._session as Session;
+    try {
+      const project = await getHardwareProject(userId, Number(req.params.id));
+      if (!project) return res.status(404).json({ error: "项目不存在" });
+      const [records] = await getPool().execute(
+        `SELECT d.id AS designId, d.revision, d.created_at AS createdAt,
+                COALESCE(j.instruction,d.description,'保存设计') AS title, NULL AS answer
+           FROM hardware_designs d LEFT JOIN hardware_generation_jobs j
+             ON j.project_id=d.project_id AND j.design_id=d.id AND j.status='succeeded'
+          WHERE d.project_id=?
+          UNION ALL
+         SELECT d.id, d.revision, q.created_at, q.question, q.answer
+           FROM hardware_design_questions q JOIN hardware_designs d
+             ON d.id=q.design_id AND d.project_id=q.project_id
+          WHERE q.project_id=?
+          ORDER BY createdAt DESC, revision DESC LIMIT 100`, [project.id, project.id]);
+      const context = await readDesignContext(project, project.current_design_id);
+      res.json({ records, requirement: context.requirement, designId: project.current_design_id });
+    } catch (err) {
+      res.status(errorStatus(err)).json({ error: "读取记录失败，请刷新后重试" });
+    }
+  });
+
+  router.post("/projects/:id/question", async (req, res) => {
+    const { userId } = (req as any)._session as Session;
+    try {
+      const project = await getHardwareProject(userId, Number(req.params.id));
+      if (!project) return res.status(404).json({ error: "项目不存在" });
+      const question = String(req.body?.question ?? "").trim();
+      if (!question || question.length > 2000 || !project.current_design_id)
+        return res.status(400).json({ error: "请先保存设计，并输入 1 到 2000 字的问题" });
+      const context = await readDesignContext(project, req.body.baseDesignId);
+      const model = resolveHardwareModelName(await resolveJobModelName(userId, req.body.modelConfigId));
+      const slot = await reserveHardwareSlot(userId);
+      if (!slot) return res.status(409).json({ error: "硬件服务忙，请稍后提问" });
+      const answer = await withHardwareSlot(slot, async signal => {
+        await assertKicadQuota(userId);
+        const meter = createTokenUsageMeter();
+        let success = false;
+        try {
+          const reply = await invokeHardwareModel(getConfig(), [
+            new SystemMessage("你是硬件工程助手。根据当前工程及讨论简明回答问题，资料不足请说明。仅讨论，不能执行修改、声称已经修改或通过检查。"),
+            new HumanMessage(JSON.stringify({ ...context, question })),
+          ], { preferredModel: model, modelLabel: "question", signal, maxTokens: 2048,
+            onUsage: call => meter.add(call) });
+          success = true;
+          return reply.content;
+        } finally {
+          await logKicadGeneration({ userId, model: model || "hardware", usage: meter.snapshot(),
+            status: success ? "success" : "failed" });
+        }
+      });
+      await getPool().execute(
+        "INSERT INTO hardware_design_questions(project_id,design_id,question,answer) VALUES (?,?,?,?)",
+        [project.id, project.current_design_id, question, answer]);
+      await publishDesignUpdate(project, `v${context.revision} 提问：${question}\n${answer}`);
+      res.json({ answer });
+    } catch (err) {
+      res.status(errorStatus(err)).json({ error: err instanceof Error ? err.message : "提问失败" });
+    }
+  });
+
   /** 手动重新生成 / 按对话指令修改 */
   router.post("/projects/:id/jobs", async (req, res) => {
     const session = (req as any)._session as Session;
@@ -173,6 +245,8 @@ export function createHardwareJobsRouter(): Router {
       await assertKicadQuota(session.userId);
 
       if (kind === "revise") {
+        if (req.body.baseDesignId !== undefined && req.body.baseDesignId !== project.current_design_id)
+          return res.status(409).json({ error: "设计版本已更新，请刷新后重试" });
         const { jobId } = await enqueueHardwareRevise({
           requestKey,
           userId: session.userId,

@@ -33,6 +33,14 @@ export async function createTask(params: {
   return (rows as TaskRow[])[0];
 }
 
+async function touchFirmwareProduct(taskId: string) {
+  await getPool().execute(
+    "UPDATE products p JOIN conversations c ON c.product_id = p.id JOIN tasks t ON t.conversation_id = c.id " +
+    "SET p.updated_at = CURRENT_TIMESTAMP WHERE t.task_id = ? AND p.user_id = t.user_id",
+    [taskId],
+  );
+}
+
 export async function updateTaskStatus(
   taskId: string,
   status: TaskRow["status"],
@@ -58,6 +66,7 @@ export async function updateTaskStatus(
      ${status === "timeout" ? "AND status IN ('pending', 'running')" : ""}`,
     params
   );
+  if (firmwareLink && (r as mysql.ResultSetHeader).affectedRows) await touchFirmwareProduct(taskId);
   return (r as mysql.ResultSetHeader).affectedRows > 0;
 }
 
@@ -70,6 +79,7 @@ export async function updateTaskFirmwareLink(
     "UPDATE tasks SET firmware_link = ? WHERE task_id = ? AND status <> 'failed'",
     [firmwareLink, taskId]
   );
+  if (firmwareLink && (r as mysql.ResultSetHeader).affectedRows) await touchFirmwareProduct(taskId);
   return (r as mysql.ResultSetHeader).affectedRows > 0;
 }
 
@@ -104,11 +114,11 @@ export async function timeoutStaleTasks(olderThanMs: number): Promise<number> {
   return (r as mysql.ResultSetHeader).affectedRows;
 }
 
-export async function countRunningTasksByUser(userId: number): Promise<number> {
+export async function countRunningTasksByUser(userId: number, executor: "sf" | "productjson"): Promise<number> {
   const pool = getPool();
   const [rows] = await pool.execute(
-    "SELECT COUNT(*) as cnt FROM tasks WHERE user_id = ? AND status IN ('pending', 'running')",
-    [userId]
+    "SELECT COUNT(*) as cnt FROM tasks WHERE user_id = ? AND executor = ? AND status IN ('pending', 'running')",
+    [userId, executor]
   );
   return (rows as any[])[0].cnt as number;
 }

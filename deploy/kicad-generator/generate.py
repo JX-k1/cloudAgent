@@ -706,7 +706,20 @@ def usb_power_bridge(pcb, targets):
     return False
 
 
-def build_direct(design: Path, out: Path, *, route: bool, kicad_version: int, layout, trial, libs=None) -> dict:
+def check_drills(board, project: Path):
+    """Read the same minimum as KiCad without running a second full DRC per attempt."""
+    from placement import PlacementError
+    settings = json.loads(project.read_text(encoding="utf-8"))["board"]["design_settings"]
+    minimum = settings["rules"].get("min_through_hole_diameter", 0)
+    for fp in board.footprints:
+        for pad in fp.pads:
+            if 0 < pad.drill < minimum - 1e-6:
+                raise PlacementError(f"封装预检未通过：{fp.reference} ({fp.lib_id}) 焊盘 {pad.number} "
+                                     f"钻孔 {pad.drill:g} mm 小于工艺下限 {minimum:g} mm，请检查封装")
+
+
+def build_direct(design: Path, out: Path, *, route: bool, kicad_version: int, layout, trial, libs=None,
+                 fix_drills=False) -> dict:
     """Use a per-build generator. Never edit installed TraceForge source or class methods."""
     from traceforge.design.generate import Generator
     from traceforge.design.spec import load_spec
@@ -716,6 +729,7 @@ def build_direct(design: Path, out: Path, *, route: bool, kicad_version: int, la
 
     started = time.time()
     spec = load_spec(design)
+    from placement import local_repair, check_outline, outside
     if os.environ.get("KICAD_ROUTE_RETRY") == "patch":
         # The caller restores a hash-matched project into a fresh directory.
         # Keep its schematic UUIDs, footprints, existing copper and plane zones.
@@ -725,6 +739,7 @@ def build_direct(design: Path, out: Path, *, route: bool, kicad_version: int, la
         targets = json.loads(os.environ["KICAD_PATCH_NETS"])
         if not pcb or not sch or not targets:
             raise ValueError("missing patch project or targets")
+        check_outline(read_board(pcb))
         stats = dict(parts=len(read_board(pcb).footprints), board_mm=[spec.board.width, spec.board.height])
         if len(targets) == 1 and usb_power_bridge(pcb, targets):
             return dict(kind="direct", schematic=str(sch), pcb=str(pcb), stats=stats, route={"bridge": True})
@@ -833,15 +848,25 @@ def build_direct(design: Path, out: Path, *, route: bool, kicad_version: int, la
     result = generator.generate(out, overwrite=True)
     functions = {(p.ref, pin.number): pin.name for p in spec.parts if p.ref.startswith("U")
                  for pin in generator.libs.symbol(p.symbol).pins}
-    from placement import local_repair
+    pcb = Path(result.pcb)
+    drills = adapt_wroom_drills(pcb) if fix_drills and spec.fab == "jlcpcb" else 0
+    courtyards = repair_display_courtyards(pcb)
     anchors = {p.ref for p in spec.parts if p.at is not None}
-    moved = local_repair(result.pcb, spec, anchors)
+    retry = os.environ.get("KICAD_ROUTE_RETRY")
+    targets = json.loads(os.environ.get("KICAD_REPACK_NETS", "[]")) if retry == "targeted" else []
+    overflow = outside(read_board(pcb))
+    moved = local_repair(pcb, spec, anchors, rebuild=retry in ("repack", "targeted"), targets=targets)
     relocated = place_bypass(result.pcb, spec, fixed, functions)
+    board = read_board(pcb)
+    check_outline(board)
+    check_drills(board, Path(result.project))
+    if overflow:
+        print(f"[layout] 已完成越界器件重排：{', '.join(overflow)}，板框尺寸保持不变", file=sys.stderr)
     print(f"[layout] 局部避让 {moved}，去耦定位 {list(relocated)}", file=sys.stderr)
     route_result = None
     if route:
         plane = spec.board.ground_plane if spec.board.layers == 2 else None
-        grid = 0.15 if os.environ.get("KICAD_ROUTE_RETRY") == "fine" else 0.2
+        grid = 0.15 if retry in ("fine", "targeted") else 0.2
         if layout.weight and not os.environ.get("KICAD_ROUTE_RETRY"):
             try:
                 info, changes = propose(read_board(result.pcb), spec, fixed, layout, functions)
@@ -870,6 +895,8 @@ def build_direct(design: Path, out: Path, *, route: bool, kicad_version: int, la
         print(f"[libs] 写项目库表失败：{exc}", file=sys.stderr)
     return {
         "kind": "direct",
+        "adapted_drills": drills,
+        "repaired_courtyards": courtyards,
         "duration_s": round(time.time() - started, 2),
         "project": str(result.project),
         "schematic": str(result.schematic),
@@ -877,6 +904,7 @@ def build_direct(design: Path, out: Path, *, route: bool, kicad_version: int, la
         "issues": [
             {"severity": issue.severity, "message": issue.message}
             for issue in result.issues
+            if not (overflow and issue.severity == "warning" and "placed outside the board" in issue.message)
         ],
         "stats": result.stats,
         "route": route_result,
@@ -894,6 +922,37 @@ def build_cli(design: Path, out: Path, *, route: bool, check: bool, traceforge: 
     return result
 
 
+def repair_display_courtyards(pcb: Path) -> int:
+    """Close only uniquely paired sub-0.05mm gaps in the known eight-line outline."""
+    from traceforge import sexpr
+    from traceforge.sexpr import find, find_all, value
+    import math
+    text = pcb.read_text(encoding="utf-8")
+    if "Display:EA_T123X-I2C" not in text:
+        return 0
+    root = sexpr.parse(text)
+    count = 0
+    for fp in find_all(root, "footprint"):
+        if str(fp[1]) != "Display:EA_T123X-I2C":
+            continue
+        lines = [line for line in find_all(fp, "fp_line") if str(value(line, "layer")) == "F.CrtYd"]
+        if len(lines) != 8:
+            continue
+        ends = [find(line, key) for line in lines for key in ("start", "end")]
+        points = [tuple(float(str(v)) for v in end[1:3]) for end in ends]
+        pairs = [[j for j, q in enumerate(points) if i//2 != j//2 and math.dist(p, q) <= .05]
+                 for i, p in enumerate(points)]
+        if any(len(matches) != 1 for matches in pairs):
+            continue
+        for i, (j,) in enumerate(pairs):
+            if i < j and points[i] != points[j]:
+                ends[j][1:3] = ends[i][1:3]
+                count += 1
+    if count:
+        pcb.write_text(sexpr.dumps(root), encoding="utf-8")
+    return count
+
+
 def adapt_wroom_drills(pcb: Path) -> int:
     """Apply the existing JLCPCB adjustment only to the specified module's thermal pads."""
     from traceforge import sexpr
@@ -903,10 +962,11 @@ def adapt_wroom_drills(pcb: Path) -> int:
     root = sexpr.parse(pcb.read_text(encoding="utf-8"))
     count = 0
     for fp in find_all(root, "footprint"):
-        if str(fp[1]) != WROOM:
+        number = {WROOM: "41", "RF_Module:ESP32-C3-WROOM-02": "19"}.get(str(fp[1]))
+        if not number:
             continue
         for pad in find_all(fp, "pad"):
-            if list(map(str, pad[1:4])) != ["41", "thru_hole", "circle"]:
+            if list(map(str, pad[1:4])) != [number, "thru_hole", "circle"]:
                 continue
             if str(value(pad, "property")) != "pad_prop_heatsink":
                 continue
@@ -980,9 +1040,14 @@ def main() -> int:
     }
 
     build: dict
+    from placement import PlacementError, check_outline
     try:
         print("[1/5] build: direct Traceforge API")
-        build = build_direct(design, out, route=not args.no_route, kicad_version=9, libs=libs, layout=layout, trial=trial)
+        build = build_direct(design, out, route=not args.no_route, kicad_version=9, libs=libs,
+                             layout=layout, trial=trial, fix_drills=args.fix_small_drills)
+    except PlacementError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     except Exception as exc:  # noqa: BLE001 - fallback is intentional
         if os.environ.get("KICAD_ROUTE_RETRY") == "patch":
             raise
@@ -1022,11 +1087,14 @@ def main() -> int:
 
     report["files"]["schematic"] = str(sch)
     report["files"]["pcb"] = str(pcb)
+    if build.get("kind") != "direct":
+        from traceforge.kicad.pcb import read_board
+        check_outline(read_board(pcb))
 
     from traceforge.design.spec import load_spec
     spec = load_spec(design)
     if args.fix_small_drills and spec.fab == "jlcpcb":
-        patched = adapt_wroom_drills(pcb)
+        patched = build.get("adapted_drills", 0) or adapt_wroom_drills(pcb)
         if patched:
             report["patched_small_drills"] = patched
             print(f"patched {patched} 0.2mm drills to 0.3mm (WROOM thermal vias)")
@@ -1086,9 +1154,8 @@ def main() -> int:
                 routed, route_data = route_trial(pcb, trial["original"], trial["changes"],
                                                  trial["plane"], grid, remaining)
                 pcb.write_bytes(routed)
-                if args.fix_small_drills and spec.fab == "jlcpcb":
-                    if adapt_wroom_drills(pcb) != report.get("patched_small_drills", 0):
-                        raise ValueError("Inconsistent thermal drill count")
+                from traceforge.kicad.pcb import read_board
+                check_outline(read_board(pcb))
                 alt_step, alt_drc, alt_q = evaluate()
                 alternative = measure("adaptive", pcb, alt_q, alt_drc)
                 info["candidates"].append(alternative)
@@ -1155,8 +1222,11 @@ def main() -> int:
         if finding.get("severity") == "error":
             quality["issues"].append(dict(code="BUILD_ERROR", target="PCB", detail=finding["message"]))
     if report.get("patched_small_drills"):
-        quality["notes"].append(dict(code="THERMAL_DRILL", target="ESP32-S3-WROOM-1",
-                                    detail=f"按 JLCPCB 规则调整 41 脚的 {patched} 处散热孔，从 0.2 到 0.3 mm，需复核工艺"))
+        quality["notes"].append(dict(code="THERMAL_DRILL", target="ESP32-WROOM",
+                                    detail=f"按 JLCPCB 规则调整 {patched} 处散热孔，从 0.2 到 0.3 mm，需复核工艺"))
+    if build.get("repaired_courtyards"):
+        quality["notes"].append(dict(code="COURTYARD_REPAIR", target="EA_T123X-I2C",
+                                    detail="已闭合封装外廓线微小缺口，请复核装配间距"))
     if build.get("kind") != "direct":
         quality["issues"].append(dict(code="FALLBACK", target="PCB", detail="备用编译未执行完整布局约束，需重新生成"))
     quality["drcTypes"] = [r["type"] for r in violations + missing if r["severity"] == "error"]

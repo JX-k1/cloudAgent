@@ -312,6 +312,7 @@ export function findModuleByTokens(
   if (!wanted.length) return null;
   const hits: Array<{ module: ProductJsonModule; score: number }> = [];
   for (const module of modules) {
+    if (module.pSystem === "jl_ac791n" && !tokens.some(t => t?.trim().toUpperCase() === module.name)) continue;
     const own = moduleTokens(module);
     const matched = wanted.filter((token) => own.includes(token));
     if (matched.length) {
@@ -333,6 +334,10 @@ export function findModuleInText(
   if (!hay.trim()) return null;
   const hits: Array<{ module: ProductJsonModule; score: number }> = [];
   for (const module of modules) {
+    if (module.pSystem === "jl_ac791n") {
+      if (/(?:^|[^A-Za-z0-9_])JL-17T(?![A-Za-z0-9_])/i.test(hay)) hits.push({module,score:module.name.length});
+      continue;
+    }
     const sources = [module.name, ...(module.aliases ?? []), module.pSystem, module.chipType]
       .map((value) => String(value ?? "").trim())
       .filter((value) => value.length >= 3)

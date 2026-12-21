@@ -6,6 +6,7 @@
 //
 // 与远端链的唯一区别：任务 ID 是本地生成的（pj + 32 位 hex），不经过远端执行器。
 
+import { briefOutcome } from "./briefOutcome";
 import { randomUUID } from "node:crypto";
 
 import {
@@ -204,7 +205,7 @@ export async function runProductJsonFirmwareFlow(
         taskId,
         name: taskName,
         description,
-        status: task?.status || finalStatus,
+        status: finalStatus,
         result: task?.result || "",
         firmwareLink: task?.firmware_link || "",
         phases: phasesEmitted,
@@ -217,17 +218,7 @@ export async function runProductJsonFirmwareFlow(
     }
   }
 
-  const label =
-    task?.status === "completed"
-      ? "已完成"
-      : task?.status === "failed"
-        ? "执行失败"
-        : task?.status === "timeout"
-          ? "已超时"
-          : "已结束";
-  let text = `已按确认的计划执行，任务${label}。`;
-  if (task?.result) text += `\n\n${task.result.slice(0, 1200)}`;
-
+  const text = briefOutcome(finalStatus, task?.result);
   write(`data: ${JSON.stringify({ text })}\n\n`);
   await addMessage(params.conversationId, "ai", text).catch(() => {});
   try {

@@ -2,6 +2,33 @@ import { http } from "./client";
 import { API_BASE, TOKEN_KEY } from "@/config";
 import type { VoiceOptions } from "@/types";
 
+/** 语音平台链接需要带登录态按任务下载。其他来源保留原链接。 */
+export function isPlatformFirmware(link: string): boolean {
+  try {
+    return new URL(link).pathname === "/home/download/getFirmware";
+  } catch {
+    return false;
+  }
+}
+
+export async function downloadFirmware(taskId: string, progress: (text: string) => void) {
+  progress("正在获取固件…");
+  const response = await http.get<Blob>("/software/firmware/" + encodeURIComponent(taskId), {
+    responseType: "blob",
+    timeout: 150000,
+    onDownloadProgress: ({ loaded, total }) => {
+      if (total) progress("下载中 " + Math.round(100 * loaded / total) + "%");
+    },
+  });
+  const url = URL.createObjectURL(response.data);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  const extension = /\.(tar\.gz|zip|bin)\b/i.exec(response.headers["content-disposition"] || "")?.[1] || "bin";
+  anchor.download = "firmware-" + taskId + "." + extension;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
 /** 支持矩阵的一行：一个模组能不能自动生成产品版本 JSON */
 export interface ProductJsonModuleSupport {
   name: string;

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { downloadFirmware, isPlatformFirmware } from "@/api/software";
+import MessageAttachments from "./MessageAttachments.vue";
 import { computed, ref, watch } from "vue";
 import { renderMarkdown } from "@/utils/markdown";
 import { copyText } from "@/utils/clipboard";
@@ -13,6 +15,7 @@ const props = defineProps<{
   feedback?: FeedbackEntry;
   streaming?: boolean;
   firmwareLink?: string;
+  firmwareTaskId?: string;
   /** 生成中阶段提示，例如“正在生成需求简报…” */
   pendingText?: string;
   /** 思考过程（工具调用等内部动作），执行中默认展开、结束后收起 */
@@ -25,15 +28,6 @@ const emit = defineEmits<{ rate: [rating: number]; copied: [] }>();
 const html = computed(() => renderMarkdown(props.content));
 const liked = computed(() => props.feedback?.rating === 1);
 const disliked = computed(() => props.feedback?.rating === -1);
-const attachmentList = computed(() => props.attachments || []);
-
-function formatSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
 const thinkingOpen = ref(false);
 let thinkingWasActive = false;
 
@@ -57,9 +51,25 @@ const thinkingHeadline = computed(() => {
   return list.length ? list[list.length - 1].detail : "";
 });
 
+const downloadStatus = ref("");
+const directDownload = ref(false);
+async function onFirmwareClick(event: MouseEvent) {
+  if (directDownload.value || !props.firmwareTaskId || !isPlatformFirmware(props.firmwareLink || "")) return;
+  event.preventDefault();
+  if (downloadStatus.value) return;
+  try {
+    await downloadFirmware(props.firmwareTaskId, text => { downloadStatus.value = text; });
+  } catch {
+    directDownload.value = true;
+  } finally {
+    downloadStatus.value = "";
+  }
+}
+
 const firmwareFile = computed(() => {
   const link = props.firmwareLink;
   if (!link) return "";
+  if (isPlatformFirmware(link)) return "语音固件包";
   try {
     const url = new URL(link, window.location.origin);
     return decodeURIComponent(url.pathname.split("/").filter(Boolean).pop() || "") || "firmware.bin";
@@ -135,40 +145,7 @@ async function copyMessage() {
     </section>
 
     <!-- 用户消息的附件：图片点开看原图，其他文件点开下载 -->
-    <div v-if="attachmentList.length" class="msg-attachments" :class="role">
-      <template v-for="file in attachmentList" :key="file.id">
-        <a
-          v-if="file.kind === 'image'"
-          class="msg-image"
-          :href="file.url"
-          target="_blank"
-          rel="noopener noreferrer"
-          :title="file.name"
-        >
-          <img :src="file.url" :alt="file.name" loading="lazy" />
-        </a>
-        <a
-          v-else
-          class="msg-file"
-          :href="file.url"
-          :download="file.name"
-          target="_blank"
-          rel="noopener noreferrer"
-          :title="`下载 ${file.name}`"
-        >
-          <span class="msg-file-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"></path>
-              <polyline points="14 3 14 8 19 8"></polyline>
-            </svg>
-          </span>
-          <span class="msg-file-info">
-            <span class="msg-file-name">{{ file.name }}</span>
-            <span class="msg-file-size">{{ formatSize(file.size) }}</span>
-          </span>
-        </a>
-      </template>
-    </div>
+    <MessageAttachments :attachments="attachments" :class="role" />
 
     <div
       v-if="content || !(thinking && thinking.length)"
@@ -191,6 +168,7 @@ async function copyMessage() {
       v-if="firmwareLink && role === 'assistant'"
       class="firmware-card"
       :href="firmwareLink"
+      @click="onFirmwareClick"
       target="_blank"
       rel="noopener noreferrer"
       :aria-label="`下载固件 ${firmwareFile}`"
@@ -211,7 +189,7 @@ async function copyMessage() {
           <polyline points="7 10 12 15 17 10"></polyline>
           <line x1="12" y1="15" x2="12" y2="3"></line>
         </svg>
-        下载固件
+        {{ downloadStatus || (directDownload ? "改用平台链接下载" : "下载固件") }}
       </span>
     </a>
 

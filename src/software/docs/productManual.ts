@@ -29,6 +29,7 @@ export interface ProductManualResult {
 }
 
 export interface ProductManualOptions {
+  bindingGuide?: string[];
   /** 用户在生成前选定的唤醒词/音色/开机播报（优先于 JSON 里的值，用于展示） */
   voice?: VoicePreference;
   /** 本服务的任务 ID（写进文档，便于对账） */
@@ -252,6 +253,20 @@ export function buildProductManual(
   lines.push(`| 语音行为 | ${rows.length + 1} 个（含唤醒） |`);
   lines.push(`| 命令词 | ${commandCount} 条 |`);
   lines.push(`| 引脚配置 | ${pinList.length} 项 |`);
+  if (pSystem === "jl_ac791n") {
+    const config = parseBlock(version.cmd);
+    const display = config?.lvgl?.lvglserver === "enable" ? config.lvgl.lvglData : null;
+    if (display?.displayConfig?.["display-screen"] === "gc9d01_0_71_160x160")
+      lines.push("| 圆屏 | GC9D01 160×160 四线 SPI 单屏初始化，不支持平台实时字幕 |");
+    if (display?.touch?.enabled)
+      lines.push(`| 屏幕触控 | GST820，${display.lvgl_act_items?.length ? "请核对控件绑定" : "尚未绑定控件动作"}，不含机身触摸贴片 |`);
+    if (config?.lte?.enable === "enable")
+      lines.push("| 外接 4G | PA05/PA06 已分配给 UART0，波特率 921600，应用串口请另选 |");
+    const actions = parseBlock(version.action_config);
+    if (Array.isArray(actions) && actions.some(a => a?.ctrl_items?.some?.((c: any) =>
+        c?.params?.sys_opr === "user_agent_set_translate_mode")))
+      lines.push("| 在线翻译 | 普通话与英文，离线命令词仍使用中文 |");
+  }
   lines.push(
     `| 播报词条 | ${uniqueVoice.length} 条` +
       (options.voiceEstimatedKb
@@ -395,6 +410,11 @@ export function buildProductManual(
     "- 需要逐条命令的字节级说明与测试用例时，在对话里追加「生成协议文档」需求：本服务会基于同一份产品版本 JSON 输出协议文档 + 指令表 CSV。",
   );
   lines.push("");
+
+  if (options.bindingGuide?.length) {
+    lines.push("## 10. 云端智能体配置与扫码绑定", "");
+    lines.push(...options.bindingGuide.map(line => "- " + line), "");
+  }
 
   return {
     markdown: `${lines.join("\n")}\n`,

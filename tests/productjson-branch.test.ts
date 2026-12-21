@@ -24,6 +24,8 @@ import {
   summarizeProductJsonSettings,
 } from "../src/software/productjson/config";
 import { resolveSoftwareBranch } from "../src/server/services/softwareBranch";
+import { resolveTargetChipFromBrief } from "../src/server/services/targetChip";
+import { jlFeatures } from "../src/software/productjson/jlFeatures";
 import { buildModuleSupportMatrix } from "../src/software/productjson/supportMatrix";
 import { createLocalTaskId } from "../src/server/services/productJsonFlow";
 import type { RequirementBrief } from "../src/server/services/requirementBrief";
@@ -427,8 +429,8 @@ test("下载文件名：保留中文、去掉非法字符、空值兜底任务 I
   assert.equal(productJsonFileName({ productName: "", version: "" }, "pjabc"), "pjabc-product.json");
 });
 
-test("JL-17T / JL-17T1 已接入：命中 productjson 分支且不弹降级提示", async () => {
-  for (const name of ["JL-17T", "JL-17T1", "JL17T", "AC791N"]) {
+test("JL-17T 已接入：命中 productjson 分支且不弹降级提示", async () => {
+  for (const name of ["JL-17T"]) {
     const brief = makeBrief({
       summary: "JL-17T 语音灯",
       softwareRequirement: `用 ${name} 做语音开关灯与亮度调节`,
@@ -633,6 +635,7 @@ test("JL-17T 版本 JSON 结构：comm_config / cmd 默认块与平台版本页�
     product: { name: "JL 语音灯" },
   });
   assert.equal(compiled.ok, true, compiled.errors.join("\n"));
+  assert.equal((compiled.doc as any)._module_name_, "JL-17T");
   const ver = (compiled.doc as any)._ver_list[0];
   const parse = (text: any) => (typeof text === "string" ? JSON.parse(text) : text);
 
@@ -647,8 +650,8 @@ test("JL-17T 版本 JSON 结构：comm_config / cmd 默认块与平台版本页�
     "trans_rules",
     "wifi",
   ]);
-  assert.equal(comm.wifi.name, "JX-17T");
-  assert.equal(comm.ble.name, "JX-17T");
+  assert.equal(comm.wifi.name, "JL-17T");
+  assert.equal(comm.ble.name, "JL-17T");
   assert.deepEqual(comm.links, []);
   assert.deepEqual(comm.protocol_ids, []);
 
@@ -665,14 +668,14 @@ test("JL-17T 版本 JSON 结构：comm_config / cmd 默认块与平台版本页�
   }
   // 默认开启小程序（平台真实产品都是 iotserver=enable）：页面/控件由产品模板生成
   assert.equal(cmd.iot.iotserver, "enable", "JL 默认开启小程序");
-  assert.equal(cmd.iot.iot_profile.id, "JX_17T");
+  assert.equal(cmd.iot.iot_profile.id, "JL_17T");
   assert.equal(cmd.iot.iot_profile.ble, "enable");
   assert.equal(cmd.iot.iot_profile.wifi, "enable");
   assert.ok(
     Array.isArray(cmd.iot.ui_data) && cmd.iot.ui_data.length === 1,
     "iot.ui_data 必须是页面数组（null/[] 会让平台版本页崩溃）",
   );
-  assert.equal(cmd.iot.ui_data[0]?.page?.params?.id, "JX_17T");
+  assert.equal(cmd.iot.ui_data[0]?.page?.params?.id, "JL_17T");
   assert.ok(
     Array.isArray(cmd.iot.ui_data[0]?.items) && cmd.iot.ui_data[0].items.length > 0,
     "默认开启小程序时应有产品模板生成的控件",
@@ -698,7 +701,7 @@ test("JL-17T 版本 JSON 结构：comm_config / cmd 默认块与平台版本页�
   const offCmd = parse((off.doc as any)._ver_list[0].cmd);
   assert.equal(offCmd.iot.iotserver, "disable");
   assert.ok(Array.isArray(offCmd.iot.ui_data) && offCmd.iot.ui_data.length === 1);
-  assert.equal(offCmd.iot.ui_data[0]?.page?.params?.id, "JX_17T");
+  assert.equal(offCmd.iot.ui_data[0]?.page?.params?.id, "JL_17T");
 });
 
 test("生成前语音配置：唤醒词三个默认、音色取自模组库、试听地址按族", async () => {
@@ -937,7 +940,7 @@ test("spec 提示词按模组说明小程序默认与产品模板", async () => 
   assert.match(jlPrompt, /支持小程序/);
   assert.match(jlPrompt, /默认开启/);
   assert.match(jlPrompt, /"enable": false/);
-  assert.match(jlPrompt, /JX_17T/);
+  assert.match(jlPrompt, /JL_17T/);
   // 控制项只能用 GPIO/UART/PWM；LCD/MIC/USB 等专用功能要从能力字典摘要里滤掉
   assert.match(jlPrompt, /控制项只能选 GPIO_/);
   assert.match(jlCapability, /可用 GPIO_PA10 \/ PWM_T2/);
@@ -958,15 +961,13 @@ test("新模组的需求文本能命中，Flash 版本按型号后缀区分", as
   assert.equal(findModuleInText("用 CI-73T1 做风扇", modules)?.name, "CI-73T1");
   assert.equal(findModuleInText("用 CI1324 做风扇", modules)?.name, "CI-73T2");
   assert.equal(findModuleInText("用 JL-17T 做语音灯", modules)?.name, "JL-17T");
-  assert.equal(findModuleInText("用 JL-17T1 做语音灯", modules)?.name, "JL-17T");
-  assert.equal(findModuleInText("用 AC791N 做语音灯", modules)?.name, "JL-17T");
-  assert.equal(findModuleInText("用 JX-17T 做语音灯", modules)?.name, "JL-17T");
+  assert.equal(findModuleByTokens(["JL-17T"], modules)?.name, "JL-17T");
+  for (const alias of ["JL_17T", "JL17T", "JL-17T1", "JX-17T", "JX_17T", "JX17T", "AC791N"]) {
+    assert.equal(findModuleInText("用 " + alias + " 做语音灯", modules), null);
+    assert.equal(findModuleByTokens([alias], modules), null);
+  }
   assert.equal(findModuleByTokens(["CI13241"], modules)?.name, "CI-73T1");
   assert.equal(findModuleByTokens(["CI-95C2"], modules)?.name, "CI-95C2");
-  assert.equal(findModuleByTokens(["JL17T"], modules)?.name, "JL-17T");
-  assert.equal(findModuleByTokens(["JL-17T1"], modules)?.name, "JL-17T");
-  assert.equal(findModuleByTokens(["JL_AC7911"], modules)?.name, "JL-17T");
-  assert.equal(findModuleByTokens(["JX17T"], modules)?.name, "JL-17T");
 });
 
 test("新模组命中后走 productjson 分支，且不再弹降级提示", async () => {
@@ -1006,6 +1007,38 @@ test("自学习模板按族区分：yzs 用 startStudy 系列，qytl 用 (CWSL_*
     jlStudy.actions.map((item: any) => item.action),
     ["startStudy", "clearStudy", "clearStuCmd", "clearStuWakeup", "startStuWakeup", "startStuCmd"],
   );
+});
+
+test("JL-17T 玩具跨轮确认：目录元件映射为平台模组，明确外设范围", async () => {
+  const brief = makeBrief({
+    userMessage: "生成软件",
+    summary: "儿童桌宠",
+    softwareRequirement: "本地唤醒词与云端大模型语音对话，百度/京东/京东体验版，双眼圆屏自定义屏幕表情，舵机与触摸",
+    recommendations: [{kind: "component", catalogId: "part:jl17t:JL-17T1", name: "JL-17T1 离线语音+大模型模组", required: true, source: "catalog"}],
+  });
+  const target = resolveTargetChipFromBrief(brief);
+  assert.deepEqual(target, { name: "JL-17T", type: "module" });
+  for (const chipNames of [[target?.name], [undefined]]) {
+    const d = await withEnv({ SOFTWARE_PRODUCTJSON: "auto" }, () => resolveSoftwareBranch({ brief, chipNames }));
+    assert.equal(d.branch, "productjson");
+    assert.equal(d.module?.name, "JL-17T");
+    assert.match(d.notice, /实机验证/);
+  }
+  const features = jlFeatures(brief.summary + brief.softwareRequirement);
+  assert.equal(features.binding, "choose");
+  assert.equal(features.display, undefined);
+  brief.userMessage = "改为浏览器网页语音对话";
+  const web = await withEnv({ SOFTWARE_PRODUCTJSON: "auto" }, () => resolveSoftwareBranch({brief, chipNames: [target?.name]}));
+  assert.equal(web.branch, "remote");
+});
+
+test("未指定主控的离在线桌宠首推 JL-17T，保留明确指定的其他主控", async () => {
+  const text = "为 AI 玩具桌宠实现本地唤醒加云端大模型对话，两块圆屏分别显示一只眼睛，两路舵机与触摸互动";
+  for (const prefix of ["", "ESP32-S3 ", "浏览器网页"]) {
+    const brief = makeBrief({ userMessage: prefix + text });
+    const d = await withEnv({ SOFTWARE_PRODUCTJSON: "auto" }, () => resolveSoftwareBranch({brief}));
+    assert.equal(d.module?.name ?? null, prefix ? null : "JL-17T");
+  }
 });
 
 test("在线语音需求不走离线固件，即使简报误推了 SU-63T", async () => {
@@ -1082,14 +1115,14 @@ test("非语音需求：不套默认 CI-03T", async () => {
 
 test("点名 JL-17T：走 productjson，不被默认 CI-03T 改判", async () => {
   const brief = makeBrief({
-    softwareRequirement: "用 JL-17T1 做离线语音灯",
-    summary: "JL-17T1 语音灯",
+    softwareRequirement: "用 JL-17T 做离线语音灯",
+    summary: "JL-17T 语音灯",
   });
   const decision = await withEnv({ SOFTWARE_PRODUCTJSON: "auto" }, () =>
     resolveSoftwareBranch({ brief }),
   );
   assert.equal(decision.branch, "productjson");
-  assert.equal(decision.module?.name, "JL-17T", "JL-17T1 应解析到已接入的 JL-17T");
+  assert.equal(decision.module?.name, "JL-17T", "JL-17T 应解析到已接入的 JL-17T");
   assert.doesNotMatch(decision.notice, /默认首推/);
   assert.equal(decision.notice, "");
 });

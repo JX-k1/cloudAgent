@@ -1,4 +1,4 @@
-import { betterRepairBase, needsPlacement, patchTargets } from "./routeRepair";
+import { disconnectedNets, betterRepairBase, footprintFailure, nextRouteStrategy, patchTargets, type RouteStrategy } from "./routeRepair";
 import { reviewEngineering } from "./engineeringReview";
 import { createHash } from "node:crypto";
 import { betterCandidate, normalizePowerNetsYaml, repairEndpoints, ElectricalValidationError } from "./designQuality";
@@ -281,7 +281,8 @@ export async function autoGenerateKicad(
   let best: { preview: KicadPreviewResult; yaml: string; model: string } | undefined;
   let repairBase: typeof best;
   let patch: {id: string; nets: string[]} | undefined;
-  let retry: "space" | "fine" | undefined;
+  let retry: RouteStrategy | undefined;
+  let repackNets: string[] = [];
   const tried = new Set<string>();
   let error = "工程检查未通过";
   for (let round = 1; round <= maxRounds; round++) {
@@ -303,7 +304,7 @@ export async function autoGenerateKicad(
     await reportPhase(hooks, "compile");
     reportLog(hooks, `第 ${round}/${maxRounds} 轮：编译并核对电气规则、网络一致性和铺铜`);
     const attempt: KicadAttempt = {
-      round, action: retry === "space" ? "reposition" : retry === "fine" ? "reroute" :
+      round, action: retry === "patch" || retry === "fine" ? "reroute" : retry ? "reposition" :
         round === 1 ? "initial" : "ai-repair",
     };
     attempts.push(attempt);
@@ -314,7 +315,7 @@ export async function autoGenerateKicad(
     try {
       const preview = await generateKicadPreview(yaml, {
         onLog: line => reportLog(hooks, line), signal: hooks?.signal,
-        requirement, routeRetry: retry, documents, patch,
+        requirement, routeRetry: retry, documents, patch, repackNets,
         keepSpacing: retry === "fine" && repairBase?.preview.quality?.build.retry === "space",
         review: providedYaml?.trim() ? undefined : (input, quality) =>
           reviewEngineering(config, model, requirement, input, quality, call => {
@@ -353,19 +354,29 @@ export async function autoGenerateKicad(
       if (!m.ercErrors && !issues.length) {
         // PCB-only failures never go to the language model. Keep BOM, pinout and board dimensions fixed.
         if (!repairBase || betterRepairBase(preview, repairBase.preview)) repairBase = { preview, yaml, model };
-        const collision = needsPlacement(repairBase.preview.quality!.drcTypes);
-        const choices = collision ? ["space", "fine"] as const : ["fine", "space"] as const;
-        retry = choices.find(c => !tried.has(c));
         await reportAttempt(hooks, attempt);
-        if (!retry || !m.drcErrors && !m.unconnected || round === maxRounds) break;
+        const base = repairBase.preview;
+        const types = base.quality!.drcTypes;
+        const failure = footprintFailure(types);
+        if (failure) {
+          error += " " + failure;
+          reportLog(hooks, failure);
+          break;
+        }
+        if (!m.drcErrors && !m.unconnected || round === maxRounds) break;
+        const report = base.metrics.unconnected ? await readKicadPreviewReport(base.id, "drc") : "";
+        const patchable = patchTargets(base, report);
+        const nets = patchable.length ? patchable : disconnectedNets(base, report);
+        retry = nextRouteStrategy(types, tried, nets, patchable.length > 0);
+        if (!retry) break;
         tried.add(retry);
         yaml = repairBase.yaml;
         model = repairBase.model;
-        const base = repairBase.preview;
-        const nets = retry === "fine" && base.metrics.unconnected
-          ? patchTargets(base, await readKicadPreviewReport(base.id, "drc")) : [];
-        patch = nets.length ? {id: base.id, nets} : undefined;
+        patch = retry === "patch" ? {id: base.id, nets} : undefined;
+        repackNets = retry === "targeted" ? nets : [];
         reportLog(hooks, patch ? "保留布局和已有走线，局部补线 " + nets.join("、") :
+          retry === "targeted" ? "按断线网络重新布局并细化布线：" + nets.join("、") :
+          retry === "repack" ? "优先放置核心器件，按原板框整板重排" :
           retry === "space" ? "按原板框恢复器件间距后重布" : "固定电路，细化布线网格后重试");
         continue;
       }
@@ -380,11 +391,14 @@ export async function autoGenerateKicad(
       Object.assign(attempt, { action: "compile-error", error: message.slice(-1200), ok: false });
       if (patch) {
         reportLog(hooks, message.slice(-300));
-        if (round < maxRounds && !tried.has("space")) {
+        const next = nextRouteStrategy(repairBase?.preview.quality?.drcTypes ?? [], tried, patch.nets);
+        if (round < maxRounds && next) {
           await reportAttempt(hooks, attempt);
-          tried.add("space");
+          tried.add(next);
+          repackNets = next === "targeted" ? patch.nets : [];
           patch = undefined;
-          retry = "space";
+          retry = next;
+          reportLog(hooks, "局部补线无改善，切换布线策略 " + next);
           continue;
         }
       }
@@ -410,6 +424,7 @@ export async function autoGenerateKicad(
       model = repaired.model;
       usage = addUsage(usage, repaired.usage);
       retry = undefined;
+      repackNets = [];
       repairBase = undefined;
       patch = undefined;
       tried.clear();

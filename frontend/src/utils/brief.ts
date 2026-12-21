@@ -206,6 +206,20 @@ function normalizeQuestions(value: unknown): RequirementBriefQuestion[] {
   return result;
 }
 
+/** 只隐藏同一份简报之前重复的系统过渡语，不删历史消息。 */
+export function previousBriefIntros(items: readonly import("@/stores/chat").ChatItem[]) {
+  const hidden = new Set<number>();
+  let previous: number | undefined;
+  items.forEach((item, index) => {
+    if (item.kind === "brief") previous = undefined;
+    if (item.kind !== "message" || item.role !== "assistant" || item.thinking?.length) return;
+    if (!/^(?:我先确认几个会影响方案的关键点，避免方向跑偏。补充后我会更新计划。|需求已经整理成下面的执行计划。确认后我再开始执行。|需求已更新。)$/.test(item.content.trim())) return;
+    if (previous !== undefined) hidden.add(previous);
+    previous = index;
+  });
+  return hidden;
+}
+
 export function normalizeBrief(raw: any): RequirementBrief {
   const status =
     raw?.status === "awaiting_confirmation" ||
@@ -226,10 +240,11 @@ export function normalizeBrief(raw: any): RequirementBrief {
           softwareOnly: feasibilityRaw.softwareOnly !== false,
           hardwareOnly:
             feasibilityRaw.hardwareOnly === true ||
-            (feasibilityRaw.softwareOnly === false &&
+            (feasibilityRaw.hardwareOnly == null && feasibilityRaw.softwareOnly === false &&
               !SOFTWARE_SIGNAL_PATTERN.test(
                 [
                   raw?.summary,
+                  raw?.softwareRequirement,
                   ...list(raw?.goals),
                   ...list(raw?.constraints),
                   ...list(raw?.assumptions),

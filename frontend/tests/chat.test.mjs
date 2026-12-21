@@ -72,3 +72,47 @@ test("卸载聊天页时解除语音配置等待", { timeout: 3000 }, async t =>
   app.unmount();
   assert.deepEqual(await result, { proceed: false });
 });
+
+test("确认后软件占用不阻断硬件，重新载入后仍可恢复失败简报", async t => {
+  const { createPinia } = await import("pinia");
+  const { useChatStore } = await vite.ssrLoadModule("/src/stores/chat.ts");
+  const store = useChatStore(createPinia());
+  const brief = {
+    id: "b1", status: "confirmed", userMessage: "SU-03T offline voice fan controller + UART protocol doc",
+    feasibility: { level: "caution", softwareOnly: false, hardwareOnly: false },
+  };
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => null } });
+  t.after(() => {
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else delete globalThis.localStorage;
+  });
+  const frames = [{ brief }, { text: "软件任务未启动" }];
+  t.mock.method(globalThis, "fetch", async () => new Response(frames.map(f => "data: " + JSON.stringify(f) + "\n\n").join("") + "data: [DONE]\n\n"));
+  let starts = 0;
+  const outcome = await store.confirmBrief(brief.id, 1, "software", () => starts++);
+  assert.equal(starts, 1);
+  assert.equal(outcome.failed, true);
+  const recovery = { status: "failed", projectId: 23 };
+  t.mock.method(http, "get", async () => ({ data: [{ role: "system", content: JSON.stringify({ type: "requirement_brief", brief, recovery }) }] }));
+  store.reset();
+  await store.loadMessages(1);
+  assert.equal(store.items[0].brief.feasibility.hardwareOnly, false);
+  assert.deepEqual(store.items[0].recovery, recovery);
+});
+
+test("首页产品名称保留完整英文单词，超出数据库长度才省略", async () => {
+  const { deriveProductName } = await vite.ssrLoadModule("/src/utils/productDraft.ts");
+  const title = "SU-03T offline voice fan controller with UART";
+  assert.equal(deriveProductName(title), title);
+  assert.match(deriveProductName("controller ".repeat(30)), /controller…$/);
+  assert.ok(deriveProductName("灯".repeat(300)).length <= 200);
+});
+
+test("同一简报只隐藏重复过渡语，科普回答、不同简报和用户原话保留", async () => {
+  const { previousBriefIntros } = await vite.ssrLoadModule("/src/utils/brief.ts");
+  const intro = { kind: "message", role: "assistant", content: "我先确认几个会影响方案的关键点，避免方向跑偏。补充后我会更新计划。" };
+  const card = { kind: "brief" };
+  const items = [intro, card, intro, { ...intro, role: "user" }, { ...intro, content: "SMT 是表面贴装技术。" }, intro, card];
+  assert.deepEqual([...previousBriefIntros(items)], [2]);
+});

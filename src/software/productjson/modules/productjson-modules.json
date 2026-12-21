@@ -3523,7 +3523,13 @@
       ],
       "supports": {
         "iot": true,
-        "mcp": false,
+        "mcp": true,
+        "agent": true,
+        "ota": true,
+        "lvgl": true,
+        "lte": true,
+        "touch": true,
+        "translate": true,
         "study": true,
         "help": true,
         "comm_config": true,
@@ -3535,11 +3541,11 @@
       "defaults": {
         "iot": {
           "enable": true,
-          "profileId": "JX_17T"
+          "profileId": "JL_17T"
         },
         "comm": {
-          "wifiName": "JX-17T",
-          "bleName": "JX-17T"
+          "wifiName": "JL-17T",
+          "bleName": "JL-17T"
         }
       },
       "flash_limit_kb": 8192,
@@ -3635,7 +3641,8 @@
             "LCD_RES",
             "LCD_DC",
             "LCD_CS",
-            "LCD_BL"
+            "LCD_BL",
+            "IIC_SDA"
           ],
           "params": {
             "def_voltage": "low",
@@ -3664,7 +3671,8 @@
             "LCD_RES",
             "LCD_DC",
             "LCD_CS",
-            "LCD_BL"
+            "LCD_BL",
+            "IIC_SCL"
           ],
           "params": {
             "def_voltage": "low",
@@ -4071,7 +4079,8 @@
             "LCD_RES",
             "LCD_DC",
             "LCD_CS",
-            "LCD_BL"
+            "LCD_BL",
+            "LCD_TOUCH_INT"
           ],
           "params": {
             "def_voltage": "low",
@@ -4321,18 +4330,10 @@
         19200,
         38400,
         57600,
-        115200
+        115200,
+        921600
       ],
-      "aliases": [
-        "JL17T",
-        "JL-17T1",
-        "JL17T1",
-        "JL_AC7911",
-        "JL-AC7911",
-        "JX17T",
-        "JX-17T",
-        "AC791N"
-      ]
+      "aliases": []
     }
   }
 }

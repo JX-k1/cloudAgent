@@ -7,6 +7,7 @@ export interface HardwareProject {
   id: number;
   user_id: number;
   product_id?: number | null;
+  source_conversation_id?: number | null;
   source_brief_id?: string | null;
   source_prompt?: string | null;
   name: string;
@@ -271,6 +272,7 @@ export type HardwareJobStatus =
   | "cancelled";
 
 export interface HardwareJobView {
+  instruction?: string;
   previewPrompt?: string;
   id: number;
   projectId: number;
@@ -409,6 +411,25 @@ export async function getHardwareJobLogs(
   return data;
 }
 
+export interface DesignRecord {
+  designId: number;
+  revision: number;
+  createdAt: string;
+  title: string;
+  answer: string | null;
+}
+
+export async function getDesignRecords(projectId: number) {
+  return (await http.get<{ records: DesignRecord[]; requirement: string; designId: number | null }>(
+    `/hardware/projects/${projectId}/records`,
+  )).data;
+}
+
+export async function askDesignQuestion(projectId: number, question: string, baseDesignId: number, modelConfigId?: number | null) {
+  return (await http.post<{ answer: string }>(`/hardware/projects/${projectId}/question`,
+    { question, baseDesignId, modelConfigId }, { timeout: 180000 })).data.answer;
+}
+
 export async function createHardwareJob(
   projectId: number,
   input: {
@@ -417,6 +438,7 @@ export async function createHardwareJob(
     confirmOverride?: boolean;
     kind?: "generate" | "revise" | "preview";
     prompt?: string;
+    baseDesignId?: number;
     instruction?: string;
     /** 指定本次使用的模型；不传则用用户选择的硬件设计模型 */
     modelConfigId?: number | null;

@@ -135,12 +135,13 @@ const reasons: Record<string, string> = {
 .quality-review { margin: 10px 0; font-size: 13px; line-height: 1.55; border: 1px solid color-mix(in srgb, currentColor 16%, transparent); border-radius: 10px; overflow-wrap: anywhere; }
 .quality-review summary { padding: 10px 12px; cursor: pointer; }
 .quality-review summary > span { display: inline-block; margin-left: 10px; }
-.review-body { display: grid; min-width: 0; gap: 10px; padding: 0 12px 12px; }
+.review-body { display: grid; min-width: 0; gap: 10px; padding: 0 12px 18px; }
 .review-body summary { padding: 2px 0; font-weight: 600; }
 .dimensions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); gap: 8px; }
 .dimensions > div { display: grid; align-content: start; gap: 4px; padding: 10px; background: color-mix(in srgb, currentColor 5%, transparent); border-radius: 7px; }
 .dimensions span { font-size: 12px; }
 .dimensions meter { width: 100%; height: 8px; }
-.findings { margin: 0; padding-left: 20px; max-height: 175px; overflow-y: auto; }
+.findings { margin: 0; padding: 0 6px 10px 20px; max-height: 175px; overflow-y: auto; }
+:global([data-theme="dark"]) .quality-review a { color: #93c5fd; }
 .blocked { color: light-dark(#ac3020, #ff978d); }
 </style>

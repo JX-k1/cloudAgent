@@ -107,6 +107,10 @@ if (importOk.status !== 0) {
   }
 }
 
+if (!run(venvPython, [path.join(genDir, "patch_traceforge.py")], "修正 Traceforge 差分端子配对")) {
+  fail("Traceforge 布局补丁安装失败");
+}
+
 const env = inspectKicadEnv(root);
 if (!env.ready) {
   console.error("[kicad:setup] 环境仍不可用：", env.missing.join("、"));

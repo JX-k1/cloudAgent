@@ -182,7 +182,9 @@
   background: var(--bg-secondary);
 }
 
+.product-list-head > strong { white-space: nowrap; }
 .product-list-head {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -395,25 +397,6 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
-}
-
-.product-detail-pane .hw-workspace-page {
-  height: 100%;
-}
-
-/*
- * 硬件工作台允许纵向滚动：预览区有 RunFrame 需要的最小高度（PCB 画布 620px +
- * 标签栏 52px），窗口较矮时整页滚动，避免预览区被裁掉。
- */
-.product-detail-pane--workspace {
-  overflow-y: auto;
-}
-
-.product-detail-pane--workspace .hw-workspace-page {
-  flex: 0 0 auto;
-  height: auto;
-  min-height: 100%;
-  overflow: visible;
 }
 
 .product-detail-empty {

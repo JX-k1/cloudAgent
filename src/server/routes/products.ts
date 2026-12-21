@@ -8,6 +8,7 @@ import {
   hasCompletedSfTasks,
   listProductFirmware,
   listProductPage,
+  lastProductChat,
   listProducts,
   restoreProduct,
   setPrimaryBrief,
@@ -96,6 +97,15 @@ router.post("/", async (req, res) => {
     res.status(201).json(product);
   } catch (err: any) {
     res.status(400).json({ error: err?.message || "创建产品失败" });
+  }
+});
+
+router.get("/last-chat", async (req, res, next) => {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+    res.json(await lastProductChat(((req as any)._session as Session).userId));
+  } catch (err) {
+    next(err);
   }
 });
 

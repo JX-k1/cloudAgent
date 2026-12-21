@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SchematicHint from "@/components/hardware/SchematicHint.vue";
 import HardwareQualityReport from "@/components/hardware/HardwareQualityReport.vue";
 import { computed, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
@@ -248,6 +249,7 @@ onMounted(async () => {
       <span class="kicad-tab-hint">{{ activeLabel }}</span>
     </nav>
 
+    <SchematicHint v-if="tab === 'schematic'" :sheets="dynamic?.quality?.schematic?.sheets" />
     <main class="kicad-canvas">
       <img
         v-if="tab === 'schematic'"

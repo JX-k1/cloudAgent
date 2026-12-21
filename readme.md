@@ -528,8 +528,7 @@ POST /api/chat               # body 增加 attachments: [attachmentId]，允许 
 支持的模组及引脚数、平台账号是否齐全），保存后立即对新任务生效。
 
 > 本机后台当前配置的是**正式服**：接口地址 `https://api.smartpi.cn/home`，账号已填入
-> （密码只存数据库）。正式服与测试服（`demoapi.aimachip.com`）的 `module_id`、JL-17T 的
-> 小程序机型 id / 设备名不同（正式服 `52` / `JX_17T` / `JX-17T`，测试服 `54` / `JL_17T` / `JL-17T`）。
+> （密码只存数据库）。正式服与测试服（`demoapi.aimachip.com`）的 `module_id` 有差异（正式服 52，测试服 54）。模组名和 WiFi/BLE 默认名称为 `JL-17T`，小程序机型 ID 为 `JL_17T`。内置智能体默认关闭，仅在用户明确要求时启用。
 
 排查接口（需登录）：`GET /api/software/productjson/status`（开关、生成器能否加载、支持的模组、
 平台账号是否齐全）、`POST /api/software/productjson/validate`（`{spec, strict?}` 离线编译校验）。

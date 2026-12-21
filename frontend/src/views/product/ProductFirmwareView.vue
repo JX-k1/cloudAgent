@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { getProduct, getProductSfArtifacts } from "@/api/products";
-import { downloadProductJson, downloadSoftwareDoc } from "@/api/software";
+import { downloadFirmware, isPlatformFirmware, downloadProductJson, downloadSoftwareDoc } from "@/api/software";
 import { downloadTaskArtifact } from "@/api/tasks";
 import { SMART_PI_IMPORT_PATH, SMART_PI_PLATFORM_NAME, SMART_PI_PLATFORM_URL } from "@/config";
 import type { ProductDetail, ProductFirmwareArtifact } from "@/types";
 import { productReferenceMode, productScope } from "@/utils/productTemplate";
+import SmartPiAgent from "@/components/SmartPiAgent.vue";
 import ProductNav from "@/components/ProductNav.vue";
 
 const route = useRoute();
@@ -18,6 +19,24 @@ const loading = ref(true);
 const error = ref("");
 const downloading = ref<string | null>(null);
 const downloadError = ref("");
+const firmwareProgress = ref("");
+const directDownload = ref("");
+async function onFirmwareClick(event: MouseEvent, artifact: ProductFirmwareArtifact) {
+  if (!isPlatformFirmware(artifact.firmware_link || "") || directDownload.value === artifact.task_id) return;
+  event.preventDefault();
+  if (downloading.value) return;
+  downloading.value = downloadKey(artifact);
+  downloadError.value = "";
+  try {
+    await downloadFirmware(artifact.task_id, text => { firmwareProgress.value = text; });
+  } catch {
+    directDownload.value = artifact.task_id;
+    downloadError.value = "下载失败，再次点击可使用平台原链接下载。";
+  } finally {
+    downloading.value = null;
+    firmwareProgress.value = "";
+  }
+}
 /** 平台（SF）产物要打外部接口：单独拉、单独失败，不阻塞首屏 */
 const sfSyncing = ref(false);
 const sfError = ref("");
@@ -321,6 +340,10 @@ async function syncSfArtifacts(resetAttempts = true): Promise<void> {
 onMounted(async () => {
   try {
     detail.value = await getProduct(productId.value);
+    if (route.hash.startsWith("#agent-")) {
+      await nextTick();
+      document.getElementById(route.hash.slice(1))?.scrollIntoView({block:"center"});
+    }
     if (productScope(detail.value.product) === "hardware") {
       await router.replace({ name: "product", params: { id: productId.value } });
       return;
@@ -385,7 +408,7 @@ onUnmounted(() => {
                   <time class="fw-item-time" :datetime="batch.createdAt">{{ timeOf(batch.createdAt) }}</time>
                   <span class="fw-item-axis" aria-hidden="true"><span class="fw-item-dot"></span></span>
 
-                  <article class="fw-card" :class="{ 'is-latest': batch.key === latestKey }">
+                  <article :id="`agent-${batch.key}`" class="fw-card" :class="{ 'is-latest': batch.key === latestKey }">
                     <header class="fw-card-head">
                       <div class="fw-card-title">
                         <strong>{{ batch.title }}</strong>
@@ -396,6 +419,7 @@ onUnmounted(() => {
                           <span class="fw-card-sub-text">{{ batch.conversationTitle || "未关联对话" }}</span>
                         </span>
                       </div>
+                      <SmartPiAgent v-if="batch.artifacts.some(a => a.kind === 'product_json')" :task-id="batch.key" />
                       <span v-if="batch.key === latestKey" class="fw-latest">最新</span>
                     </header>
 
@@ -456,13 +480,14 @@ onUnmounted(() => {
                           class="fw-dl"
                           :class="{ 'is-primary': batch.key === latestKey }"
                           :href="artifact.firmware_link"
+                          @click="onFirmwareClick($event, artifact)"
                           target="_blank"
                           rel="noopener noreferrer"
                         >
                           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="M12 3v12M7 10l5 5 5-5M5 21h14" />
                           </svg>
-                          下载固件
+                          {{ downloading === downloadKey(artifact) ? firmwareProgress : "下载固件" }}
                         </a>
                         <button
                           v-else
@@ -540,12 +565,16 @@ onUnmounted(() => {
         <template v-else-if="softwareFailed">
           <p>软件任务失败</p>
           <span>
-            最近一次软件任务未能完成（{{ softwareStatus }}）。可以回到对话重试，或确认本机软件生成/执行器是否可用。
+            最近一次软件任务{{ softwareStatus === "timeout" ? "超时" : "未能完成" }}。请回到对话查看原因，点击「重试软件」。
           </span>
         </template>
         <template v-else-if="softwareRunning">
           <p>软件任务执行中</p>
           <span>任务完成后，生成的固件与产品版本 JSON 会自动出现在这里。</span>
+        </template>
+        <template v-else-if="softwareStatus === 'completed' || productScope(product) === 'software'">
+          <p>暂无可下载的软件文件</p>
+          <span>网页类项目可能只提供预览链接。请到对话查看交付结果和相关链接。</span>
         </template>
         <template v-else>
           <p>还没有固件</p>

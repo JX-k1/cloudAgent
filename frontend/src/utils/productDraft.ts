@@ -65,5 +65,9 @@ export function deriveProductName(prompt: string): string {
     .split(/\n/)[0]
     .replace(/^[#>*\-\s]+/, "")
     .trim();
-  return (firstLine || "未命名产品").slice(0, 32);
+  const title = firstLine || "未命名产品";
+  if (title.length <= 200) return title;
+  const prefix = title.slice(0, 199).replace(/[\uD800-\uDBFF]$/, "");
+  const words = prefix.replace(/\s+\S*$/, "");
+  return (words.length >= 160 ? words : prefix).trimEnd() + "…";
 }

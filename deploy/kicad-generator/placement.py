@@ -1,5 +1,6 @@
 """Local pre-route geometry corrections in mm. Never rewrite electrical data."""
 import math
+from collections import Counter
 from pathlib import Path
 from traceforge import sexpr
 from traceforge.sexpr import find, find_all, fmt, prop
@@ -30,10 +31,112 @@ def shifted(box, x, y):
     return box[0]+x, box[1]+y, box[2]+x, box[3]+y
 
 
-def local_repair(pcb, spec, fixed):
+class PlacementError(ValueError):
+    """A routing retry cannot repair invalid geometry."""
+
+
+def outside(board):
+    if not board.outline:
+        return []
+    left, top, right, bottom = board.outline
+    # Connector bodies and antennas may overhang. Half holes may straddle an
+    # edge, but their centres must not be parked outside with the whole module.
+    def off_board(p):
+        dx, dy = (0, 0) if p.castellated else (p.width/2, p.height/2)
+        return (p.x-dx < left-1e-5 or p.y-dy < top-1e-5
+                or p.x+dx > right+1e-5 or p.y+dy > bottom+1e-5)
+    return [f.reference for f in board.footprints if any(off_board(p) for p in f.pads)]
+
+
+def check_outline(board):
+    bad = outside(board)
+    if bad:
+        x, y, u, v = board.outline
+        raise PlacementError(f"板框 {u-x:g}×{v-y:g} mm 内未能放下 {', '.join(bad)}，"
+                             "请检查固定坐标、器件封装或调整板框尺寸")
+
+
+def repack(board, fixed, targets=()):
+    """Place large modules first. Search free rectangle boundaries, never resize the PCB."""
+    if not targets and outside(board):
+        # An off-board module has no useful relationship to the old positions.
+        # Follow point-to-point signals and three-pad branches (e.g. mic bias).
+        # Large supply/ground nets otherwise pull every part towards the centre.
+        counts = Counter(p.net for f in board.footprints for p in f.pads if p.net)
+        targets = {net for net, count in counts.items() if 2 <= count <= 3}
+    if targets:
+        changes = _pack(board, fixed, targets)
+        if changes:
+            return changes
+    # A connectivity preference must not prevent a feasible geometric placement.
+    return _pack(board, fixed, ())
+
+
+def _pack(board, fixed, targets):
+    left, top, right, bottom = board.outline
+    boxes = {f.reference: bounds(f) for f in board.footprints}
+    movable = [f for f in board.footprints if not (
+        f.locked or f.edge or f.reference in fixed or f.reference.startswith("H"))]
+    def priority(f):
+        x, y, u, v = boxes[f.reference]
+        return (not (f.reference.startswith("U") and len(f.pads) >= 8),
+                not any(p.net in targets for p in f.pads), -(u-x)*(v-y), f.reference)
+    movable.sort(key=priority)
+    reserved = set(boxes) - {f.reference for f in movable}
+    for gap in (1.2, .6, .4):
+        placed = [boxes[r] for r in sorted(reserved)]
+        changes = {}
+        pins = {}
+        def record(fp, dx, dy):
+            for p in fp.pads:
+                if p.net in targets:
+                    pins.setdefault(p.net, []).append((p.x+dx, p.y+dy))
+        for f in board.footprints:
+            if f.reference in reserved:
+                record(f, 0, 0)
+        for f in movable:
+            box = boxes[f.reference]
+            x, y, u, v = box
+            lo, hi = left+.6-x, right-.6-u
+            low, high = top+.6-y, bottom-.6-v
+            near = [(a-p.x, b-p.y) for p in f.pads for a, b in pins.get(p.net, ())]
+            if near:
+                tx, ty = (sum(axis)/len(near) for axis in zip(*near))
+            elif f.reference.startswith("U") and len(f.pads) >= 8:
+                tx, ty = (lo+hi)/2, (low+high)/2
+            else:
+                tx, ty = 0, 0
+            xs = {lo, hi, min(hi, max(lo, tx))}
+            ys = {low, high, min(high, max(low, ty))}
+            for a, b, c, d in placed:
+                xs.update((a-gap-u, c+gap-x))
+                ys.update((b-gap-v, d+gap-y))
+            candidates = sorted(((dx-tx)**2+(dy-ty)**2, dx, dy)
+                                for dx in xs if lo <= dx <= hi for dy in ys if low <= dy <= high)
+            for _, dx, dy in candidates:
+                test = shifted(box, dx, dy)
+                if not any(overlaps(test, other, gap-1e-6) for other in placed):
+                    placed.append(test)
+                    changes[f.reference] = (f.x+dx, f.y+dy)
+                    record(f, dx, dy)
+                    break
+            else:
+                break
+        else:
+            return changes
+    return {}
+
+
+def local_repair(pcb, spec, fixed, *, rebuild=False, targets=()):
     board = read_board(pcb)
     if not board.outline or spec.board.outline or spec.rule_areas or board.tracks:
         return []
+    if outside(board) or rebuild:
+        changes = repack(board, fixed, targets)
+        if changes:
+            write_positions(pcb, changes)
+            return list(changes)
+        check_outline(board)
     boxes = {f.reference: bounds(f) for f in board.footprints}
     x0, y0, x1, y1 = board.outline
     changes = {}

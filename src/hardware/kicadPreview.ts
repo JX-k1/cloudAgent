@@ -1,3 +1,4 @@
+import { schematicPreview } from "./schematicPreview";
 import { kicadPool } from "./concurrency";
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
@@ -235,20 +236,6 @@ async function zipFiles(
   await fs.writeFile(output, await zip.generateAsync({ type: "nodebuffer" }));
 }
 
-async function findOne(dir: string, suffix: string): Promise<string | null> {
-  const entries = await fs.readdir(dir, { withFileTypes: true });
-  for (const entry of entries) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      const nested = await findOne(full, suffix);
-      if (nested) return nested;
-    } else if (entry.name.endsWith(suffix)) {
-      return full;
-    }
-  }
-  return null;
-}
-
 /** 子进程超时：单独一类错误，调用方据此给出"器件数/板框/可调项"的可读提示 */
 export class CommandTimeoutError extends Error {
   constructor(message: string) {
@@ -305,7 +292,8 @@ interface PreviewHooks {
   signal?: AbortSignal;
   timeoutMs?: number;
   requirement?: string;
-  routeRetry?: "fine" | "space";
+  routeRetry?: import("./routeRepair").RouteStrategy;
+  repackNets?: string[];
   review?: (yaml: string, quality: Quality) => Promise<NonNullable<Quality["review"]>>;
 }
 
@@ -402,6 +390,7 @@ async function buildPreview(
     KICAD_CLI: kicadCli,
     KICAD_ROUTE_RETRY: hooks?.patch ? "patch" : hooks?.routeRetry ?? "",
     KICAD_PATCH_NETS: JSON.stringify(hooks?.patch?.nets ?? []),
+    KICAD_REPACK_NETS: JSON.stringify(hooks?.repackNets ?? []),
     ...(hooks?.keepSpacing ? { KICAD_SPREAD_LAYOUT: "0" } : {}),
     // 需求明确要求主控/模组尽量靠板边时，让生成器在首次布局时就把主模块钉到下边可用位置；
     // 未要求时保持原来的自动布局，避免改变历史回归基线。
@@ -482,10 +471,8 @@ async function buildPreview(
     },
   );
   if (svgRun.code !== 0) throw new Error(`原理图 SVG 导出失败：${svgRun.stderr.slice(-800)}`);
-  const rootSvg = path.join(svgDir, path.parse(schematic).name + ".svg");
-  const svgSource = fsSync.existsSync(rootSvg) ? rootSvg : await findOne(svgDir, ".svg");
-  if (!svgSource) throw new Error("原理图 SVG 未生成");
-  await fs.copyFile(svgSource, path.join(work, "schematic.svg"));
+  const svg = await schematicPreview(svgDir, path.parse(schematic).name + ".svg");
+  await fs.writeFile(path.join(work, "schematic.svg"), svg);
 
   log("渲染 PCB 预览图…");
   const pngRun = await run(kicadCli, ["pcb", "render", pcb, "-o", path.join(work, "pcb.png")], {

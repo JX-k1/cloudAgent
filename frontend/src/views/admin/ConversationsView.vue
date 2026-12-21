@@ -10,6 +10,7 @@ import {
 } from "@/api/admin";
 import { errMsg } from "@/api/client";
 import { renderMarkdown, escapeHtml } from "@/utils/markdown";
+import MessageAttachments from "@/components/MessageAttachments.vue";
 import { copyText } from "@/utils/clipboard";
 
 const PAGE_SIZE = 20;
@@ -137,7 +138,8 @@ const stream = computed<StreamEntry[]>(() => {
   const kw = msgKeyword.value.trim().toLowerCase();
   const filtered = messages.value.filter((m) => {
     if (roleFilter.value !== "all" && m.role !== roleFilter.value) return false;
-    return !kw || (m.content || "").toLowerCase().includes(kw);
+    return !kw || (m.content || "").toLowerCase().includes(kw) ||
+      (Array.isArray(m.attachments) && m.attachments.some((file) => file.name?.toLowerCase().includes(kw)));
   });
 
   const out: StreamEntry[] = [];
@@ -806,7 +808,8 @@ function categoryPill(category: string | null | undefined): { text: string; cls:
                       </button>
                     </div>
 
-                    <div class="cv-body" :class="{ 'is-clamped': isClamped(item.msg) }" v-html="bodyHtml(item.msg)"></div>
+                    <MessageAttachments :attachments="item.msg.attachments" />
+                    <div v-if="item.msg.content || !item.msg.attachments?.length" class="cv-body" :class="{ 'is-clamped': isClamped(item.msg) }" v-html="bodyHtml(item.msg)"></div>
 
                     <button
                       v-if="isLong(item.msg)"

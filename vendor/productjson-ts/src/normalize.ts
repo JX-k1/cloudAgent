@@ -45,7 +45,7 @@ const IOT_DEVICE_IDS: Record<string, string> = {
 };
 
 /**
- * 杰理 AC791N（JL-17T / JX-17T，平台 `p_system=jl_ac791n`）。
+ * 杰理 AC791N（JL-17T，平台 `p_system=jl_ac791n`）。
  *
  * 平台侧（SdkH::generateSdkCommon → SdkYzs）把 JL 当「云知声算法族」处理，
  * 版本配置块与 yzs 同构；但版本详情页是独立的 `JlAc791n.vue`，它对
@@ -1163,6 +1163,10 @@ export class Builder {
       args["arg3"] = pyStr(pyGet(c, "mode", pyGet(c, "arg3", "1")));
     }
 
+    if (this.cap.p_system === "jl_ac791n" && sysType === "agent" && sysOpr === "user_agent_set_translate_mode") {
+      args["arg1"] = "1";
+      args["arg2"] = "2";
+    }
     if (Object.keys(args).length > 0) {
       ctrl["params"]["sys_args"] = args;
     }
@@ -1434,7 +1438,7 @@ export class Builder {
     if (pSystem !== JL_P_SYSTEM) return { protocol_ids: [] };
 
     const comm = deepClone(JL_COMM_DEFAULT);
-    // 设备名前缀随环境/产品走能力字典（正式服默认 JX-17T，测试服 JL-17T）
+    // 设备名前缀随环境/产品走能力字典（默认 JL-17T）
     for (const [key, defaultValue] of [
       ["wifi", "wifiName"],
       ["ble", "bleName"],

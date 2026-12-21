@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { confirmAction } from "@/utils/confirm";
+import SchematicHint from "@/components/hardware/SchematicHint.vue";
 import HardwareQualityReport from "@/components/hardware/HardwareQualityReport.vue";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
@@ -10,6 +12,7 @@ import {
   type KicadEnvReport,
 } from "@/api/kicadPreview";
 import {
+  getDesignRecords, askDesignQuestion, type DesignRecord,
   cancelHardwareJob,
   createHardwareJob,
   downloadJobAttemptArtifact,
@@ -37,8 +40,11 @@ const props = defineProps<{
   projectId: number;
   prompt?: string | null;
   previewId?: string | null;
+  designId?: number;
+  revision?: number;
+  readonly?: boolean;
 }>();
-const emit = defineEmits<{ saved: [design: { id: number; revision: number }] }>();
+const emit = defineEmits<{ viewVersion: [id: number]; saved: [design: { id: number; revision: number }] }>();
 
 type Tab = "schematic" | "pcb" | "files";
 
@@ -54,6 +60,24 @@ const saveDialogOpen = ref(false);
 const noteDraft = ref("");
 const localPrompt = ref("");
 const promptText = ref("");
+const components = ref<{ ref: string; value: string }[]>([]);
+function readParts(raw: unknown) {
+  try {
+    const spec = typeof raw === "string" ? JSON.parse(raw) : raw;
+    const parts = (spec as { summary?: { parts?: unknown } })?.summary?.parts;
+    components.value = Array.isArray(parts) ? parts.filter(p => typeof p?.ref === "string") : [];
+  } catch {
+    components.value = [];
+  }
+}
+
+function insertPart(event: Event) {
+  const select = event.target as HTMLSelectElement;
+  const part = components.value[Number(select.value)];
+  if (part) command.value = (command.value + " " + part.ref + " " + (part.value || "") + " ").trimStart().slice(0, 2000);
+  select.value = "";
+}
+
 const savedPreviewId = ref<string | null>(null);
 const usage = ref<HardwareUsage | null>(null);
 /** 用户选择的硬件设计模型（与对话页共用同一份服务端偏好） */
@@ -133,13 +157,14 @@ function scrollLogsToEnd() {
   });
 }
 
-/**
- * 生成成功后把滚动条定位到「KiCad 设计」：需求输入在上、结果在下，
- * 长日志展开时结果会被推到视野外，用户还得自己往下找。
- */
 function scrollToDesign() {
   void nextTick(() => {
-    designSection.value?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const section = designSection.value;
+    const canvas = section?.parentElement;
+    if (canvas && section) {
+      const offset = section.getBoundingClientRect().top - canvas.getBoundingClientRect().top;
+      canvas.scrollTo({ top: canvas.scrollTop + offset - 8, behavior: "smooth" });
+    }
   });
 }
 
@@ -152,23 +177,32 @@ function appendLogs(list: HardwareJobLog[]) {
   scrollLogsToEnd();
 }
 
+async function refreshSavedDesign(scroll: boolean) {
+  // 对话卡片发起的正式生成/修改会自己保存版本，这里刷新到最新版本
+  drawer.value = null;
+  const detail = await loadProject();
+  if (!detail?.design) error.value = "新版本已保存，请刷新页面加载";
+  if (detail?.design) {
+    savedRevision.value = detail.design.revision;
+    effectiveRequirement.value = "";
+    records.value = [];
+    emit("saved", {
+      id: detail.design.id,
+      revision: detail.design.revision,
+    });
+  }
+  tab.value = "schematic";
+  void loadUsage();
+  if (preview.value && scroll) scrollToDesign();
+}
+
 async function applyFinishedJob(
   next: HardwareJobView,
   options: { scroll?: boolean } = {},
 ) {
   if (next.status === "succeeded") {
     if (next.kind !== "preview") {
-      // 对话卡片发起的正式生成/修改会自己保存版本，这里刷新到最新版本
-      const detail = await loadProject();
-      if (detail?.design) {
-        emit("saved", {
-          id: detail.design.id,
-          revision: detail.design.revision,
-        });
-      }
-      tab.value = "schematic";
-      void loadUsage();
-      if (preview.value && options.scroll !== false) scrollToDesign();
+      await refreshSavedDesign(options.scroll !== false);
       return;
     }
     const previewId = next.result?.previewId;
@@ -194,6 +228,7 @@ async function applyFinishedJob(
     // 没有预览就没有可看的设计，别把用户滚到一个空区块
     if (preview.value && options.scroll !== false) scrollToDesign();
   } else if (next.status === "failed") {
+    if (next.instruction && !command.value) command.value = next.instruction;
     error.value = next.error || next.result?.error || "生成失败，请重试";
     if (next.result?.degraded && next.result.previewId) {
       await loadPreview(next.result.previewId, { attempts: next.result.attempts, degraded: true });
@@ -269,8 +304,10 @@ async function resumeJob() {
       return;
     }
     // 进页面时回放「已经完成」的任务不再自动滚动：用户刚打开页面，位置交给他自己
-    if (latest.status === "succeeded") await applyFinishedJob(latest, { scroll: false });
+    if (latest.status === "succeeded" && latest.kind !== "preview" && latest.designId === props.designId) return;
+    if (latest.status === "succeeded" || (latest.status === "failed" && latest.result?.degraded)) await applyFinishedJob(latest, { scroll: false });
     else if (latest.status === "failed") {
+      if (latest.instruction && !command.value) command.value = latest.instruction;
       error.value = latest.error || "上一次生成失败，可以重新生成";
     }
   } catch {
@@ -308,9 +345,13 @@ const alreadySaved = computed(() => result.value?.model === "saved");
 const files = computed(() => {
   const item = preview.value;
   if (!item) return [];
+  const manufacturing = item.ok && /\/gerber\.zip$/.test(item.files.gerber || "")
+    ? item.files.gerber.slice(0, -"gerber.zip".length) : "";
   return [
     { label: "KiCad 工程", note: "包含原理图、PCB、工程文件", ext: "ZIP", href: item.files.project, primary: false },
-    { label: "Gerber", note: "制造文件", ext: "ZIP", href: item.files.gerber, primary: false },
+    { label: "Gerber", note: "制造文件", ext: "ZIP", href: item.ok ? item.files.gerber : "", primary: false },
+    { label: "物料清单 BOM", note: "元件型号、封装及数量", ext: "CSV", href: manufacturing && manufacturing + "bom.csv", primary: false },
+    { label: "贴片坐标 CPL", note: "Pick & Place · 毫米", ext: "CSV", href: manufacturing && manufacturing + "positions.csv", primary: false },
     { label: "网表", note: "KiCad netlist", ext: "NET", href: item.files.netlist, primary: false },
     { label: "DRC 报告", note: "KiCad 设计规则检查", ext: "RPT", href: item.files.drc, primary: false },
     { label: "ERC 报告", note: "KiCad 电气规则检查", ext: "RPT", href: item.files.erc, primary: false },
@@ -362,7 +403,7 @@ async function loadPreview(
 ) {
   try {
     const preview = await getKicadPreview(id);
-    if (stopped || (!meta && job.value?.kind === "preview")) return;
+    if (stopped || (!meta && job.value?.kind === "preview" && job.value.status === "succeeded" && result.value)) return;
     result.value = {
       ok: preview.ok,
       preview,
@@ -386,8 +427,13 @@ async function loadProject() {
       detail.project.source_prompt || detail.project.description || "";
     localPrompt.value = raw.trim();
     if (!promptText.value.trim()) promptText.value = localPrompt.value;
+    readParts(detail.design?.spec_json);
+    if (savedPreviewId.value !== detail.design?.kicad_preview_id) result.value = null;
     savedPreviewId.value = detail.design?.kicad_preview_id || null;
-    if (savedPreviewId.value) await loadPreview(savedPreviewId.value);
+    if (savedPreviewId.value) {
+      await loadPreview(savedPreviewId.value);
+      if (!result.value && !stopped) error.value = "当前版本预览暂时不可用，请刷新或查看已归档的工程文件";
+    }
     return detail;
   } catch {
     // Anonymous/expired sessions keep the fallback prompt.
@@ -404,7 +450,7 @@ watch(
     if (previewId) {
       void loadPreview(previewId);
     } else {
-      void loadProject().then(() => { if (!stopped) return resumeJob(); });
+      void loadProject().then(() => { if (!stopped && !props.readonly) return resumeJob(); });
     }
   },
   { immediate: true },
@@ -419,25 +465,122 @@ watch(
   { immediate: true },
 );
 
+async function refreshOnFocus() {
+  if (props.readonly || busy.value || unsaved.value || stopped) return;
+  try {
+    const card = await getHardwareCard(props.projectId);
+    if (stopped || busy.value || unsaved.value || props.readonly) return;
+    if (card.design && card.design.id !== props.designId) {
+      drawer.value = null;
+      answer.value = "";
+      job.value = null;
+      resetLogs();
+      await refreshSavedDesign(false);
+    }
+    if (!busy.value && isJobRunning(card.job)) {
+      job.value = null;
+      await resumeJob();
+    }
+  } catch {
+    // 提交时服务端还会再次校验基础版本。
+  }
+}
+
 onMounted(() => {
+  window.addEventListener("focus", refreshOnFocus);
   void loadUsage();
   void checkKicadEnv();
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener("focus", refreshOnFocus);
   stopped = true;
   clearTimer();
 });
 
+// 指令框会随回答、日志和窄屏换行改变高度，画布末尾和抽屉同步避让。
+const collapsed = ref(false);
+const composer = ref<HTMLElement | null>(null);
+const composerHeight = ref(0);
+watch(composer, (element, _, onCleanup) => {
+  composerHeight.value = element?.offsetHeight ?? 0;
+  if (!element) return;
+  const observer = new ResizeObserver(() => {
+    composerHeight.value = element.offsetHeight;
+  });
+  observer.observe(element, { box: "border-box" });
+  onCleanup(() => observer.disconnect());
+}, { flush: "post" });
+
+const drawer = ref<"records" | "requirements" | null>(null);
+const records = ref<DesignRecord[]>([]);
+const effectiveRequirement = ref("");
+const recordError = ref("");
+const command = ref("");
+const answer = ref("");
+const asking = ref(false);
+const mode = ref<"modify" | "ask">("modify");
+const busy = computed(() => running.value || loading.value || saving.value || asking.value);
+const unsaved = computed(() => !!preview.value?.ok && !alreadySaved.value);
+
+async function toggleDrawer(next: "records" | "requirements") {
+  drawer.value = drawer.value === next ? null : next;
+  if (!drawer.value || !props.designId) return;
+  recordError.value = "";
+  try {
+    const data = await getDesignRecords(props.projectId);
+    if (data.designId !== props.designId) throw new Error("设计已更新，请刷新页面");
+    records.value = data.records;
+    effectiveRequirement.value = data.requirement;
+  } catch (err) {
+    recordError.value = errMsg(err);
+  }
+}
+
+async function submitCommand() {
+  const instruction = command.value.trim();
+  if (props.readonly || !props.designId || busy.value || !instruction || unsaved.value) return;
+  const modelConfigId = modelStore.optionsFor("hardware")?.selectedModelConfigId;
+  if (mode.value === "modify" && envIssue.value) return;
+  drawer.value = null;
+  error.value = "";
+  answer.value = "";
+  try {
+    if (mode.value === "ask") {
+      asking.value = true;
+      answer.value = await askDesignQuestion(props.projectId, instruction, props.designId, modelConfigId);
+      void loadUsage();
+    } else {
+      loading.value = true;
+      const created = await createHardwareJob(props.projectId, {
+        kind: "revise", instruction, baseDesignId: props.designId, modelConfigId,
+      });
+      if (stopped) return;
+      job.value = created;
+      otherPreview.value = null;
+      resetLogs();
+      logOpen.value = false;
+      schedule();
+    }
+    command.value = "";
+    records.value = [];
+  } catch (err) {
+    error.value = errMsg(err);
+  } finally {
+    asking.value = loading.value = false;
+  }
+}
+
 async function run() {
-  if (loading.value || running.value || !promptText.value.trim()) return;
+  if (props.readonly || busy.value || !promptText.value.trim()) return;
   const prompt = promptText.value.trim();
   const projectPrompt = defaultPrompt.value;
   const confirmOverride = prompt !== projectPrompt;
-  if (confirmOverride && !window.confirm(
+  if (confirmOverride && !(await confirmAction(
     "本次预览将使用修改后的需求，项目原文保持不变。\n\n项目需求\n" + projectPrompt +
-    "\n\n本次需求\n" + prompt + "\n\n确认按本次需求生成？"
-  )) return;
+    "\n\n本次需求\n" + prompt + "\n\n确认按本次需求生成？",
+    { title: "确认生成预览", confirmText: "按本次需求生成" },
+  ))) return;
   loading.value = true;
   error.value = "";
   savedRevision.value = null;
@@ -454,7 +597,6 @@ async function run() {
     if (stopped) return;
     otherPreview.value = null;
     job.value = created;
-    result.value = null;
     error.value = "";
     tab.value = "schematic";
     resetLogs();
@@ -473,6 +615,7 @@ async function cancel() {
   try {
     await cancelHardwareJob(item.id);
     clearTimer();
+    if (item.instruction && !command.value) command.value = item.instruction;
     job.value = { ...item, status: "cancelled", phase: "cancelled" };
   } catch (err) {
     error.value = errMsg(err);
@@ -493,7 +636,7 @@ async function checkKicadEnv(deep = false) {
 
 async function save() {
   const item = preview.value;
-  if (!item || saving.value) return;
+  if (props.readonly || !item || saving.value) return;
   saving.value = true;
   saveError.value = "";
   try {
@@ -509,6 +652,7 @@ async function save() {
     noteDraft.value = "";
     if (result.value) result.value.model = "saved";
     emit("saved", design);
+    void getHardwareProject(props.projectId).then(detail => readParts(detail.design?.spec_json)).catch(() => {});
   } catch (err) {
     saveError.value = errMsg(err);
   } finally {
@@ -526,7 +670,7 @@ const autoDescription = computed(() => {
 });
 
 function openSaveDialog() {
-  if (!preview.value || saving.value) return;
+  if (props.readonly || !preview.value || saving.value) return;
   saveError.value = "";
   noteDraft.value = "";
   saveDialogOpen.value = true;
@@ -539,7 +683,9 @@ function closeSaveDialog() {
 </script>
 
 <template>
-  <div class="hw-kicad-panel">
+  <div class="hw-kicad-panel" :style="{ '--composer-height': composerHeight + 'px' }">
+    <div class="design-viewport">
+    <div class="design-scroll">
     <div class="hw-kicad-disclaimer" role="note">
       <span class="hw-kicad-disclaimer-icon" aria-hidden="true">⚠</span>
       <div class="hw-kicad-disclaimer-copy">
@@ -567,136 +713,7 @@ function closeSaveDialog() {
       </div>
     </div>
 
-    <section class="hw-kicad-request">
-      <div class="hw-kicad-request-head">
-        <div>
-          <h2>需求输入</h2>
-          <p>默认来自项目需求，可直接修改；点击 AI 生成板子后按这里的内容设计。</p>
-        </div>
-      </div>
 
-      <div class="hw-kicad-usage">
-        <ModelSwitcher
-          scope="hardware"
-          label="硬件设计模型"
-          compact
-          :disabled="running || loading"
-        />
-        <template v-if="usage">
-          <span :title="'按 AI 生成任务计次：生成失败也会占用次数（模型调用已经发生）'">
-            <small>今日次数</small>
-            <strong>{{ usage.used }} / {{ usage.limit > 0 ? usage.limit : "不限" }}</strong>
-          </span>
-          <span v-if="usage.limit > 0">
-            <small>剩余</small>
-            <strong>{{ usage.remaining ?? 0 }} 次</strong>
-          </span>
-          <span :title="'今日已消耗的 AI Token 总数（含自动修复；生成失败也已计入次数与 Token）'">
-            <small>今日 Token</small>
-            <strong>{{ formatTokens(usage.tokensToday) }}</strong>
-          </span>
-        </template>
-      </div>
-
-      <textarea
-        v-model="promptText"
-        :readonly="loading || running"
-        class="hw-kicad-request-input"
-        rows="4"
-        maxlength="10000"
-        placeholder="例如：ESP32-S3 灯带控制器，60×40mm，USB-C 供电，5V/GND/DATA 输出，带 RESET/BOOT 按键"
-      />
-
-      <div class="hw-kicad-request-footer">
-        <div class="hw-kicad-request-meta">
-          <span>{{ promptChanged ? "本次需求已修改，提交前将核对" : "来自项目需求（上限 1 万字）" }}</span>
-          <button v-if="promptChanged && !running && !loading" type="button" @click="resetPrompt">恢复项目需求</button>
-          <em>{{ promptText.length }} / 10000 字</em>
-        </div>
-        <button
-          class="hw-action-btn is-primary"
-          type="button"
-          :disabled="loading || running || !promptText.trim() || Boolean(envIssue)"
-          :title="envIssue ? '先按上方提示补齐 KiCad 生成环境' : undefined"
-          @click="run"
-        >
-          {{ running ? "生成中..." : loading ? "提交中..." : "开始生成" }}
-        </button>
-      </div>
-
-      <details v-if="otherPreview || (job?.previewPrompt && job.previewPrompt.trim() !== promptText.trim())">
-        <summary>{{ otherPreview ? '上次预览使用了不同需求，点击核对' : '当前任务与输入框需求不同，点击查看任务原文' }}</summary>
-        <p style="white-space: pre-wrap">{{ (otherPreview || job)?.previewPrompt }}</p>
-        <button v-if="otherPreview" type="button" :disabled="loading" @click="viewOtherPreview">查看上次任务结果</button>
-      </details>
-
-      <div v-if="running || loading" class="hw-kicad-loading">
-        <span class="hw-spinner"></span>
-        <span>{{ loading ? "正在提交生成任务..." : phaseText }}</span>
-        <span class="hw-kicad-loading-hint">
-          任务在后台继续执行，可以先去别的页面，回来会接着显示进度。
-        </span>
-        <button
-          v-if="running"
-          class="hw-kicad-cancel"
-          type="button"
-          @click="cancel"
-        >
-          停止
-        </button>
-      </div>
-
-      <details
-        v-if="logs.length"
-        class="hw-kicad-logs"
-        :open="logOpen"
-        @toggle="logOpen = ($event.target as HTMLDetailsElement).open"
-      >
-        <summary class="hw-kicad-logs-head">
-          <span>生成日志</span>
-          <em>{{ logs.length }} 行</em>
-          <span v-if="running" class="hw-kicad-logs-live">实时</span>
-        </summary>
-        <div ref="logBox" class="hw-kicad-logs-body" role="log" aria-live="polite">
-          <p v-for="line in logs" :key="line.id" :class="{ 'is-error': /失败|错误|异常|error/i.test(line.message) }">
-            <time>{{ formatLogTime(line.createdAt) }}</time>
-            <span>{{ line.message }}</span>
-          </p>
-        </div>
-      </details>
-
-      <div v-if="error" class="hw-kicad-error">{{ error }}</div>
-      <div
-        v-if="failedArtifact && (failedArtifact.design || failedArtifact.issues)"
-        class="hw-kicad-attachment"
-      >
-        <p>已保留失败前的设计草稿（未通过器件/网络校验，不可直接下单）：</p>
-        <div class="hw-kicad-attachment-actions">
-          <button
-            v-if="failedArtifact.design"
-            type="button"
-            class="hw-kicad-link-btn"
-            :disabled="Boolean(downloadingAttempt)"
-            @click="downloadAttempt('design')"
-          >
-            {{
-              downloadingAttempt === "design"
-                ? "下载中…"
-                : `下载 ${failedArtifact.design.filename}`
-            }}
-          </button>
-          <button
-            v-if="failedArtifact.issues"
-            type="button"
-            class="hw-kicad-link-btn"
-            :disabled="Boolean(downloadingAttempt)"
-            @click="downloadAttempt('issues')"
-          >
-            {{ downloadingAttempt === "issues" ? "下载中…" : "下载未解决清单" }}
-          </button>
-        </div>
-      </div>
-    </section>
 
     <section ref="designSection" class="hw-kicad-design">
       <div class="hw-kicad-toolbar">
@@ -710,7 +727,7 @@ function closeSaveDialog() {
       </div>
 
       <!-- 生成成功后最该点的动作：保存版本。放在预览正上方，主色大按钮 + 未保存提示 -->
-      <div v-if="preview?.ok && !alreadySaved" class="hw-kicad-save-cta">
+      <div v-if="!readonly && preview?.ok && !alreadySaved" class="hw-kicad-save-cta">
         <div class="hw-kicad-save-cta-copy">
           <strong>预览已生成，还没有保存成版本</strong>
           <span>保存后才会写入版本历史，可导出制造文件、对比历史版本、发送到本地 KiCad 继续细化。</span>
@@ -782,6 +799,7 @@ function closeSaveDialog() {
         <span v-else>已保存版本</span>
       </div>
 
+      <SchematicHint v-if="tab === 'schematic'" :sheets="preview.quality?.schematic?.sheets" />
       <div v-if="tab !== 'files'" class="hw-kicad-stage">
         <img
           v-if="tab === 'schematic'"
@@ -814,9 +832,195 @@ function closeSaveDialog() {
       </div>
     </template>
 
-    <div v-else-if="!loading" class="hw-kicad-empty">
-      <p>暂无数据。</p>
+    <div v-else-if="!loading && !designId" class="hw-kicad-empty">
+      <p>{{ running ? "正在生成设计，完成后将在这里显示。" : "在下方确认设计需求，生成第一版原理图和 PCB 预览。" }}</p>
     </div>
+    </section>
+
+
+    </div>
+    <aside v-if="drawer" :key="drawer" class="design-drawer" :aria-label="drawer === 'records' ? '设计记录' : '设计需求'">
+      <header><strong>{{ drawer === "records" ? "设计记录" : "设计需求" }}</strong>
+        <button type="button" aria-label="关闭" @click="drawer = null">×</button>
+      </header>
+      <p v-if="recordError" role="alert">{{ recordError }}</p>
+      <template v-if="drawer === 'records'">
+        <p v-if="!records.length && !recordError">暂无记录</p>
+        <article v-for="item in records" :key="item.designId + item.createdAt + item.title">
+          <small>v{{ item.revision }} · {{ item.answer ? '提问' : '已保存' }} · {{ new Date(item.createdAt).toLocaleString() }}</small>
+          <p>{{ item.title }}</p>
+          <p v-if="item.answer">{{ item.answer }}</p>
+          <button v-else-if="item.designId !== designId" type="button" @click="emit('viewVersion', item.designId)">查看版本</button>
+        </article>
+      </template>
+      <template v-else>
+        <h4>v{{ revision }} · 设计依据</h4>
+        <p v-if="!recordError">{{ effectiveRequirement || "正在读取…" }}</p>
+        <details><summary>项目原始需求</summary><p>{{ defaultPrompt }}</p></details>
+      </template>
+    </aside>
+    </div>
+    <section v-if="!readonly" ref="composer" class="hw-kicad-request" :class="{ collapsed }">
+      <button type="button" class="composer-toggle" :aria-expanded="!collapsed"
+        :aria-label="collapsed ? '展开输入框' : '收起输入框'"
+        :title="collapsed ? '展开输入框' : '收起输入框'" @click="collapsed = !collapsed">
+        <span v-if="collapsed">{{ running ? phaseText : asking ? '思考中…' : '展开输入框' }}</span>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+      <div v-show="!collapsed" class="composer-body">
+      <div v-if="answer" class="design-answer" aria-live="polite">
+        <button type="button" @click="answer = ''">收起</button>{{ answer }}
+      </div>
+      <details v-if="otherPreview || (job?.previewPrompt && job.previewPrompt.trim() !== promptText.trim())">
+        <summary>{{ otherPreview ? '上次预览使用了不同需求，点击核对' : '当前任务与输入框需求不同，点击查看任务原文' }}</summary>
+        <p style="white-space: pre-wrap">{{ (otherPreview || job)?.previewPrompt }}</p>
+        <button v-if="otherPreview" type="button" :disabled="loading" @click="viewOtherPreview">查看上次任务结果</button>
+      </details>
+
+      <small v-if="running && job?.instruction" class="design-current-command">{{ job.instruction }}</small>
+      <div v-if="running || loading" class="hw-kicad-loading">
+        <span class="hw-spinner"></span>
+        <span>{{ loading ? "正在提交生成任务..." : phaseText }}</span>
+        <span class="hw-kicad-loading-hint">
+          任务在后台继续执行，可以先去别的页面，回来会接着显示进度。
+        </span>
+        <button
+          v-if="running"
+          class="hw-kicad-cancel"
+          type="button"
+          @click="cancel"
+        >
+          停止
+        </button>
+      </div>
+
+      <details
+        v-if="logs.length"
+        class="hw-kicad-logs"
+        :open="logOpen"
+        @toggle="logOpen = ($event.target as HTMLDetailsElement).open"
+      >
+        <summary class="hw-kicad-logs-head">
+          <span>生成日志</span>
+          <em>{{ logs.length }} 行</em>
+          <span v-if="running" class="hw-kicad-logs-live">实时</span>
+        </summary>
+        <div ref="logBox" class="hw-kicad-logs-body" role="log" aria-live="polite">
+          <p v-for="line in logs" :key="line.id" :class="{ 'is-error': /失败|错误|异常|error/i.test(line.message) }">
+            <time>{{ formatLogTime(line.createdAt) }}</time>
+            <span>{{ line.message }}</span>
+          </p>
+        </div>
+      </details>
+
+      <div v-if="error" class="hw-kicad-error">{{ error }}</div>
+      <div
+        v-if="failedArtifact && (failedArtifact.design || failedArtifact.issues)"
+        class="hw-kicad-attachment"
+      >
+        <p>已保留失败前的设计草稿（未通过器件/网络校验，不可直接下单）：</p>
+        <div class="hw-kicad-attachment-actions">
+          <button
+            v-if="failedArtifact.design"
+            type="button"
+            class="hw-kicad-link-btn"
+            :disabled="Boolean(downloadingAttempt)"
+            @click="downloadAttempt('design')"
+          >
+            {{
+              downloadingAttempt === "design"
+                ? "下载中…"
+                : `下载 ${failedArtifact.design.filename}`
+            }}
+          </button>
+          <button
+            v-if="failedArtifact.issues"
+            type="button"
+            class="hw-kicad-link-btn"
+            :disabled="Boolean(downloadingAttempt)"
+            @click="downloadAttempt('issues')"
+          >
+            {{ downloadingAttempt === "issues" ? "下载中…" : "下载未解决清单" }}
+          </button>
+        </div>
+      </div>
+
+      <template v-if="designId">
+        <textarea v-model="command" :readonly="busy || unsaved" class="hw-kicad-request-input"
+          rows="2" maxlength="2000" aria-label="设计指令" @keydown.ctrl.enter.prevent="submitCommand"
+          :placeholder="unsaved ? '请先保存当前预览' : mode === 'ask' ? '询问当前设计，例如：有哪些降本方案？' : '只需描述改动，例如：增加一个状态指示灯，其他保持不变'"/>
+        <div class="design-controls">
+          <strong>v{{ revision }}</strong>
+          <button type="button" :aria-expanded="drawer === 'records'" @click="toggleDrawer('records')">设计记录</button>
+          <button type="button" :aria-expanded="drawer === 'requirements'" @click="toggleDrawer('requirements')">设计需求</button>
+          <select v-if="components.length" :disabled="busy || unsaved" aria-label="引用器件" @change="insertPart">
+            <option value="" disabled selected>引用器件</option>
+            <option v-for="(part, i) in components" :key="part.ref" :value="i">{{ part.ref }} · {{ part.value }}</option>
+          </select>
+          <select v-model="mode" :disabled="busy" aria-label="指令模式">
+            <option value="modify">修改设计</option><option value="ask">仅提问</option>
+          </select>
+          <small>{{ mode === 'ask' ? '占用 1 次额度，不改设计' : '检查通过后自动保存新版本' }}</small>
+          <button class="hw-action-btn is-primary" type="button" :disabled="busy || unsaved || !command.trim() || (mode === 'modify' && !!envIssue)" @click="submitCommand">
+            {{ asking ? "思考中…" : mode === "ask" ? "提问" : "执行修改" }}
+          </button>
+        </div>
+      </template>
+      <template v-else>
+      <textarea
+        v-model="promptText"
+        :readonly="loading || running"
+        class="hw-kicad-request-input"
+        rows="4"
+        maxlength="10000"
+        placeholder="例如：ESP32-S3 灯带控制器，60×40mm，USB-C 供电，5V/GND/DATA 输出，带 RESET/BOOT 按键"
+      />
+
+      <div class="hw-kicad-request-footer">
+        <div class="hw-kicad-request-meta">
+          <span>{{ promptChanged ? "本次需求已修改，提交前将核对" : "来自项目需求（上限 1 万字）" }}</span>
+          <button v-if="promptChanged && !running && !loading" type="button" @click="resetPrompt">恢复项目需求</button>
+          <em>{{ promptText.length }} / 10000 字</em>
+        </div>
+        <button
+          class="hw-action-btn is-primary"
+          type="button"
+          :disabled="loading || running || !promptText.trim() || Boolean(envIssue)"
+          :title="envIssue ? '先按上方提示补齐 KiCad 生成环境' : undefined"
+          @click="run"
+        >
+          {{ running ? "生成中..." : loading ? "提交中..." : "开始生成" }}
+        </button>
+      </div>
+
+      </template>
+      <div class="hw-kicad-usage">
+        <ModelSwitcher
+          scope="hardware"
+          label="硬件设计模型"
+          compact
+          :disabled="busy"
+        />
+        <template v-if="usage">
+          <span :title="'按 AI 生成任务计次：生成失败也会占用次数（模型调用已经发生）'">
+            <small>今日次数</small>
+            <strong>{{ usage.used }} / {{ usage.limit > 0 ? usage.limit : "不限" }}</strong>
+          </span>
+          <span v-if="usage.limit > 0">
+            <small>剩余</small>
+            <strong>{{ usage.remaining ?? 0 }} 次</strong>
+          </span>
+          <span :title="'今日已消耗的 AI Token 总数（含自动修复；生成失败也已计入次数与 Token）'">
+            <small>今日 Token</small>
+            <strong>{{ formatTokens(usage.tokensToday) }}</strong>
+          </span>
+        </template>
+      </div>
+
+      </div>
     </section>
 
     <div v-if="saveDialogOpen" class="hw-modal-overlay" @click.self="closeSaveDialog">
@@ -885,16 +1089,16 @@ function closeSaveDialog() {
 
 <style scoped>
 .hw-kicad-panel {
+  position: relative;
+  isolation: isolate;
+  --composer-space: calc(var(--composer-height) + 30px);
   display: flex;
   flex-direction: column;
-  height: 100%;
+  flex: 1 1 0;
   min-height: 0;
-  padding: 14px 16px 16px;
-  overflow: auto;
+  overflow: hidden;
   color: var(--text);
   background: var(--bg);
-  gap: 14px;
-  padding: 16px 18px 18px;
 }
 
 .hw-kicad-disclaimer {
@@ -1778,14 +1982,20 @@ function closeSaveDialog() {
 }
 
 .hw-kicad-request {
+  position: absolute;
+  z-index: 5;
+  inset-inline: 0;
+  bottom: 16px;
+  width: min(880px, 100% - 48px);
+  max-height: 48%;
+  margin-inline: auto;
+  box-sizing: border-box;
   display: flex;
-  flex-direction: column;
-  flex: none;
-  gap: 9px;
-  padding: 14px 15px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  padding: 10px;
+  border: 0;
+  border-radius: 18px;
   background: var(--bg-secondary);
+  filter: drop-shadow(0 8px 15px rgb(15 23 42 / 16%)) drop-shadow(0 2px 3px rgb(15 23 42 / 8%));
 }
 
 .hw-kicad-request-head h2 {
@@ -1804,10 +2014,11 @@ function closeSaveDialog() {
 .hw-kicad-request-input {
   box-sizing: border-box;
   width: 100%;
-  min-height: 78px;
+  min-height: 48px;
+  flex: none;
   max-height: 140px;
   padding: 9px 11px;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: 9px;
   color: var(--text);
   background: var(--bg);
@@ -1818,8 +2029,8 @@ function closeSaveDialog() {
 }
 
 .hw-kicad-request-input:focus {
-  border-color: var(--accent);
-  outline: 2px solid var(--accent-light);
+  outline: none;
+  box-shadow: none;
 }
 
 .hw-kicad-request-footer {
@@ -1870,5 +2081,89 @@ function closeSaveDialog() {
 
 .hw-kicad-design .hw-kicad-stage {
   min-height: 320px;
+}
+.design-current-command { overflow-wrap: anywhere; flex: none; color: var(--text-muted); }
+.design-viewport { position: relative; flex: 1 1 0; min-height: 0; }
+.design-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px 16px var(--composer-space);
+  scroll-padding-bottom: var(--composer-space);
+}
+.design-scroll .hw-kicad-design { margin-top: 10px; min-height: 70%; }
+.composer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-inline: 4px;
+}
+.composer-toggle {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 6px;
+  padding: 7px;
+  background: transparent;
+  border: 0;
+  border-radius: 16px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 13px;
+}
+.hw-kicad-panel:has(.hw-kicad-request:not(.collapsed)) {
+  --composer-space: calc(var(--composer-height) + 68px);
+}
+.hw-kicad-request:not(.collapsed) .composer-toggle {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 60px;
+  height: 32px;
+  padding: 0;
+  justify-content: center;
+}
+/* 两侧圆弧接入卡片顶边，向下重叠 2px 避免缩放时出现细缝。 */
+.hw-kicad-request:not(.collapsed) .composer-toggle::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 -10px -2px;
+  background: var(--bg-secondary);
+  clip-path: path("M0 32 C7 32 10 29 11 23 C13 7 22 0 40 0 C58 0 67 7 69 23 C70 29 73 32 80 32 V34 H0 Z");
+}
+.composer-toggle:hover { color: var(--text); }
+.collapsed .composer-toggle:hover { background: var(--bg); }
+.hw-kicad-request.collapsed { width: fit-content; max-width: 95%; padding: 3px; border-radius: 24px; }
+.collapsed .composer-toggle { padding: 7px 14px; }
+.collapsed .composer-toggle svg { transform: rotate(180deg); }
+.design-controls, .design-drawer header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.design-controls select { max-width: 140px; background: var(--bg); color: var(--text); border: 1px solid var(--border); padding: 6px; border-radius: 7px; }
+.design-controls small, .design-drawer small { color: var(--text-muted); }
+.design-controls button:not(.hw-action-btn), .design-drawer button, .design-answer button {
+  cursor: pointer; border: 0; background: transparent; color: var(--accent); padding: 4px;
+}
+.design-controls button[aria-expanded=true] { background: var(--accent-light); border-radius: 6px; }
+.design-drawer {
+  position: absolute; z-index: 4; top: 10px; right: 18px; max-height: calc(100% - var(--composer-space) - 10px); overflow: auto; overscroll-behavior: contain;
+  width: min(400px, 100% - 24px); box-sizing: border-box; padding: 0 16px 16px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 8px 32px #10182820;
+}
+.design-drawer header { position: sticky; top: 0; background: var(--bg); padding: 12px 0; justify-content: space-between; }
+.design-drawer header button { font-size: 20px; }
+.design-drawer article { border-top: 1px solid var(--border); padding: 12px 0; }
+.design-drawer p, .design-answer { font-size: 13px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.design-answer { max-height: 18vh; overflow: auto; flex: none; }
+.design-answer button { float: right; }
+@media (max-width: 680px) {
+  .design-controls { gap: 4px; }
+  .design-controls small { width: 100%; }
+  .hw-kicad-request { width: calc(100% - 28px); max-height: 55%; bottom: 10px; }
 }
 </style>

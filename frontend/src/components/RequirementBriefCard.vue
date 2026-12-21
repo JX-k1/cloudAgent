@@ -142,12 +142,6 @@ function recommendationKindLabel(kind: string): string {
   return "配置";
 }
 
-function gapSeverityLabel(severity: string): string {
-  if (severity === "blocking") return "阻断";
-  if (severity === "nice_to_have") return "可选";
-  return "需降级";
-}
-
 function submitRecommended() {
   const next: Record<string, string> = {};
   for (const question of questions.value) {
@@ -218,10 +212,10 @@ function submitRecommended() {
     </div>
 
     <div
-      v-if="brief.recommendations.length || brief.gaps.length"
+      v-if="brief.recommendations.length"
       class="brief-capabilities"
     >
-      <section v-if="brief.recommendations.length" class="brief-cap-section">
+      <section class="brief-cap-section">
         <span class="brief-section-label">平台推荐配置</span>
         <ul class="brief-cap-list">
           <li v-for="(item, index) in brief.recommendations" :key="`rec-${index}`">
@@ -231,22 +225,6 @@ function submitRecommended() {
               {{ item.source === "catalog" ? "平台已配置" : "AI 补充" }}
             </span>
             <small v-if="item.reason" class="brief-cap-note">{{ item.reason }}</small>
-          </li>
-        </ul>
-      </section>
-
-      <section v-if="brief.gaps.length" class="brief-cap-section is-gap">
-        <span class="brief-section-label">平台暂未覆盖</span>
-        <ul class="brief-cap-list">
-          <li v-for="(gap, index) in brief.gaps" :key="`gap-${index}`">
-            <strong class="brief-cap-name">{{ gap.capability }}</strong>
-            <span class="brief-gap-severity" :class="`is-${gap.severity}`">
-              {{ gapSeverityLabel(gap.severity) }}
-            </span>
-            <small v-if="gap.fallback" class="brief-cap-note">
-              建议替代：{{ gap.fallback }}
-            </small>
-            <small v-else-if="gap.why" class="brief-cap-note">{{ gap.why }}</small>
           </li>
         </ul>
       </section>
@@ -284,7 +262,7 @@ function submitRecommended() {
             >
               <span class="brief-option-mark" aria-hidden="true"></span>
               <span class="brief-option-copy">
-                <strong>{{ option.label }}</strong>
+                <strong>{{ option.recommended ? option.label.replace(/\s*[（(]\s*推荐\s*[）)]\s*$/, "") || option.label : option.label }}</strong>
                 <small v-if="option.description">{{ option.description }}</small>
               </span>
               <span v-if="option.recommended" class="brief-recommend">推荐</span>
@@ -751,30 +729,6 @@ function submitRecommended() {
   color: var(--text-muted);
   font-size: 11.5px;
   line-height: 1.55;
-}
-
-.brief-cap-section.is-gap .brief-section-label {
-  color: var(--warning);
-}
-
-.brief-gap-severity {
-  flex-shrink: 0;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--warning-light);
-  color: var(--warning);
-  font-size: 10.5px;
-  font-weight: 600;
-}
-
-.brief-gap-severity.is-blocking {
-  background: var(--danger-light);
-  color: var(--danger);
-}
-
-.brief-gap-severity.is-nice_to_have {
-  background: var(--bg-tertiary);
-  color: var(--text-muted);
 }
 
 

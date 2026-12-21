@@ -1,8 +1,7 @@
-// 产品版本 JSON 分支的只读接口：分支状态、离线校验、产物下载。
-//
-// 这些接口不参与生成流程（生成在对话确认里），只用于后台排查与产物取用；
-// 全部要求登录，产物按任务归属校验，不能跨用户下载。
-
+// 软件产物及其关联的云端智能体，按当前用户和固件任务隔离。
+import { fetchPlatformFirmware } from "../../software/productjson/verifyFirmware";
+import rateLimit from "express-rate-limit";
+import { AgentProblem, agentDraft, operateAgent } from "../../software/productjson/smartPiAgents";
 import { readFile } from "node:fs/promises";
 
 import { Router } from "express";
@@ -10,10 +9,7 @@ import { Router } from "express";
 import { getTask } from "../../db";
 import { getSoftwareArtifactByTask } from "../../db/softwareArtifacts";
 import { requireAuth, type Session } from "../middleware";
-import {
-  getProductJsonSettings,
-  isProductJsonLiveConfigured,
-} from "../../software/productjson/config";
+import { getProductJsonSettings, isProductJsonLiveConfigured } from "../../software/productjson/config";
 import { listProductJsonModules, tryLoadProductJsonLib } from "../../software/productjson/lib";
 import { buildModuleSupportMatrix } from "../../software/productjson/supportMatrix";
 import {
@@ -21,6 +17,7 @@ import {
   assertTaskId,
   compileProductJson,
   readProductJsonArtifact,
+  productJsonArtifactPath,
   validateProductJsonDoc,
 } from "../../software/productjson/compile";
 import { resolveDocFile } from "../../software/docs/store";
@@ -96,14 +93,68 @@ export function createSoftwareRouter(): Router {
   );
 
   router.use(requireAuth);
+  // 只使用已完成任务保存的平台地址，复用固件核验的域名、路径和大小限制。
+  router.get("/firmware/:taskId", rateLimit({ windowMs: 60000, limit: 10 }), async (req, res) => {
+    const { userId } = (req as any)._session as Session;
+    try {
+      const task = await getTask(String(req.params.taskId));
+      if (task?.user_id !== userId || task.executor !== "productjson" ||
+          task.status !== "completed" || !task.firmware_link) {
+        return res.status(404).json({ error: "固件不存在" });
+      }
+      const controller = new AbortController();
+      res.once("close", () => controller.abort());
+      const { bytes, extension } = await fetchPlatformFirmware(task.firmware_link, getProductJsonSettings().base, controller.signal);
+      res.setHeader("Cache-Control", "private, no-store, no-transform");
+      res.setHeader("Content-Length", String(bytes.length));
+      res.attachment("firmware." + extension).send(bytes);
+    } catch {
+      if (!res.destroyed) res.status(502).json({ error: "固件下载失败，请稍后重试" });
+    }
+  });
+
+  const agentPath = "/productjson/:taskId/agent";
+  const agentLimit = rateLimit({
+    windowMs: 60000,
+    limit: 15,
+    keyGenerator: (req) => String((req as any)._session.userId),
+    message: { error: "操作频繁，请稍后再试" },
+  });
+  router.post(agentPath, agentLimit);
+  router.all(agentPath, async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    const session = (req as any)._session as Session;
+    if (req.method !== "GET" && req.method !== "POST") return res.sendStatus(405);
+    try {
+      const taskId = assertTaskId(String(req.params.taskId));
+      const task = await getTask(taskId);
+      if (!task || task.user_id !== session.userId) return res.status(404).json({ error: "任务不存在" });
+      const doc = JSON.parse(await readProductJsonArtifact(taskId));
+      const spec = JSON.parse(
+        await readFile(productJsonArtifactPath(taskId, "spec.json"), "utf8").catch(() => "{}"),
+      );
+      const draft = agentDraft(doc, spec);
+      const settings = getProductJsonSettings();
+      if (req.method === "GET")
+        return res.json({
+          draft,
+          demo: settings.base.includes("demoapi.aimachip.com"),
+          trialAvailable: isProductJsonLiveConfigured(settings),
+        });
+      if (!draft?.enabled)
+        return res.status(422).json({ error: "请先生成支持 WiFi 和小程序 AI 的 JL-17T 固件" });
+      return res.json(await operateAgent(session.userId + ":" + taskId, req.body, settings));
+    } catch (err) {
+      if (err instanceof AgentProblem) return res.status(400).json({ error: err.message });
+      return res.status(502).json({ error: "暂时无法读取固件或连接智能公元平台，请稍后重试" });
+    }
+  });
 
   /** 分支状态：开关、生成器目录/能否加载、支持的模组、平台账号是否齐全 */
   router.get("/productjson/status", async (_req, res) => {
     const settings = getProductJsonSettings();
     const loaded = await tryLoadProductJsonLib(settings);
-    const modules = loaded.lib
-      ? await listProductJsonModules(settings).catch(() => [])
-      : [];
+    const modules = loaded.lib ? await listProductJsonModules(settings).catch(() => []) : [];
     res.json({
       enabled: settings.mode !== "off",
       mode: settings.mode,

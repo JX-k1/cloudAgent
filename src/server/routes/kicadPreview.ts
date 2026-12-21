@@ -3,6 +3,7 @@ import { reserveHardwareSlot, withHardwareSlot } from "../../db/hardwareJobs";
 import type { Request, Response, NextFunction } from "express";
 
 import { Router } from "express";
+import JSZip from "jszip";
 import fsSync from "node:fs";
 import { requireAuth, type Session } from "../middleware";
 import {
@@ -195,10 +196,18 @@ export function createKicadPreviewRouter(getConfig: () => AppConfig): Router {
   // without an Authorization header; the ID is unguessable and short-lived.
   router.get("/previews/:id/:asset", async (req, res) => {
     try {
-      if (req.params.asset === "gerber.zip") {
+      const asset = req.params.asset;
+      if (asset === "gerber.zip" || asset === "bom.csv" || asset === "positions.csv") {
         const preview = await getKicadPreview(String(req.params.id));
         if (!preview.ok || !preview.quality || preview.quality.issues.length) {
           return res.status(409).json({ error: "未通过当前工程检查，禁止下载制造文件" });
+        }
+        // 直接读取通过检查时归档的同一份 CSV，兼容已有压缩包。
+        if (asset !== "gerber.zip") {
+          const archive = kicadPreviewAsset(String(req.params.id), "gerber.zip");
+          const entry = (await JSZip.loadAsync(await fsSync.promises.readFile(archive))).file(asset);
+          if (!entry) return res.status(404).json({ error: "该历史工程未包含此文件" });
+          return res.attachment(asset).send(await entry.async("nodebuffer"));
         }
       }
       const file = kicadPreviewAsset(String(req.params.id), String(req.params.asset));

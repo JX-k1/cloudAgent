@@ -55,7 +55,7 @@ RUN python3 -m venv /opt/kicad-gen-venv \
         --timeout "${PIP_DEFAULT_TIMEOUT}" \
         --retries "${PIP_RETRIES}" \
         -r deploy/kicad-generator/requirements.txt \
-    && /opt/kicad-gen-venv/bin/python -c "import traceforge; print('traceforge ok')"
+    && /opt/kicad-gen-venv/bin/python deploy/kicad-generator/patch_traceforge.py
 
 # 构建期把运行时依赖也验一遍：缺 kicad-cli / generate.py 时镜像直接构建失败
 RUN kicad-cli version \

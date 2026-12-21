@@ -266,14 +266,12 @@ const MODULES: ModuleSpec[] = [
   },
   {
     // JL-17T：杰理 AC791N 离线语音 + 大模型模组。
-    // ⚠ 正式服（api.smartpi.cn）实测 module_id=52、chip=JL-AC7911、机型 id=JX_17T、设备名 JX-17T；
-    //   测试服（demoapi.aimachip.com）是 module_id=54 / JL_17T。这里按正式服取值（导入时平台会按
-    //   _module_name_ + _p_system_ 校正 module_id；机型 id / 设备名可在默认值里改回 JL 命名）。
+    // 模组名称 JL-17T，小程序机型 ID 为 JL_17T。
     // 平台侧（SdkH::generateSdkCommon）把 jl_ac791n 交给 SdkYzs（云知声算法）生成，
     // 版本页却是独立的 JlAc791n.vue：signal 用 SignalJlAc791n，引脚表用 PinConfigJlAc791n，
     // comm_config 是 JL 专用的 wifi/ble 结构（生成器 normalize.ts 里补全量默认值）。
     name: "JL-17T",
-    aliases: ["JL17T", "JL-17T1", "JL17T1", "JL_AC7911", "JL-AC7911", "JX17T", "JX-17T", "AC791N"],
+    aliases: [],
     moduleId: 52,
     pSystem: "jl_ac791n",
     family: "yzs", // 云知声算法族：自学习/信号块与 yzs 同模板
@@ -286,11 +284,11 @@ const MODULES: ModuleSpec[] = [
     signalEnums: JL_SIGNAL_ENUMS,
     // 平台 JL 支持小程序（WiFi+BLE+大模型），且平台真实产品默认开启（iotserver=enable）；
     // 生成器默认也开启，用户明确说不要小程序时 spec.iot.enable=false 关闭。
-    supports: { ...YZS_SUPPORTS, iot: true, mcp: false, comm_config: true },
+    supports: { ...YZS_SUPPORTS, iot: true, mcp: true, agent: true, ota: true, lvgl: true, lte: true, touch: true, translate: true, comm_config: true },
     // MCP / 智能体 / 翻译 / 屏(LVGL) / 4G(LTE) 默认关闭；小程序默认开启
     defaults: {
-      iot: { enable: true, profileId: "JX_17T" },
-      comm: { wifiName: "JX-17T", bleName: "JX-17T" },
+      iot: { enable: true, profileId: "JL_17T" },
+      comm: { wifiName: "JL-17T", bleName: "JL-17T" },
     },
     // 平台 JL 版本页 CustomVoice.vue 默认音色/音量（真实产品多为 kiyo + volume 50）
     voice: { speaker: "kiyo", volume: 50, speed: 50, brightness: 50 },
@@ -425,6 +423,12 @@ const qytlSpeakers = base.modules["CI-03T"].speakers as Record<string, any[]>;
 const modules: Record<string, any> = {};
 for (const spec of MODULES) {
   const pins = buildPins(spec);
+  if (spec.pSystem === "jl_ac791n") {
+    for (const [pin, fn] of [["5","IIC_SCL"], ["4","IIC_SDA"], ["34","LCD_TOUCH_INT"]]) {
+      const row = pins.find(p => String(p.pin) === pin);
+      if (!row.functions.includes(fn)) row.functions.push(fn);
+    }
+  }
   const langKey = spec.languages[0];
   const speakers = speakersFor(spec, qytlSpeakers);
   const speaker = speakers[langKey]?.find((s) => s.name_pinyin === spec.voice.speaker);
@@ -450,7 +454,7 @@ for (const spec of MODULES) {
     default_voice: spec.voice,
     uart_priority: spec.uartPriority,
     uart_defaults: uartDefaults(pins),
-    baud_rates: [4800, 9600, 19200, 38400, 57600, 115200],
+    baud_rates: [4800, 9600, 19200, 38400, 57600, 115200, ...(spec.pSystem === "jl_ac791n" ? [921600] : [])],
     aliases: spec.aliases,
   };
   console.log(

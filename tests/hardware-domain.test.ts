@@ -761,6 +761,11 @@ test("需求写「咪头接口用端子」时识别为外接，麦克风功能�
   const micBlock = { block: "microphone input", need: "咪头接口", query: "microphone", minPins: 2 };
   const speakerBlock = { block: "speaker output", need: "喇叭接口", query: "speaker", minPins: 2 };
 
+  const main = { block: "main_mcu", need: "集成音频功放，连接咪头和喇叭", query: "SU-03T", minPins: 18 };
+  const plan = adaptBlocksForModule([main, micBlock], su03t, SU03T_TERMINAL_REQUIREMENT);
+  assert.deepEqual(plan.blocks[0], main);
+  assert.deepEqual(plan.blocks.map(b => b.query), ["SU-03T", "Conn_01x02"]);
+
   const adapted = adaptBlocksForModule([micBlock], su03t, SU03T_TERMINAL_REQUIREMENT);
   assert.equal(adapted.blocks.length, 1);
   assert.equal(adapted.blocks[0]?.query, "Conn_01x02");

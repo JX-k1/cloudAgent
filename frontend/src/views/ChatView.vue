@@ -23,6 +23,7 @@ import ConversationSidebar from "@/components/chat/ConversationSidebar.vue";
 import ChatFeedbackDialog from "@/components/chat/ChatFeedbackDialog.vue";
 import { MAX_ATTACHMENTS, useChatAttachments } from "@/composables/useChatAttachments";
 import { useChatScroll } from "@/composables/useChatScroll";
+import { previousBriefIntros } from "@/utils/brief";
 import { useVoicePreference } from "@/composables/useVoicePreference";
 import { errMsg } from "@/api/client";
 import {
@@ -58,6 +59,7 @@ const conversationHardwareEnabled = computed(
 
 const props = defineProps<{
   workspaceProductId?: number;
+  initialProduct?: Product;
 }>();
 
 const input = ref("");
@@ -182,7 +184,7 @@ function handleSoftwareFailure(
       : hardwareFailed
         ? "软件部分没有成功，硬件设计也失败了。你可以重试软件，或到硬件工作台重新生成。"
         : hardwareStarted
-          ? "软件部分没有成功，硬件设计正在生成；完成后会提醒你重试软件。"
+          ? "软件部分没有成功，硬件设计正在生成。你可以单独重试软件。"
           : hasHardware
             ? "软件部分没有成功开始。你可以先生成硬件设计，硬件完成后再回来重试软件。"
             : "软件部分没有成功，可以重试生成。",
@@ -247,12 +249,9 @@ async function retryRecoveredSoftware() {
 }
 
 function onHardwareCompleted(projectId: number) {
-  const firstTime = !completedHardwareProjects.has(projectId);
+  // const firstTime = !completedHardwareProjects.has(projectId);
   completedHardwareProjects.add(projectId);
   failedHardwareProjects.delete(projectId);
-  if (firstTime) {
-    showToast("硬件设计已完成，可在对话卡片查看，或去硬件设计继续");
-  }
   const recovery = softwareRecovery.value;
   if (!recovery || recovery.hardwareProjectId !== projectId) return;
   softwareRecovery.value = {
@@ -265,10 +264,11 @@ function onHardwareCompleted(projectId: number) {
   scrollToBottom(true);
 }
 
-function onHardwareFailed(projectId: number) {
+function onHardwareFailed(projectId: number, justFailed: boolean) {
+  if (disposed || !chat.items.some(item => item.kind === "hardware" && item.projectId === projectId)) return;
+  if (justFailed) showToast("硬件设计生成失败，可在卡片里查看原因并重试");
   failedHardwareProjects.add(projectId);
   completedHardwareProjects.delete(projectId);
-  showToast("硬件设计生成失败，可在卡片里查看原因并重试");
   const recovery = softwareRecovery.value;
   if (!recovery || recovery.hardwareProjectId !== projectId) return;
   softwareRecovery.value = {
@@ -337,30 +337,42 @@ const canSend = computed(
 );
 
 /** 空助手气泡的阶段提示：需求简报由服务端单独生成，耗时会明显长于普通回答 */
+const waitingSeconds = ref(0);
+watch(() => chat.streaming && !!chat.streamingMsg && !chat.streamingMsg.content, (waiting, _, cleanup) => {
+  waitingSeconds.value = 0;
+  if (!waiting) return;
+  const started = Date.now();
+  const timer = setInterval(() => { waitingSeconds.value = Math.floor((Date.now() - started) / 1000); }, 1000);
+  cleanup(() => clearInterval(timer));
+}, { immediate: true });
+
 const streamingHint = computed(() => {
   if (!chat.streaming || !chat.streamingMsg || chat.streamingMsg.content) return "";
-  if (chat.streamingStatus === "brief") return "正在生成需求简报…";
-  if (chat.streamingStatus === "brief_update") return "正在更新需求简报…";
-  return "";
+  const label = chat.streamingStatus === "brief" ? "正在生成需求简报"
+    : chat.streamingStatus === "brief_update" ? "正在更新需求简报" : "正在分析需求";
+  return waitingSeconds.value ? label + " · 已等待 " + waitingSeconds.value + " 秒" : label + "…";
 });
+const outdatedBriefMessages = computed(() => previousBriefIntros(chat.items));
+
 /**
  * 把任务产出的固件挂到紧随其后的助手回复上。
  * 下载入口因此出现在正文底部，而不是“思考”面板里。 */
 const firmwareByMessage = computed(() => {
-  const map = new Map<number, string>();
-  let pending = "";
+  const map = new Map<number, { link: string; taskId: string }>();
+  let pending: { link: string; taskId: string } | undefined;
   chat.items.forEach((item, idx) => {
     if (item.kind === "task") {
-      pending = item.firmwareLink || "";
+      pending = item.firmwareLink ? { link: item.firmwareLink, taskId: item.taskId } : undefined;
     } else if (item.kind === "message" && item.role === "assistant" && pending) {
       map.set(idx, pending);
-      pending = "";
+      pending = undefined;
     }
   });
   return map;
 });
 
 function showToast(msg: string) {
+  if (disposed) return;
   toastText.value = msg;
   toastVisible.value = true;
   if (toastTimer) clearTimeout(toastTimer);
@@ -371,7 +383,10 @@ async function attachRunning() {
   for (const taskId of chat.runningTaskIds()) {
     tasks.attach(taskId, async () => {
       await conversations.load();
-      if (conversations.currentId) await chat.loadMessages(conversations.currentId);
+      if (conversations.currentId) {
+        await chat.loadMessages(conversations.currentId);
+        restoreSoftwareRecovery();
+      }
       if (activeProductId.value) void loadProduct(activeProductId.value);
     });
   }
@@ -421,15 +436,20 @@ async function loadConversation(id?: number) {
   if (id) await conversations.select(id);
   await chat.loadMessages(conversations.currentId!);
   await attachRunning();
-  if (
-    softwareRecovery.value &&
-    softwareRecovery.value.conversationId !== conversations.currentId
-  ) {
-    softwareRecovery.value = null;
-  }
-  // 切换会话后始终定位到最后一条消息，不再锚定历史里的需求简报
+  restoreSoftwareRecovery();
   stickToBottom.value = true;
   scrollToBottom(true);
+}
+
+function restoreSoftwareRecovery() {
+  softwareRecovery.value = null;
+  for (const item of chat.items) {
+    if (item.kind !== "brief" || !item.recovery) continue;
+    handleSoftwareFailure(item.brief, {
+      taskStarted: true,
+      error: item.recovery.status === "timeout" ? "软件任务超时" : undefined,
+    }, item.recovery.projectId);
+  }
 }
 
 function syncChatRoute() {
@@ -460,7 +480,7 @@ async function loadProduct(id: number | null) {
   }
   try {
     const detail = await getProduct(id);
-    product.value = detail.product;
+    if (!disposed && productId.value === id) product.value = detail.product;
   } catch {
     // 刷新失败时保留已有产品上下文
     if (!product.value) product.value = null;
@@ -470,7 +490,11 @@ async function loadProduct(id: number | null) {
 watch(
   () => conversations.current,
   (conv) => {
-    const pid = conv?.product_id ?? null;
+    const pid = props.workspaceProductId ?? conv?.product_id ?? null;
+    if (props.initialProduct && props.initialProduct.id === pid && !product.value) {
+      product.value = props.initialProduct;
+      productId.value = pid;
+    }
     if (pid !== productId.value) void loadProduct(pid);
   },
   { immediate: true },
@@ -482,7 +506,7 @@ async function startFromDraft(draft: PendingProductDraft) {
   try {
     const pid = draft.productId ?? activeProductId.value;
     if (!pid) throw new Error("missing product");
-    await loadProduct(pid);
+    if (product.value?.id !== pid) await loadProduct(pid);
     if (draft.conversationId) {
       await conversations.select(draft.conversationId);
     } else {
@@ -503,6 +527,7 @@ async function startFromDraft(draft: PendingProductDraft) {
           : undefined,
       },
     });
+    startingDraft.value = false;
     if (draft.autoSend !== false) {
       await sendMessage();
     } else {
@@ -533,8 +558,11 @@ async function bootstrap() {
     return;
   }
 
+  if (disposed) return;
   const draft = takeProductDraft();
-  if (draft) {
+  if (draft?.productId && props.workspaceProductId && draft.productId !== props.workspaceProductId) {
+    saveProductDraft(draft);
+  } else if (draft) {
     await startFromDraft(draft);
     return;
   }
@@ -544,7 +572,7 @@ async function bootstrap() {
   const queryProductId = Number(props.workspaceProductId ?? route.params.id);
   const productFilter =
     Number.isFinite(queryProductId) && queryProductId > 0 ? queryProductId : null;
-  if (productFilter) await loadProduct(productFilter);
+  if (productFilter && product.value?.id !== productFilter) await loadProduct(productFilter);
 
   const queryConversationId = Number(route.query.conversationId);
   const conversationFilter =
@@ -886,7 +914,7 @@ onBeforeUnmount(() => {
 
             <template v-for="(item, idx) in chat.items" :key="idx">
               <MessageItem
-                v-if="item.kind === 'message'"
+                v-if="item.kind === 'message' && !outdatedBriefMessages.has(idx)"
                 :data-scroll-index="idx"
                 :role="item.role"
                 :content="item.content"
@@ -897,7 +925,8 @@ onBeforeUnmount(() => {
                 :attachments="item.attachments"
                 :thinking="item.thinking"
                 :thinking-active="item.thinkingActive"
-                :firmware-link="firmwareByMessage.get(idx)"
+                :firmware-link="firmwareByMessage.get(idx)?.link"
+                :firmware-task-id="firmwareByMessage.get(idx)?.taskId"
                 @rate="(r) => onRate(item, r)"
               />
               <RequirementBriefCard
@@ -922,7 +951,7 @@ onBeforeUnmount(() => {
                 @failed="onHardwareFailed"
               />
               <TaskCard
-                v-else
+                v-else-if="item.kind === 'task'"
                 :task-id="item.taskId"
                 :name="item.name"
                 :description="item.description"
@@ -966,11 +995,6 @@ onBeforeUnmount(() => {
                   {{ startingHardware ? "正在开始硬件设计…" : "继续生成硬件设计" }}
                 </button>
                 <button
-                  v-if="
-                    softwareRecovery.phase === 'hardwareDone' ||
-                    !softwareRecovery.hardwareStarted ||
-                    softwareRecovery.hardwareFailed
-                  "
                   class="software-recovery-btn"
                   type="button"
                   :disabled="retryingSoftware || chat.streaming || readOnly"
@@ -978,12 +1002,6 @@ onBeforeUnmount(() => {
                 >
                   {{ retryingSoftware ? "重试中…" : "重试软件" }}
                 </button>
-                <span
-                  v-else-if="softwareRecovery.hardwareStarted"
-                  class="software-recovery-hint"
-                >
-                  硬件设计完成后可重试软件
-                </span>
               </div>
             </section>
           </div>

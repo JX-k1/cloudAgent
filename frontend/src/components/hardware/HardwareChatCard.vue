@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SchematicHint from "@/components/hardware/SchematicHint.vue";
 import HardwareQualityReport from "@/components/hardware/HardwareQualityReport.vue";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import {
@@ -22,7 +23,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   completed: [projectId: number];
-  failed: [projectId: number];
+  failed: [projectId: number, justFailed: boolean];
 }>();
 
 const POLL_MS = 2000;
@@ -133,6 +134,12 @@ const workspaceLink = computed(() => {
   };
 });
 
+const diagnosticBase = computed(() => {
+  const result = job.value?.result;
+  return result?.degraded && result.previewId
+    ? "/api/kicad-preview/previews/" + encodeURIComponent(result.previewId)
+    : "";
+});
 const kicadFiles = computed(() => {
   const files = design.value?.kicadFiles;
   if (files) return files;
@@ -181,7 +188,7 @@ function schedule() {
   }
 }
 
-function settle(jobView: HardwareJobView | null, hasDesign: boolean) {
+function settle(jobView: HardwareJobView | null, hasDesign: boolean, wasRunning: boolean) {
   // 有版本且没有正在跑的任务（含复用已有版本、历史版本没留下 job 的情况）就算完成
   const done = jobView
     ? jobView.status === "succeeded"
@@ -192,7 +199,7 @@ function settle(jobView: HardwareJobView | null, hasDesign: boolean) {
   }
   if (jobView?.status === "failed" && !emittedFail.value) {
     emittedFail.value = true;
-    emit("failed", props.projectId);
+    emit("failed", props.projectId, wasRunning);
   }
 }
 
@@ -200,6 +207,8 @@ async function load(initial = false) {
   if (initial) loading.value = true;
   try {
     const next = await getHardwareCard(props.projectId);
+    if (stopped) return;
+    const wasRunning = running.value && next.job?.id === job.value?.id;
     card.value = next;
     error.value = "";
     const active = next.job;
@@ -212,7 +221,7 @@ async function load(initial = false) {
       }
       void loadLogs(active.id);
     }
-    settle(next.job, Boolean(next.design));
+    settle(next.job, Boolean(next.design), wasRunning);
   } catch (err) {
     error.value = errMsg(err);
   } finally {
@@ -365,6 +374,14 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <div v-if="diagnosticBase" class="hw-chat-card-attempts">
+      <strong>最佳草稿未通过工程检查，仅供诊断，禁止投板。</strong>
+      <a :href="diagnosticBase + '/schematic.svg'" target="_blank" rel="noopener">查看原理图</a>
+      <a :href="diagnosticBase + '/pcb.png'" target="_blank" rel="noopener">查看 PCB</a>
+      <a :href="diagnosticBase + '/project.zip'" download>下载 KiCad 草稿</a>
+      <a :href="diagnosticBase + '/drc.rpt'" download>下载 DRC 报告</a>
+    </div>
+
     <template v-if="design">
       <div class="hw-chat-card-done">
         <span class="hw-chat-card-done-icon" aria-hidden="true">✓</span>
@@ -407,7 +424,8 @@ onBeforeUnmount(() => {
           <span class="hw-chat-card-tabs-meta">{{ design.description || "AI 生成草稿" }}</span>
         </div>
 
-        <div class="hw-chat-card-stage">
+        <SchematicHint v-if="tab === 'schematic'" :sheets="quality?.schematic?.sheets" />
+        <div class="hw-chat-card-stage" :class="{ schematic: tab === 'schematic' }">
           <img
             v-if="tab === 'pcb' && pcbSrc"
             :src="pcbSrc"
@@ -852,6 +870,15 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border);
   border-radius: 9px;
   background: #fff;
+}
+
+.hw-chat-card-stage.schematic {
+  max-height: 360px;
+  overflow: auto;
+}
+
+.hw-chat-card-stage.schematic img {
+  max-height: none;
 }
 
 .hw-chat-card-stage img {

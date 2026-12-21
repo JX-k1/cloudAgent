@@ -30,6 +30,13 @@ export interface ProductPageResult {
   counts: { active: number; archived: number };
 }
 
+export interface LastProductChat { id: number; name: string; conversationId: number }
+
+export async function getLastProductChat(): Promise<LastProductChat | null> {
+  const { data } = await http.get<LastProductChat | null>("/products/last-chat");
+  return data;
+}
+
 export interface ProductPageQuery {
   page?: number;
   pageSize?: number;

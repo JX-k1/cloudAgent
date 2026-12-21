@@ -1,3 +1,5 @@
+import { jlFeatures, patchJlSpec } from "./jlFeatures";
+import { needsToyPeripheralSetup, JL_TOY_SCOPE, softwareIntentText } from "./defaultModule";
 // 需求 → spec（产品版本配置意图）。
 //
 // 一次模型调用产出 spec，随后立刻用上游 build()+validate() 做确定性校验；
@@ -92,7 +94,7 @@ export function specSystemPrompt(
   const iotSupported = Boolean(module.supports?.iot);
   const pSystem = String(module.pSystem || "");
   // JL-17T（杰理 AC791N）走云知声算法，但版本页/能力与其他族不同：
-  // 中文单语言、WiFi+BLE 小程序（默认关闭）、引脚表里有大量显示/麦克风/USB 专用功能。
+  // 中文单语言、WiFi+BLE 小程序（默认开启）、引脚表里有大量显示/麦克风/USB 专用功能。
   const isJl = pSystem === "jl_ac791n";
   const cmdLimit =
     pSystem === "yzs_hb_lpro2" || pSystem === "yzs_hb_b_bt"
@@ -158,6 +160,7 @@ export function specSystemPrompt(
     ...(module.name === "CI-03T" ? ['- CI-03T 示例：要求 PWM0 用 16 脚、500 Hz 时写 "pins":[{"pin":"16","function":"PWM0","params":{"frequency":500}}]。'] : []),
     ...(isJl
       ? [
+          "- 4G 使用 UART0 PA05/PA06，GST820 屏幕触控使用 PA07/PA08/PC05，SPI 显示使用 PC10/PC09/PC08/PC07。仅启用对应功能时由服务端保留这些引脚，禁止重复分配。中英翻译由服务端添加「开启翻译」「返回对话」命令，禁止重复生成。",
           "- 本模组的控制项只能选 GPIO_* / UARTn_TX|RX / PWM_* 这类功能；" +
             "LCD_* / MIC* / USB_* / LOG1_TX / POWER_KEY / MCPWM_* 是显示、麦克风、USB、日志、按键专用，不要当作控制项；" +
             "串口默认 UART0（UART1 复用 USB_DM/DP）；示例里的 GPIO_A0 只是格式示意，本模组请照抄能力字典里的真实功能名；",
@@ -185,8 +188,8 @@ export function specSystemPrompt(
     "- 用户已确定的唤醒词、音色、开机播报必须原样使用，不要改写；音色只能取能力字典里的 pinyin；",
     ...(isJl
       ? [
-          "- study/help 默认关闭；MCP、大模型/智能体/翻译、屏幕（LVGL）、4G（LTE）这些平台能力本生成器暂不自动生成，" +
-            "不要写 mcp/agent/lvgl/lte 字段，用 GPIO/UART/播报动作近似实现；",
+          '- 云端对话产品另输出顶层 "cloudRole":{"name":"角色名","prompt":"角色提示词"}，仅作用户可编辑的草稿。依据用户场景说明角色性格、说话风格、目标、边界与示例，名称不超过20字，提示词不超过800字，不要包含账号、密钥或设备标识。不要声称已经绑定或执行设备动作。',
+          "- 大模型对话、百度、京东和体验版通过小程序扫码绑定，保留 WiFi 小程序，禁止将凭据或二维码写入配置。内置智能体默认关闭，仅明确点名内置时才开启。MCP、OTA 由服务端按需求配置，模型只生成对应设备动作。不要写 jl、agent、mcp、lvgl、lte 字段，禁止用播报或 GPIO 代替不支持的功能。",
         ]
       : [
           "- study/help 默认关闭；MCP、红外、自学习等平台未支持的能力不要硬写，用 GPIO/UART 动作近似实现；",
@@ -194,7 +197,7 @@ export function specSystemPrompt(
     ...(iotSupported
       ? [
           isJl
-            ? "- 本模组支持小程序（WiFi + BLE，机型 id JX_17T），且**默认开启**：" +
+            ? "- 本模组支持小程序（WiFi + BLE，机型 id JL_17T），且**默认开启**：" +
               "小程序页面/控件由服务端按平台「产品模板」自动填充并绑定到语音行为，界面不用你描述；" +
               '用户明确说不要小程序/联网控制时写 "iot": {"enable": false}；要指定品类模板时写 "iot": {"template": "fan"}，' +
               `可用 key：${IOT_TEMPLATE_HINT}；`
@@ -370,6 +373,7 @@ export interface BuildProductJsonSpecInput {
   /** 用户在生成前选定的唤醒词/音色/开机播报；有值时覆盖模型输出 */
   voice?: VoicePreference;
   attempts?: number;
+  previous?: any;
   signal?: AbortSignal;
   onLog?: (line: string) => void;
   onAttempt?: (record: SpecAttempt) => Promise<void>;
@@ -397,10 +401,29 @@ export async function buildProductJsonSpec(
       // 日志失败不影响生成
     }
   };
+  const requirement = input.brief.softwareRequirement || input.requirement;
+  const toy = input.module.pSystem === "jl_ac791n" &&
+    needsToyPeripheralSetup(softwareIntentText(input.brief));
+  const jl = input.module.pSystem === "jl_ac791n" ? jlFeatures(requirement, input.previous?.jl, toy) : undefined;
+  if (toy) log(JL_TOY_SCOPE);
+  if (jl && /(?:英语|英文|日语|韩语)(?:离线|语音(?!翻译)|唤醒|命令|识别)/.test(requirement))
+    throw new ProductJsonSpecError("JL-17T 当前仅支持中文离线语音识别");
+  const capability = await getModuleCapability(input.module.name);
+  if (jl && input.previous) {
+    const patch = patchJlSpec(input.previous,requirement,capability.pins);
+    if (patch && (!input.voice || input.voice.wakeupWord === patch.wakeup.words[0])) {
+      patch.jl=jl;
+      patch.version={...patch.version,date:todayStamp(),describe:requirement.slice(0,60)};
+      const spec=input.voice ? applyVoicePreference(patch,input.voice) : patch;
+      const compiled=await compileProductJson(spec);
+      if (!compiled.ok) throw new ProductJsonSpecError(compiled.errors.join("；"),compiled.errors);
+      log("单项修改已应用到上次成功配置");
+      return {spec,compiled,model:"local",attempts:0};
+    }
+  }
   const modelName = specModelName();
   if (!modelName) throw new ProductJsonSpecError("没有可用模型，请先在管理后台启用模型");
 
-  const capability = await getModuleCapability(input.module.name);
   const capabilityText = capabilityPromptText(capability, input.module);
   // 播报字数预算按「Flash − 默认声学模型 − 预留」折算，各模组（含 1MB 的 CI-95C1/73T1）口径不同
   const defaultModel = await getAcousticModel(String(input.module.defaults.signal?.ACmodel ?? ""));
@@ -412,10 +435,12 @@ export async function buildProductJsonSpec(
     new SystemMessage(specSystemPrompt(input.module, capabilityText, voiceChars)),
     new HumanMessage(
       [
+        ...(input.previous ? ["这是上一成功版本。保留未要求修改的接线、动作标识、触发词和语音参数，输出完整更新后的 spec。",JSON.stringify(input.previous)] : []),
         ...briefBriefLines(input.brief),
         "",
         "仅软件范围的需求：",
         input.requirement.slice(0, 12_000),
+        ...(toy ? [JL_TOY_SCOPE, "本版只配置本地唤醒、语音交互和联网对话。不要新增外设引脚或用 GPIO、PWM、串口、播报模拟屏幕、舵机、触摸。"] : []),
         "",
         `目标模组：${input.module.name}`,
         ...(input.voice
@@ -479,6 +504,35 @@ export async function buildProductJsonSpec(
       continue;
     }
     const normalized = normalizeSpec(parsed.value, input.module);
+    delete normalized.jl;
+    if (jl) {
+      if (toy && !input.previous && normalized.pins.length) {
+        lastErrors = ["JL-17T 玩具语音基础版请将 pins 设为空数组，外设接线另行配置。"];
+        await record("capability", lastErrors, normalized);
+        messages.push(repairMessage(normalized, lastErrors));
+        continue;
+      }
+      normalized.jl = jl;
+      if (jl.binding) normalized.iot = {...normalized.iot,enable:true};
+      if (jl.display) {
+        // The display template owns SPI and LCD pins. The model only assigns application GPIO.
+        normalized.pins = normalized.pins.filter((p:any) =>
+          !["SPI_SDA","SPI_SCL","LCD_CS","LCD_DC"].includes(p.function));
+      }
+      if (/纯离线|完全离线|不要小程序|禁用小程序|禁止联网|不要联网/.test(requirement)) normalized.iot = {enable:false};
+      if (input.previous) {
+        normalized.product.name = input.previous.product.name;
+        if (!/删除|取消|去掉|移除|重做|重新设计/.test(requirement)) {
+          const lost = input.previous.behaviors?.filter((b:any) => !normalized.behaviors?.some((a:any) => a.action===b.action));
+          if (lost?.length) {
+            lastErrors = ["上一版本的动作丢失，请保留原标识：" + lost.map((b:any)=>b.action).join(",")];
+            await record("validate",lastErrors,normalized);
+            messages.push(repairMessage(normalized,lastErrors));
+            continue;
+          }
+        }
+      }
+    }
     const preferred = input.voice ? applyVoicePreference(normalized, input.voice) : normalized;
     // 组合播报：把重复出现的短片段拆成独立词条，避免「每种状态一整句」把固件音频撑爆。
     const optimized = optimizeSpecBroadcast(preferred);

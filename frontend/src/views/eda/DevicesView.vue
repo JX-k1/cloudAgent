@@ -183,7 +183,12 @@ function formatTime(value: string | null): string {
   return value.replace("T", " ").slice(0, 19);
 }
 
+function closeOnEscape(event: KeyboardEvent) {
+  if (dialogOpen.value && event.key === "Escape") closeDialog();
+}
+
 onMounted(() => {
+  window.addEventListener("keydown", closeOnEscape);
   void load();
   void loadConnectorRelease();
   listTimer = setInterval(() => void load(true), 5000);
@@ -191,6 +196,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener("keydown", closeOnEscape);
   if (listTimer) clearInterval(listTimer);
   if (clockTimer) clearInterval(clockTimer);
 });

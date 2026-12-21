@@ -159,14 +159,6 @@ export async function handleConfirmBrief(
       return;
     }
 
-    const runningCount = await countRunningTasksByUser(session.userId);
-    if (runningCount > 0) {
-      safeWrite(`data: ${JSON.stringify({ text: "你有一个编程任务正在执行中，请等待完成后再确认新任务。" })}\n\n`);
-      safeWrite("data: [DONE]\n\n");
-      safeEnd();
-      return;
-    }
-
     // 软件任务只吃软件范围：电路/PCB/器件/结构由硬件设计卡片负责
     let taskContent = composeSoftwareTaskContent(brief);
     if (conversation.product_id) {
@@ -210,6 +202,21 @@ export async function handleConfirmBrief(
       );
       return null;
     });
+    // 在确定实际执行器后才检查并发。确认帧让硬件独立启动，无需等待软件派发。
+    const softwareBusy = async (executor: "sf" | "productjson") => {
+      safeWrite('data: ' + JSON.stringify({ brief }) + '\n\n');
+      if (!(await countRunningTasksByUser(session.userId, executor))) return false;
+      const name = executor === "sf" ? "云端开发" : "本地固件或文档";
+      const text = '已有' + name + '任务正在执行，本次软件任务未启动。请在该任务结束后点击「重试软件」。';
+      await markRequirementBriefExecutionFailed(briefId, text);
+      await addMessage(convId, "ai", text);
+      invalidateMessages(session.userId, convId);
+      safeWrite('data: ' + JSON.stringify({ text }) + '\n\n');
+      safeWrite("data: [DONE]\n\n");
+      safeEnd();
+      return true;
+    };
+
     let branchNotice = softwareBranch?.notice ?? "";
     // 文档/协议类需求：本地基于已生成的产品版本 JSON 出文档（远端执行器拿不到这份 JSON）
     if (softwareBranch?.branch === "doc" && softwareBranch.module) {
@@ -236,6 +243,7 @@ export async function handleConfirmBrief(
         if (branchNotice) {
           safeWrite(`data: ${JSON.stringify({ text: branchNotice })}\n\n`);
         }
+        if (await softwareBusy("productjson")) return;
         await runProductDocFlow({
           res,
           write: safeWrite,
@@ -312,6 +320,7 @@ export async function handleConfirmBrief(
         );
         safeWrite(`data: ${JSON.stringify({ text: branchNotice })}\n\n`);
       }
+      if (await softwareBusy("productjson")) return;
       await runProductJsonFirmwareFlow({
         res,
         write: safeWrite,
@@ -367,6 +376,7 @@ export async function handleConfirmBrief(
     }
 
 
+    if (await softwareBusy("sf")) return;
     await runRemoteBrief({
       res, session, brief, briefId, convId, taskContent, config,
       productId: conversation?.product_id ?? null, safeWrite, safeEnd,

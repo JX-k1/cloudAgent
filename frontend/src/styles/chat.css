@@ -538,6 +538,9 @@
   background: #dcfce7;
   color: #15803d;
 }
+[data-theme="dark"] .conv-cat.cat-none { background: #94a3b824; color: #cbd5e1; }
+[data-theme="dark"] .conv-cat.cat-chat { background: #38bdf824; color: #8bd9fc; }
+[data-theme="dark"] .conv-cat.cat-code { background: #34d39924; color: #86efbd; }
 .conv-item .delete-btn {
   position: absolute;
   right: 10px;

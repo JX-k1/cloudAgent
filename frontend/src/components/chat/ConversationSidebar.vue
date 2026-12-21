@@ -158,7 +158,7 @@ function switchConv(id: number) {
       >
         <div class="title">{{ c.title }}</div>
         <div class="meta">
-          <span class="conv-cat" :class="`cat-${c.category || 'none'}`">{{ c.category || "none" }}</span>
+          <span class="conv-cat" :class="`cat-${c.category || 'none'}`">{{ c.category === "code" ? "开发" : c.category === "chat" ? "问答" : "对话" }}</span>
           {{ c.message_count }} 条消息
         </div>
         <button

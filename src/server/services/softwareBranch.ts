@@ -22,7 +22,13 @@ import {
 } from "../../software/productjson/lib";
 import {
   DEFAULT_VOICE_MODULE,
+  softwareIntentText,
+  isHybridVoiceToy,
+  isWebVoiceContext,
+  needsToyPeripheralSetup,
+  JL_TOY_SCOPE,
   isOnlineVoiceRequirement,
+  requestsVoiceController,
   looksLikeDocumentationWork,
   looksLikeOfflineVoiceRequirement,
   mentionsOtherMcu,
@@ -34,6 +40,7 @@ import {
   type ModuleSupportRow,
 } from "../../software/productjson/supportMatrix";
 import type { RequirementBrief } from "./requirementBrief";
+import { recommendedChip } from "./targetChip";
 
 export type SoftwareBranchKind = "remote" | "productjson" | "doc";
 
@@ -76,27 +83,11 @@ export function briefTextForModuleMatch(brief: RequirementBrief): string {
 /** 简报里模型选定的芯片/模组名 */
 export function briefChipNames(brief: RequirementBrief): string[] {
   return (brief.recommendations || [])
-    .filter((item) => item.kind === "chip" || item.kind === "module")
-    .map((item) => String(item.name ?? "").trim())
+    .map((item) => recommendedChip(item)?.name ?? "")
     .filter(Boolean);
 }
 
-/**
- * 判断「这次要做什么」的窄文本：任务名/描述/摘要/软件需求/用户原话。
- * 不含执行计划与交付物——它们可能残留上一轮固件任务的措辞，会干扰意图判断。
- */
-export function softwareIntentText(brief: RequirementBrief): string {
-  return [
-    brief.taskName,
-    brief.taskDescription,
-    brief.summary,
-    brief.softwareRequirement,
-    brief.userMessage,
-  ]
-    .filter(Boolean)
-    .join("\n")
-    .slice(0, 20_000);
-}
+export { softwareIntentText } from "../../software/productjson/defaultModule";
 
 export async function resolveSoftwareBranch(input: {
   brief: RequirementBrief;
@@ -162,8 +153,11 @@ export async function resolveSoftwareBranch(input: {
 
   // 文档/协议说明类工作：交付物是文档，即使点名了模组也不该重新生成固件。
   // 例如「为已生成的 CI-03T 空调固件输出串口协议文档」——之前会被当成固件需求再生成一遍。
-  const docWork = looksLikeDocumentationWork(softwareIntentText(input.brief));
-  if (docWork) {
+  const intent = softwareIntentText(input.brief);
+  const docWork = looksLikeDocumentationWork(intent);
+  // 完成澄清后 userMessage 只有选项答案，需同时核对简报中的控制器需求。
+  const controller = hit && requestsVoiceController(intent);
+  if (docWork && !controller) {
     // 文档/协议说明类工作：交付物是文档，交给本地「协议文档」分支（基于本服务生成的产品版本 JSON）。
     // 没有本地 JSON 时由调用方回退远端，并说明原因。
     return {
@@ -180,9 +174,28 @@ export async function resolveSoftwareBranch(input: {
         : "本次需求是输出文档/协议说明，不涉及固件生成。",
     };
   }
-  // 旧简报可能残留模型推荐的离线模组，不能据此把网页任务派给固件生成器。
-  if (isOnlineVoiceRequirement(softwareIntentText(input.brief)) &&
-      !input.chipNames?.some(Boolean) && !findModuleInText(input.brief.userMessage || "", modules)) {
+  const toy = isHybridVoiceToy(intent);
+  const jl = modules.find(item => item.name === "JL-17T");
+  const explicit = findModuleInText(input.brief.userMessage || "", modules);
+  // 用户转做网页时，旧简报里的目标模组不能把网页任务派给固件生成器。
+  const web = isWebVoiceContext(input.brief.userMessage || "");
+  if (web && !explicit && (isOnlineVoiceRequirement(intent) || /本地唤醒|大模型/.test(intent))) {
+    return {
+      branch: "remote", module: null, reason: "网页语音需求，交给软件执行器",
+      libError: null, forced: false, unsupportedModules: [], notice: "",
+    };
+  }
+  if (toy && jl && (hit === jl || (!hit && !candidates.some(Boolean) &&
+      !mentionsOtherMcu(matchText) && !mentionsKnownModule({ text: matchText, chipNames: input.chipNames })))) {
+    return {
+      branch: "productjson", module: jl,
+      reason: hit ? "离在线语音玩具命中 JL-17T" : "离在线语音玩具未指定主控，推荐 JL-17T",
+      libError: null, forced: settings.mode === "force", unsupportedModules: [],
+      notice: needsToyPeripheralSetup(intent) ? JL_TOY_SCOPE : "本次使用 JL-17T 生成离在线语音固件。",
+    };
+  }
+  if (isOnlineVoiceRequirement(intent) &&
+      !input.chipNames?.some(Boolean) && !explicit && !(exact && exact === jl)) {
     return {
       branch: "remote", module: null, reason: "在线或网页语音需求，交给软件执行器",
       libError: null, forced: false, unsupportedModules: [], notice: "",

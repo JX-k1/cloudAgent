@@ -44,6 +44,7 @@ export interface ChatTaskItem {
 export interface ChatBriefItem {
   kind: "brief";
   brief: RequirementBrief;
+  recovery?: { status: string; projectId: number | null };
   /** 本版简报更新时对应的最新消息 ID，用于在历史里定位到正确的时间线位置 */
   contextMessageId?: number;
 }
@@ -181,6 +182,7 @@ export const useChatStore = defineStore("chat", () => {
               item: {
                 kind: "brief",
                 brief: normalizeBrief(data.brief),
+                recovery: data.recovery,
                 contextMessageId,
               },
               contextMessageId,
@@ -563,7 +565,7 @@ export const useChatStore = defineStore("chat", () => {
     briefId: string,
     convId?: number | null,
     mode?: "software" | "hardware",
-    onTaskStarted?: () => void,
+    onConfirmed?: () => void,
     options?: { retry?: boolean; voice?: VoicePreference },
   ): Promise<BriefActionResult> {
     if (streaming.value) {
@@ -600,6 +602,10 @@ export const useChatStore = defineStore("chat", () => {
           // 纯硬件确认没有任务帧，用服务端回传的简报更新卡片状态
           if (frame.brief) {
             const next = normalizeBrief(frame.brief);
+            if (next.status === "confirmed" && onConfirmed) {
+              onConfirmed();
+              onConfirmed = undefined;
+            }
             const idx = items.value.findIndex(
               (item): item is ChatBriefItem =>
                 item.kind === "brief" && item.brief.id === next.id,
@@ -648,7 +654,7 @@ export const useChatStore = defineStore("chat", () => {
               description: frame.task.description,
               convId: convId ?? "pending",
             });
-            onTaskStarted?.();
+            onConfirmed?.();
           }
 
           if (frame.phase && currentTaskId) {

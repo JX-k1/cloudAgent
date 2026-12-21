@@ -62,7 +62,7 @@ export async function streamChat(
   const maxIters = config.maxIterations ?? 10;
 
   for (let iteration = 0; iteration < maxIters; iteration++) {
-    const modelWithTools = config.model.bindTools(tools);
+    const modelWithTools = tools.length ? config.model.bindTools(tools) : config.model;
 
     const chunks: AIMessageChunk[] = [];
     let hasToolCalls = false;

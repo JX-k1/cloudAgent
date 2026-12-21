@@ -348,6 +348,10 @@ export async function createHardwareDesign(
       [result.insertId]
     );
     const design = (rows as HardwareDesignRow[])[0];
+    await conn.execute(
+      "UPDATE products p JOIN hardware_projects h ON h.product_id = p.id SET p.updated_at = CURRENT_TIMESTAMP WHERE h.id = ?",
+      [projectId],
+    );
     await input.beforeCommit?.(conn, design);
     await conn.commit();
     return design;

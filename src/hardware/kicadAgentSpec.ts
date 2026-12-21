@@ -361,6 +361,24 @@ export const SEARCH_NUDGE_MESSAGE = [
   "请立刻调用 search_parts，按上面列出的功能块逐个检索（英文类别词），拿到真实 libId 和引脚后再继续。",
 ].join("\n");
 
+export function compactSearchResults(
+  found: { results?: Array<{ libId?: string }>; networkResults?: Array<{ candidateId?: string }> },
+  seen: Set<string>,
+) {
+  function compact<T>(item: T, key: "libId" | "candidateId", id?: string) {
+    if (!id) return item;
+    const fingerprint = JSON.stringify(item);
+    if (seen.has(fingerprint)) return { [key]: id, repeated: true };
+    seen.add(fingerprint);
+    return item;
+  }
+  return {
+    ...found,
+    results: found.results?.map(item => compact(item, "libId", item.libId)),
+    networkResults: found.networkResults?.map(item => compact(item, "candidateId", item.candidateId)),
+  };
+}
+
 /**
  * 跑一轮「模型 + 工具」的选型对话，返回模型最终文本（期望是设计 JSON）。
  *
@@ -427,6 +445,8 @@ export async function runPartSelectionAgent(
   let jsonNudges = 0;
   let missingNudges = 0;
   let forceNext = true;
+  // 不同检索词常返回相同候选。完整引脚表和封装只发送一次，后续保留可引用的 ID。
+  const seenCandidates = new Set<string>();
   const previousSearches = new Map<string, number>();
   const fetchState = {
     fetchCalls: 0,
@@ -538,8 +558,12 @@ export async function runPartSelectionAgent(
         if (found.results?.length || found.networkResults?.length) {
           searchCalls += 1;
           const previous = previousSearches.get(output);
-          if (previous) content = JSON.stringify({duplicateOfStep: previous, note: "候选与前次完全相同，请使用已有结果或更换检索词"});
-          else previousSearches.set(output, step);
+          if (previous) {
+            content = JSON.stringify({ duplicateOfStep: previous, note: "候选与前次完全相同，请使用已有结果或更换检索词" });
+          } else {
+            previousSearches.set(output, step);
+            content = JSON.stringify(compactSearchResults(found, seenCandidates));
+          }
         }
       }
       log.push(record);

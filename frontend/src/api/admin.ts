@@ -1,5 +1,5 @@
 import { http } from "./client";
-import type { RequirementBrief } from "@/types";
+import type { ChatAttachment, RequirementBrief } from "@/types";
 
 export interface PageResult<T> {
   list: T[];
@@ -51,6 +51,7 @@ export interface AdminConversationMessage {
   conversation_id: number;
   role: string;
   content: string;
+  attachments?: ChatAttachment[] | null;
   created_at: string | null;
 }
 

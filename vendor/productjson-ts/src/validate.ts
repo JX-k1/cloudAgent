@@ -697,6 +697,30 @@ export function checkSemantics(
     );
     const rxPorts = new Set<string>([...pinFuncs].filter((f) => f.endsWith("_RX")));
     const pSystem = pyStr(pget(doc, "_p_system_"));
+    if (pSystem === "jl_ac791n") {
+      const lte = cmd.lte;
+      if (lte?.enable === "enable") {
+        for (const [key, low, high] of [
+          ["cqi_bad_threshold", 15, 25], ["cqi_bad_duration", 10, 60], ["ws_tx_fail_max", 10, 30],
+        ] as const) {
+          const n = Number(lte[key]);
+          if (!Number.isInteger(n) || n < low || n > high)
+            rep.error("L2", "M12", p + ".cmd.lte." + key, `4G 参数须为 ${low}~${high} 的整数`);
+        }
+        const tx = Array.isArray(pins) && pins.find(row => row?.function === "UART0_TX");
+        if (Number(tx?.params?.baud_rate) !== 921600 || !pinFuncs.has("UART0_RX"))
+          rep.error("L2", "M12", p + ".pin_config", "4G 需要 UART0 收发和 921600 波特率");
+      }
+      const d = cmd.lvgl?.lvglData;
+      if (cmd.lvgl?.lvglserver === "enable" && d) {
+        if (d.voiceChat?.enabled && d.displayConfig?.["display-screen"] === "gc9d01_0_71_160x160")
+          rep.error("L2", "M12", p + ".cmd.lvgl", "GC9D01 160×160 不支持实时字幕");
+        if (d.touch?.enabled && !["IIC_SCL","IIC_SDA","LCD_TOUCH_INT"].every(fn => pinFuncs.has(fn)))
+          rep.error("L2", "M12", p + ".pin_config", "GST820 缺少 IIC 或中断引脚");
+        if (d.touch?.enabled && !d.lvgl_act_items?.length)
+          rep.warn("L2", "M12", p + ".cmd.lvgl", "GST820 已配置，尚未绑定触控动作");
+      }
+    }
 
     // 与平台前端 Cmd*.vue / PinConfig*.vue 一致的上下文：
     //   pinTable  引脚功能 -> 模式（pwm/tx/rx/out/in/...）
@@ -1254,13 +1278,21 @@ function checkActions(
         }
       } else if (at === "sys_set") {
         const opr = pget(prm, "sys_opr");
+        const sysType = pget(prm, "sys_type");
+        const jlAgent = ctx.pSystem === "jl_ac791n" && sysType === "agent" &&
+          ["user_agent_set_chat_mode", "user_agent_set_translate_mode",
+           "user_agent_set_inter_mode", "user_agent_set_extern_mode"].includes(opr);
+        if (jlAgent && opr === "user_agent_set_translate_mode") {
+          const args = pget(prm, "sys_args");
+          if (!["1,2", "2,1"].includes([args?.arg1, args?.arg2].join(",")))
+            rep.error("L2", "M11", cp + ".params.sys_args", "JL-17T 翻译模式需要普通话与英文两个语言参数");
+        }
         // 平台「检查配置」只校验空值和特定组合，不做全局 sys_opr 白名单；
         // 这里保留提示但不阻断（否则 SU 的 resetReboot / CI 的 vp_* 会被误拦）。
-        if (pyTruthy(opr) && !inList(opr, enumsDict["sys_ops"])) {
+        if (!jlAgent && pyTruthy(opr) && !inList(opr, enumsDict["sys_ops"])) {
           rep.warn("L2", "M11", cp + ".params.sys_opr", `系统动作不在常见清单：${pyStr(opr)}`);
         }
-        const sysType = pget(prm, "sys_type");
-        if (pyTruthy(sysType) && !inList(sysType, enumsDict["sys_types"])) {
+        if (!jlAgent && pyTruthy(sysType) && !inList(sysType, enumsDict["sys_types"])) {
           rep.warn("L2", "M11", cp + ".params.sys_type", `系统类型非常见值：${pyStr(sysType)}`);
         }
         // 平台编译脚本会按字典取 sys_args.arg1/arg2；这里必须拦住数组写法

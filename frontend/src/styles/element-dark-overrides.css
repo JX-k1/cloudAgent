@@ -1,3 +1,10 @@
+.hw-confirm-dialog .el-message-box__message {
+  max-height: 55vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 html:not([data-theme="dark"]) {
   --el-color-primary: #6366f1;
   --el-color-primary-light-3: #818cf8;

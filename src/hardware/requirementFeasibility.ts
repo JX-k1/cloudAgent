@@ -91,6 +91,9 @@ export function findRequirementConflicts(
     }
     if (!/(?:给|供|接|输入|供电|power|supply|驱动)/i.test(clause)) continue;
 
+    // UART 逻辑电平不是模组的电源输入。明确提到供电或电源脚时仍检查。
+    if (/(?:USB\s*转\s*串口|串口|UART|TTL|TXD?|RXD?|逻辑电平)/i.test(clause) &&
+        !/(?:VCC|VIN|VDD|供电|电源|供给|power|supply)/i.test(clause)) continue;
     const regulated = /(?:LDO|低压差|稳压(?:器|电路)?|regulat|DC[-\s]?DC|降压|Buck|Boost|转换器)/i.test(clause);
     const candidateVoltages = regulated
       ? regulatedOutputVoltages(clause)

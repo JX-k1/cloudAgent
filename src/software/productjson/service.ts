@@ -1,3 +1,8 @@
+import { getConversation } from "../../db/conversations";
+import { bindingGuide } from "./cloudAgentBinding";
+import { needsToyPeripheralSetup, JL_TOY_SCOPE, softwareIntentText } from "./defaultModule";
+import { openRevision, tagRevision, type Revision } from "./revision";
+import { compileProductJson } from "./compile";
 // 产品版本 JSON / 固件分支的编排：spec → 编译校验 → 落盘 → （可选）平台在线构建固件。
 //
 // 永不抛异常：失败以 {ok:false, error} 返回，由调用方（对话流程）落任务终态。
@@ -59,6 +64,8 @@ export interface ProductJsonPipelineResult {
   summary?: ProductJsonSummary;
   productId?: string | number;
   sdkId?: string | number;
+  firmwareId?: string | number | null;
+  sha256?: string;
 }
 
 function message(err: unknown): string {
@@ -124,12 +131,23 @@ export async function runProductJsonPipeline(
     }
   };
 
+  let journal: Awaited<ReturnType<typeof openRevision>> | undefined;
   let productJsonFile: string | undefined;
   let summary: ProductJsonSummary | undefined;
 
   try {
     phase("配置", "spec", "解析需求，生成产品版本配置（spec）");
-    const spec = await buildProductJsonSpec({
+    const jl = input.module.pSystem === "jl_ac791n";
+    if (jl && shouldRunProductJsonLive(input.settings) && isProductJsonLiveConfigured(input.settings)) {
+      journal = await openRevision({...input,requirement:input.brief.softwareRequirement || input.requirement});
+    }
+    const pending = journal?.state.pending;
+    const parent = journal?.state.previous;
+
+    const spec = pending ? {
+      spec:pending.spec, compiled:{...await compileProductJson(pending.spec), doc:pending.doc},
+    } : await buildProductJsonSpec({
+      previous:parent?.spec,
       config: input.config,
       module: input.module,
       brief: input.brief,
@@ -147,7 +165,12 @@ export async function runProductJsonPipeline(
       onLog: (line) => log(line),
       onUsage: input.onUsage,
     });
+    if (!spec.compiled.ok) throw Error(spec.compiled.errors.join("；"));
+    if (journal && !pending) tagRevision(spec.compiled.doc,input.taskId);
     summary = spec.compiled.summary;
+    const toy = input.module.pSystem === "jl_ac791n" &&
+      needsToyPeripheralSetup(softwareIntentText(input.brief));
+    if (toy) spec.compiled.warnings.push(JL_TOY_SCOPE);
     const voiceText = input.voice
       ? `唤醒词「${input.voice.wakeupWord}」 · 音色 ${input.voice.speakerName || input.voice.speaker} · 开机播报「${input.voice.welcome}」`
       : "";
@@ -194,6 +217,27 @@ export async function runProductJsonPipeline(
     }
 
     phase("校验", "validate", `校验通过（${summary.commands} 条命令）`);
+    const features=spec.spec.jl;
+    const product = features?.binding
+      ? await getConversation(input.userId,input.conversationId).catch(()=>undefined) : undefined;
+    const setupPath = product?.product_id
+      ? `[产品 → 软件固件](/product/${product.product_id}/firmware#agent-${input.taskId})` : "「产品 → 软件固件」";
+    const guide = features?.binding ? [
+      "在 cloudAgent 的「产品 → 软件固件」中找到本版本，选择「配置智能体」。可直接获取体验码，也可登录自己的 SmartPi 账号创建或选择智能体。",
+      ...bindingGuide(features.binding,features.mcp),
+    ] : [];
+    const coverage = features ? [
+      toy ? JL_TOY_SCOPE : "",
+      features.agent ? "已启用固件内置智能体" : "",
+      guide.length ? `云端智能体待扫码绑定。请在${setupPath}中选择本版本的「配置智能体」，获取体验码或创建个人智能体。` : "",
+      features.mcp ? "已配置 MCP 工具发布，调用需设备授权" : "",
+      features.display === "st7789" ? "ST7789 字幕屏 320×240，SDA PC10、SCL PC09、CS PC08、DC PC07" : "",
+      features.display === "gc9d01" ? "GC9D01 单屏 160×160 已配置初始化和空白页，未配置字幕或双眼动画" : "",
+      features.touch ? "GST820 屏幕触控已占用 PA07、PA08、PC05，需绑定控件动作" : "",
+      features.lte ? "4G 模组使用 UART0（PA05/PA06，921600），需外接模块" : "",
+      features.translate ? "说「开启翻译」进入普通话和英文翻译，说「返回对话」恢复聊天" : "",
+      features.ota ? "OTA 仅适用于已确认的 16MB Flash 和匹配分区" : "",
+    ].filter(Boolean).join("；") : "";
 
     /**
      * 同步输出「产品说明文档」：JSON 分支一生成成功就产出，用户不用再单独提文档需求。
@@ -206,6 +250,7 @@ export async function runProductJsonPipeline(
     }): Promise<SavedManual | null> => {
       try {
         const manual = buildProductManual(spec.compiled.doc, {
+          bindingGuide:guide,
           voice: input.voice,
           taskId: input.taskId,
           productJsonFileName: artifacts.filename,
@@ -270,6 +315,7 @@ export async function runProductJsonPipeline(
         resultText: [
           `产品版本 JSON 已生成并校验通过：${summarize(summary)}。`,
           manualLine(manual),
+          coverage,
           voiceText ? `语音配置：${voiceText}。` : "",
           voiceBudgetNotice(summary),
           `${reason}，本次没有构建固件。`,
@@ -286,7 +332,11 @@ export async function runProductJsonPipeline(
     }
 
     phase("平台", "login", "登录平台并导入产品");
+    const revision: Revision | undefined = pending ?? (journal ? {
+      key:journal.key, spec:spec.spec, doc:spec.compiled.doc, taskId:input.taskId, stage:"ready",
+    } : undefined);
     const live: LiveFirmwareResult = await runProductJsonLive({
+      revision, parent, save:journal?.save,
       settings: input.settings,
       doc: spec.compiled.doc,
       signal: input.signal,
@@ -294,7 +344,7 @@ export async function runProductJsonPipeline(
       onLog: (line) => log(line),
     });
 
-    log(`固件完成：${live.firmwareLink}（${Math.round(live.elapsedMs / 1000)}s）`);
+    log("固件构建完成，用时 " + Math.round(live.elapsedMs / 1000) + " 秒");
     const manual = await emitManual({
       firmwareLink: live.firmwareLink,
       firmwareBuilt: true,
@@ -306,14 +356,16 @@ export async function runProductJsonPipeline(
       summary,
       productId: live.productId,
       sdkId: live.sdkId,
+      firmwareId:live.firmwareId, sha256:live.sha256,
       resultText: [
         `产品版本 JSON 已生成并校验通过：${summarize(summary)}。`,
         manualLine(manual),
         voiceText ? `语音配置：${voiceText}。` : "",
         voiceBudgetNotice(summary),
-        `平台：productId=${live.productId} sdkId=${live.sdkId}`,
-        `云端训练完成，固件已构建${live.firmwareFile ? `（${live.firmwareFile}）` : ""}。`,
-        `固件下载：${live.firmwareLink}`,
+        coverage,
+        live.sha256 ? "固件包校验通过，SHA-256：" + live.sha256 : "",
+        `语音 SDK 已就绪，固件已构建${live.firmwareFile ? `（${live.firmwareFile}）` : ""}。`,
+        "可在下方或「软件固件」页下载固件。",
         `产品版本 JSON 与说明文档可在「产品 → 软件固件」下载。`,
         `本次是用本服务配置的平台账号在线导入并构建的；如果你想在${PRODUCTJSON_PLATFORM_NAME}` +
           `（${PRODUCTJSON_PLATFORM_URL}）里用自己账号继续改配置、重新生成，把这份 JSON 在` +
@@ -336,5 +388,7 @@ export async function runProductJsonPipeline(
       resultText: "",
       error: `${reason}${partial}`,
     };
+  } finally {
+    await journal?.close().catch(err => log("释放版本锁失败：" + message(err)));
   }
 }

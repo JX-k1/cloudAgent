@@ -10,10 +10,111 @@ from datasheet import extract
 from topology import resistance
 from quality import pin_issues
 from generate import adapt_wroom_drills, write_custom_power_library, write_project_lib_tables
-from placement import bounds, overlaps
+from placement import bounds, overlaps, repack, outside, check_outline, PlacementError, shifted
+from generate import check_drills, repair_display_courtyards
 from layout_rules import layout_audit
 from quality_score import score, review_traces
 from schematic_review import caption
+
+
+class PlacementRegression(unittest.TestCase):
+    def part(self, ref, x, y, w, h, count=1, net=""):
+        return NS(reference=ref, x=x, y=y, edge=None, locked=False,
+                  courtyard=(x-w/2, y-h/2, x+w/2, y+h/2),
+                  pads=[NS(x=x, y=y, width=1, height=1, net=net, castellated=False)]*count)
+
+    def test_off_board_module_without_collision(self):
+        for width, height, x, w, h in [(30, 30, 144, 16, 20), (55, 35, 174, 28.5, 25.5)]:
+            module = self.part("U1", x, 115, w, h, 19)
+            connector = self.part("J1", 103, 115, 4, 5)
+            cap = self.part("C1", 115, 115, 2, 1)
+            board = NS(outline=(100, 100, 100+width, 100+height), footprints=[cap, connector, module])
+            self.assertEqual(outside(board), ["U1"])
+            changes = repack(board, {"J1"})
+            self.assertEqual(list(changes), ["U1", "C1"])
+            boxes = [bounds(connector)]
+            for f in [module, cap]:
+                a, b = changes[f.reference]
+                box = shifted(bounds(f), a-f.x, b-f.y)
+                self.assertTrue(100 <= box[0] < box[2] <= 100+width)
+                self.assertTrue(100 <= box[1] < box[3] <= 100+height)
+                self.assertFalse(any(overlaps(box, other) for other in boxes))
+                boxes.append(box)
+
+    def test_dual_mic_repack_follows_signal_pads_instead_of_old_connector_positions(self):
+        # A 22-pad module was parked to the right of a 30 mm board. The two
+        # interchangeable headers originally ended up opposite their mic inputs.
+        module = self.part("U1", 144.25, 115, 18.5, 26.5)
+        module.pads = [
+            NS(x=module.x+dx, y=module.y+dy, width=1, height=1, net=net, castellated=False)
+            for dx, dy, net in [(-7.5, 6, "MIC1_P"), (3, 8.5, "MIC2_P")] +
+            [(0, 0, "GND")]*20
+        ]
+        left = self.part("J2", 126.42, 122, 3.54, 6.09, net="MIC1_P")
+        right = self.part("J3", 103.58, 115, 3.54, 6.09, net="MIC2_P")
+        bias = self.part("R7", 128, 102, 1.86, .94, net="MIC1_P")
+        board = NS(outline=(100, 100, 130, 130), footprints=[left, right, bias, module])
+        positions = repack(board, set())
+        self.assertEqual(positions["U1"], (115, 115))
+        self.assertLess(positions["J2"][0], 106)
+        self.assertGreater(positions["J3"][0], 124)
+        self.assertLess(positions["R7"][0], 106)
+
+    def test_impossible_and_fixed_placement(self):
+        module = self.part("U1", 40, 10, 25, 25, 16)
+        board = NS(outline=(0, 0, 20, 20), footprints=[module])
+        self.assertEqual(repack(board, set()), {})
+        board.outline = (0, 0, 30, 30)
+        self.assertEqual(repack(board, {"U1"}), {})
+        with self.assertRaisesRegex(PlacementError, "30×30.*U1"):
+            check_outline(board)
+
+    def test_castellation_on_edge_but_not_off_board(self):
+        module = self.part("U1", 30, 12, 4, 4)
+        module.pads[0].castellated = True
+        board = NS(outline=(0, 0, 30, 30), footprints=[module])
+        self.assertEqual(outside(board), [])
+        module.pads[0].x = 36.75
+        self.assertEqual(outside(board), ["U1"])
+
+    def test_drill_limit_comes_from_project(self):
+        pad = NS(number="19", drill=.2)
+        board = NS(footprints=[NS(reference="U1", lib_id="test", pads=[pad])])
+        with tempfile.TemporaryDirectory() as td:
+            project = Path(td) / "board.kicad_pro"
+            project.write_text('{"board":{"design_settings":{"rules":{"min_through_hole_diameter":0.3}}}}')
+            with self.assertRaisesRegex(PlacementError, "U1.*19.*0.2.*0.3"):
+                check_drills(board, project)
+            pad.drill = .3
+            check_drills(board, project)
+
+    def test_targeted_net_moves_part_closer(self):
+        host = self.part("U1", 10, 10, 8, 8, 10, "PWM")
+        resistor = self.part("R1", 38, 10, 2, 1, net="PWM")
+        board = NS(outline=(0, 0, 40, 20), footprints=[host, resistor])
+        self.assertLess(repack(board, {"U1"}, ["PWM"])["R1"][0], 20)
+
+    def test_c3_thermal_only(self):
+        pad = '(pad "19" thru_hole circle (size 0.6 0.6) (drill 0.2) (property pad_prop_heatsink))'
+        with tempfile.TemporaryDirectory() as td:
+            pcb = Path(td) / "c3.kicad_pcb"
+            pcb.write_text('(kicad_pcb (footprint "RF_Module:ESP32-C3-WROOM-02" ' +
+                           pad*12 + pad.replace('"19"', '"18"') + '))', encoding="utf-8")
+            self.assertEqual(adapt_wroom_drills(pcb), 12)
+            self.assertEqual(pcb.read_text().count("(drill 0.2)"), 1)
+            self.assertEqual(adapt_wroom_drills(pcb), 0)
+
+    def test_display_only_small_gaps(self):
+        points = [(0,0),(0,5),(1,5),(1,6),(4,6),(4,5),(5,5),(5,0)]
+        lines = "".join(f'(fp_line (start {a} {b}) (end {x} {y}) (layer "F.CrtYd"))'
+                        for (a,b),(x,y) in zip(points, points[1:]+points[:1]))
+        with tempfile.TemporaryDirectory() as td:
+            pcb = Path(td) / "display.kicad_pcb"
+            for gap, expected in [(.04, 1), (.5, 0)]:
+                pcb.write_text('(kicad_pcb (footprint "Display:EA_T123X-I2C" ' +
+                               lines.replace("end 0 0", f"end {gap} 0") + '))', encoding="utf-8")
+                self.assertEqual(repair_display_courtyards(pcb), expected)
+                self.assertEqual(repair_display_courtyards(pcb), 0)
 
 
 class DeviceRules(unittest.TestCase):

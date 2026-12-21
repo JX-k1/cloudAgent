@@ -100,7 +100,7 @@ import {
 } from "../../db/hardwareJobs";
 import { buildLibraryReport } from "../../hardware/kicadLibraryReport";
 import { deleteArtifactFile, readArtifactFile } from "../../hardware/storage/artifacts";
-import { getMessages } from "../../db/conversations";
+import { getMessages, parseMessageAttachments } from "../../db/conversations";
 import { listInteractionLogs } from "../../db/interactions";
 import {
   listAdminEdaChatMessages,
@@ -614,7 +614,10 @@ router.get("/conversations/:id/messages", async (req, res) => {
 
   try {
     const messages = await getMessages(id);
-    res.json(messages);
+    res.json(messages.map((message) => ({
+      ...message,
+      attachments: parseMessageAttachments(message.attachments),
+    })));
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }

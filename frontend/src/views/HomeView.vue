@@ -9,6 +9,7 @@ import {
   createProduct,
   deleteProduct,
   listProductPage,
+  getLastProductChat, type LastProductChat,
   restoreProduct,
 } from "@/api/products";
 import { createConversation } from "@/api/conversations";
@@ -98,7 +99,7 @@ function removeHomeAttachment(id: string) {
   homeAttachments.value = homeAttachments.value.filter((item) => item.id !== id);
 }
 const products = ref<ProductSummary[]>([]);
-const recentProducts = ref<ProductSummary[]>([]);
+const lastChat = ref<LastProductChat | null>(null);
 const templates = ref<ProductTemplate[]>([]);
 const activeTemplateId = ref<number | null>(null);
 const activeTemplateName = ref("");
@@ -212,10 +213,9 @@ function reloadProducts(): Promise<void> {
 
 async function loadRecentProducts(): Promise<void> {
   try {
-    const data = await listProductPage({ page: 1, pageSize: 3, status: "active" });
-    recentProducts.value = data.items;
+    lastChat.value = await getLastProductChat();
   } catch {
-    recentProducts.value = [];
+    lastChat.value = null;
   }
 }
 
@@ -490,8 +490,8 @@ function openProduct(id: number) {
 }
 
 function continueLast() {
-  const first = recentProducts.value[0];
-  if (first) openProduct(first.id);
+  const last = lastChat.value;
+  if (last) router.push({ name: "product-chat", params: { id: last.id }, query: { conversationId: last.conversationId } });
 }
 function goLogin() {
   router.push({ name: "login" });
@@ -664,8 +664,8 @@ onMounted(() => {
 
           <div class="home-prompt-hint">
             <!-- <span>AI 会自动判断需要固件、电路还是结构</span> -->
-            <button v-if="recentProducts.length" class="home-continue" type="button" @click="continueLast">
-              继续上次 · {{ recentProducts[0].name }} →
+            <button v-if="lastChat" class="home-continue" :title="lastChat.name" type="button" @click="continueLast">
+              继续上次 · {{ lastChat.name }} →
             </button>
           </div>
 
@@ -766,8 +766,8 @@ onMounted(() => {
             @click="openProduct(product.id)"
             @keydown.enter.self.prevent="openProduct(product.id)"
           >
-            <div v-if="product.cover_url" class="home-product-cover">
-              <img :src="product.cover_url" :alt="`${product.name} 封面图`" loading="lazy" />
+            <div class="home-product-cover" :style="{ '--cover-hue': String(165 + product.id * 37 % 115) }">
+              <img v-if="product.cover_url" :src="product.cover_url" :alt="`${product.name} 封面图`" loading="lazy" />
             </div>
             <div class="home-product-top">
               <span class="home-product-date">{{ formatDate(product.updated_at) }}</span>
@@ -799,7 +799,7 @@ onMounted(() => {
                 </template>
               </div>
             </div>
-            <strong>{{ product.name }}</strong>
+            <strong :title="product.name">{{ product.name }}</strong>
             <p>{{ product.brief || "还没有产品简报，进入产品空间继续补充。" }}</p>
             <div class="home-product-meta">
               <span>{{ product.conversation_count }} 个对话 · {{ product.hardware_count }} 个硬件设计 · {{ product.eda_count }} 个工程问答</span>

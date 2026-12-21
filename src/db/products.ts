@@ -221,6 +221,19 @@ async function queryProductPage(
   };
 }
 
+/** 按最后一条用户消息恢复对话，归档操作和后台任务不改变顺序。 */
+export async function lastProductChat(userId: number) {
+  const [rows] = await getPool().execute(
+    "SELECT p.id, p.name, c.id AS conversationId FROM conversations c " +
+    "JOIN products p ON p.id = c.product_id AND p.user_id = c.user_id " +
+    "JOIN messages m ON m.conversation_id = c.id " +
+    "WHERE c.user_id = ? AND p.status = 'active' AND m.role = 'human' " +
+    "ORDER BY m.created_at DESC, m.id DESC LIMIT 1",
+    [userId],
+  );
+  return (rows as Array<{ id: number; name: string; conversationId: number }>)[0] ?? null;
+}
+
 export async function listProductPage(
   userId: number,
   query: ProductListQuery = {},
@@ -407,7 +420,11 @@ export function deriveProductName(brief: string): string {
       "",
     )
     .trim();
-  return (cleaned || clause || firstLine || "未命名产品").slice(0, 40);
+  const title = cleaned || clause || firstLine || "未命名产品";
+  if (title.length <= 200) return title;
+  const prefix = title.slice(0, 199).replace(/[\uD800-\uDBFF]$/, "");
+  const words = prefix.replace(/\s+\S*$/, "");
+  return (words.length >= 160 ? words : prefix).trimEnd() + "…";
 }
 
 export async function createProduct(

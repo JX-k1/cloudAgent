@@ -57,6 +57,10 @@ export async function upsertSoftwareArtifact(input: SoftwareArtifactInput): Prom
       input.sha256 ? input.sha256.slice(0, 64) : null,
     ],
   );
+  await getPool().execute(
+    "UPDATE products p JOIN conversations c ON c.product_id = p.id SET p.updated_at = CURRENT_TIMESTAMP WHERE c.id = ? AND p.user_id = ?",
+    [input.conversationId, input.userId],
+  );
 }
 
 export async function getSoftwareArtifactByTask(

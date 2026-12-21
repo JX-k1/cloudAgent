@@ -280,6 +280,18 @@ export async function getRequirementBrief(
   return row ? rowToRecord(row) : null;
 }
 
+export async function getBriefRecovery(conversationId: number, userId: number) {
+  const [rows] = await getPool().execute(
+    "SELECT b.id, b.status, b.execution_status, h.id AS project_id " +
+    "FROM requirement_briefs b LEFT JOIN hardware_projects h ON h.source_brief_id = b.id AND h.user_id = b.user_id " +
+    "WHERE b.conversation_id = ? AND b.user_id = ? ORDER BY b.created_at DESC, h.id DESC LIMIT 1",
+    [conversationId, userId],
+  );
+  const row = (rows as Array<{ id: string; status: string; execution_status: string; project_id: number | null }>)[0];
+  if (row?.status !== "confirmed" || !["failed", "timeout"].includes(row.execution_status)) return null;
+  return { id: row.id, status: row.execution_status, projectId: row.project_id };
+}
+
 export async function getActiveRequirementBrief(
   conversationId: number,
   userId: number,

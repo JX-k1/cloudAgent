@@ -285,8 +285,8 @@ onBeforeUnmount(stopAudio);
           <p class="vc-hint">最多 60 个字符，不能含竖线。</p>
         </section>
 
-        <p v-if="errors.length" class="vc-error">{{ errors.join("；") }}</p>
       </div>
+      <p v-if="errors.length" role="alert" class="vc-error">{{ errors.join("；") }}</p>
 
       <footer class="vc-actions">
         <button type="button" class="vc-btn" :disabled="busy" @click="cancel">取消</button>
@@ -465,12 +465,13 @@ onBeforeUnmount(stopAudio);
 }
 
 .vc-error {
-  margin: 8px 0 0;
+  flex-shrink: 0;
+  margin: 8px 20px;
   padding: 8px 10px;
   border-radius: 8px;
   background: rgba(220, 38, 38, 0.1);
-  color: #dc2626;
-  font-size: 12px;
+  color: var(--danger, #dc2626);
+  font-size: 13px;
 }
 
 .vc-actions {

@@ -5,8 +5,14 @@ export interface ResolvedTargetChip {
   type: "chip" | "module";
 }
 
-function isChipRecommendation(item: BriefRecommendation): boolean {
-  return item.kind === "chip" || item.kind === "module";
+export function recommendedChip(item: BriefRecommendation): ResolvedTargetChip | null {
+  // KiCad 的封装料号只在已知目录项上映射，不扩大固件库的自由文本别名。
+  if (item.required && item.catalogId === "part:jl17t:JL-17T1") {
+    return { name: "JL-17T", type: "module" };
+  }
+  if (item.kind !== "chip" && item.kind !== "module") return null;
+  const name = String(item.name ?? "").trim();
+  return name ? { name, type: item.kind } : null;
 }
 
 /**
@@ -20,13 +26,12 @@ export function resolveTargetChipFromBrief(
   brief: RequirementBrief,
 ): ResolvedTargetChip | null {
   const recommendations = (brief.recommendations || [])
-    .filter(isChipRecommendation)
+    .slice()
     .sort((a, b) => Number(Boolean(b.required)) - Number(Boolean(a.required)));
 
   for (const item of recommendations) {
-    const name = String(item.name ?? "").trim();
-    if (!name) continue;
-    return { name, type: item.kind === "module" ? "module" : "chip" };
+    const chip = recommendedChip(item);
+    if (chip) return chip;
   }
   return null;
 }

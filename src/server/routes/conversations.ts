@@ -1,3 +1,5 @@
+import { briefOutcome } from "../services/briefOutcome";
+import { getBriefRecovery } from "../../db/requirementBriefs";
 import { Router } from "express";
 import { requireAuth, saveSession } from "../middleware";
 import type { Session } from "../middleware";
@@ -72,7 +74,15 @@ export async function hydrateTaskMessages<T extends MessageRowLike>(msgs: T[]): 
 
   return msgs.map((m, index) => {
     const hit = parsed[index];
-    if (!hit) return m;
+    if (!hit) {
+      // 旧版任务卡后的固定收尾语按已落库终态纠正，不改写用户消息和普通回复。
+      const previous = parsed[index - 1];
+      if (previous && m.role === "ai" && /^已按确认的计划执行，任务已结束。(?:\n|$)/.test(m.content)) {
+        const task = hydrated.get(previous.taskId)?.task;
+        if (task) return { ...m, content: briefOutcome(task.status, stripInternalLinks(task.result || "")) };
+      }
+      return m;
+    }
     const { data, taskId } = hit;
     const row = hydrated.get(taskId);
     if (!row) return m;
@@ -160,7 +170,23 @@ router.get("/:id/messages", async (req, res) => {
         await cacheMessages(session.userId, id, msgs);
       }
     }
-    res.json(await hydrateTaskMessages(msgs));
+    const [messages, recovery] = await Promise.all([
+      hydrateTaskMessages(msgs),
+      msgs.some(m => m.role === "system" && m.content.includes("requirement_brief"))
+        ? getBriefRecovery(id, session.userId) : null,
+    ]);
+    if (recovery) {
+      for (const message of messages) {
+        if (message.role !== "system" || !message.content.includes("requirement_brief")) continue;
+        try {
+          const data = JSON.parse(message.content);
+          if (data.type === "requirement_brief" && data.brief?.id === recovery.id) {
+            message.content = JSON.stringify({ ...data, recovery });
+          }
+        } catch { /* 旧的纯文本系统消息 */ }
+      }
+    }
+    res.json(messages);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }

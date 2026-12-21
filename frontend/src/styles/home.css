@@ -782,6 +782,10 @@
 }
 
 .home-continue {
+  max-width: min(100%, 38ch);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 0;
   border: 0;
   background: none;
@@ -1078,11 +1082,17 @@
 }
 
 .home-product-cover {
+  flex: none;
+  min-height: 0;
   margin: -19px -20px 14px;
   aspect-ratio: 16 / 9;
   overflow: hidden;
   border-radius: 16px 16px 0 0;
-  background: var(--bg-tertiary);
+  --h: var(--cover-hue, 210);
+  background:
+    radial-gradient(circle at 75% 90%, transparent 24%, #ffffff26 24.3% 36%, transparent 36.3%),
+    linear-gradient(132deg, transparent 45%, #ffffff1a 45% 63%, transparent 63%),
+    linear-gradient(115deg, hsl(var(--h) 48% 27%), hsl(calc(var(--h) + 28) 63% 65%));
 }
 
 .home-product-cover img {

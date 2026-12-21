@@ -28,6 +28,11 @@ const copied = ref(false);
 let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** 执行中默认展开；结束后自动收起（用户手动展开过的终态卡片保持原样） */
+function phaseText(value?: string) {
+  return (value || "").replace(/Foreman\s*[（(]项目总指挥[）)]|Foreman|项目总指挥/gi, "任务规划")
+    .replace(/https:\/\/demoapi\.aimachip\.com\/home(?=\s|$)/gi, "语音平台");
+}
+
 const isRunning = computed(() => props.status === "running" || props.status === "pending");
 open.value = isRunning.value;
 
@@ -216,7 +221,7 @@ async function submitFeedback() {
 const headline = computed(() => {
   if (!isTerminal.value) {
     const last = props.phases[props.phases.length - 1];
-    return last?.detail || props.name;
+    return phaseText(last?.detail) || props.name;
   }
   return props.name;
 });
@@ -343,8 +348,8 @@ onUnmounted(() => {
         <ol v-if="phases.length" class="thinking-steps">
           <li v-for="(p, i) in phases" :key="i" class="thinking-step" :class="phaseState(i)">
             <span class="thinking-dot" aria-hidden="true"></span>
-            <span class="thinking-step-text">{{ p.detail }}</span>
-            <span v-if="p.phase_name" class="thinking-step-name">{{ p.phase_name }}</span>
+            <span class="thinking-step-text">{{ phaseText(p.detail) }}</span>
+            <span v-if="p.phase_name" class="thinking-step-name">{{ phaseText(p.phase_name) }}</span>
           </li>
         </ol>
         <p v-else class="thinking-empty">等待任务开始…</p>
@@ -602,16 +607,21 @@ onUnmounted(() => {
         </div>
         <p v-else-if="artifactError" class="thinking-ask-error">{{ artifactError }}</p>
 
-        <div v-if="taskId" class="thinking-taskid">
-          <span>任务 ID · {{ taskId }}</span>
-          <button type="button" @click="copyId">{{ copied ? "已复制" : "复制" }}</button>
-        </div>
+        <details v-if="taskId" class="task-details">
+          <summary>技术详情</summary>
+          <div class="thinking-taskid">
+            <span>任务 ID · {{ taskId }}</span>
+            <button type="button" @click="copyId">{{ copied ? "已复制" : "复制" }}</button>
+          </div>
+        </details>
       </div>
     </div>
   </section>
 </template>
 
 <style scoped>
+.task-details { margin-top: 10px; color: var(--text-secondary); font-size: 12px; }
+.task-details summary { cursor: pointer; }
 .thinking-artifacts {
   margin-top: 12px;
 }
