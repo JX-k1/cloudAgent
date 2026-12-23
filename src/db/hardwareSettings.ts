@@ -4,6 +4,12 @@ import { getPool } from "./connection";
 /** 下载件的试跑门禁策略：严格（不过就删）/ 仅告警（保留但标记）/ 关闭（不试跑） */
 export type PartGateMode = "strict" | "warn" | "off";
 
+export const REVIEW_MODES = ["strict", "standard", "relaxed"] as const;
+export type ReviewMode = typeof REVIEW_MODES[number];
+export function isReviewMode(value: unknown): value is ReviewMode {
+  return REVIEW_MODES.some(mode => mode === value);
+}
+
 export interface HardwareSettingsRow {
   id: number;
   artifact_dir: string;
@@ -16,6 +22,7 @@ export interface HardwareSettingsRow {
   /** 每次生成最多从网络库下载导入的器件数 */
   part_download_quota: number | null;
   /** 下载件试跑门禁 */
+  review_mode?: string | null;
   part_gate_mode: string | null;
   /** 是否允许在对话里自动生成硬件设计 */
   conversation_hardware_enabled: number | boolean | null;
@@ -38,6 +45,7 @@ export interface HardwareSettings {
   /** 每次生成最多下载导入多少颗网络器件（0 = 只搜不下载） */
   partDownloadQuota: number;
   /** 下载件试跑门禁策略 */
+  reviewMode: ReviewMode;
   partGateMode: PartGateMode;
   /** 是否允许在对话里自动生成硬件设计（关闭后对话只跑软件生成，方便单测软件链路） */
   conversationHardwareEnabled: boolean;
@@ -55,6 +63,7 @@ export interface HardwareSettingsInput {
   requirementMaxChars: number;
   huaqiuSearchEnabled?: boolean;
   partDownloadQuota?: number;
+  reviewMode?: ReviewMode;
   partGateMode?: PartGateMode;
   conversationHardwareEnabled?: boolean;
   /** 0 保留基准布局，正值启用自适应搜索和布线比较 */
@@ -65,7 +74,7 @@ export interface HardwareSettingsInput {
 export const DEFAULT_HARDWARE_ARTIFACT_DIR = "data/hardware";
 export const DEFAULT_HARDWARE_DAILY_GENERATE_LIMIT = 10;
 export const DEFAULT_SPEC_AGENT_DEADLINE_SECONDS = 600;
-export const DEFAULT_REQUIREMENT_MAX_CHARS = 600;
+export const DEFAULT_REQUIREMENT_MAX_CHARS = 4000;
 export const DEFAULT_HUAQIU_SEARCH_ENABLED = true;
 export const DEFAULT_PART_DOWNLOAD_QUOTA = 3;
 export const DEFAULT_PART_GATE_MODE: PartGateMode = "warn";
@@ -125,7 +134,7 @@ export function normalizeSpecAgentDeadlineSeconds(value: unknown): number {
   );
 }
 
-/** hardwareRequirement 字段长度（100–4000，默认 600） */
+/** hardwareRequirement 字段长度（100–4000，默认 4000） */
 export function normalizeRequirementMaxChars(value: unknown): number {
   return normalizeIntInRange(
     value,
@@ -198,6 +207,7 @@ function toSettings(row: HardwareSettingsRow): HardwareSettings {
     requirementMaxChars: normalizeRequirementMaxChars(row.requirement_max_chars),
     huaqiuSearchEnabled: normalizeHuaqiuSearchEnabled(row.huaqiu_search_enabled),
     partDownloadQuota: normalizePartDownloadQuota(row.part_download_quota),
+    reviewMode: isReviewMode(row.review_mode) ? row.review_mode : "standard",
     partGateMode: normalizePartGateMode(row.part_gate_mode),
     conversationHardwareEnabled: normalizeConversationHardwareEnabled(
       row.conversation_hardware_enabled,
@@ -218,6 +228,7 @@ let cached: HardwareSettings = {
   requirementMaxChars: DEFAULT_REQUIREMENT_MAX_CHARS,
   huaqiuSearchEnabled: DEFAULT_HUAQIU_SEARCH_ENABLED,
   partDownloadQuota: DEFAULT_PART_DOWNLOAD_QUOTA,
+  reviewMode: "standard",
   partGateMode: DEFAULT_PART_GATE_MODE,
   conversationHardwareEnabled: DEFAULT_CONVERSATION_HARDWARE_ENABLED,
   spreadCost: DEFAULT_SPREAD_COST,
@@ -270,6 +281,7 @@ export async function updateHardwareSettings(
             requirement_max_chars = ?,
             huaqiu_search_enabled = ?,
             part_download_quota = ?,
+            review_mode = ?,
             part_gate_mode = ?,
             conversation_hardware_enabled = ?,
             spread_cost = ?,
@@ -282,6 +294,7 @@ export async function updateHardwareSettings(
       normalizeRequirementMaxChars(input.requirementMaxChars),
       normalizeHuaqiuSearchEnabled(input.huaqiuSearchEnabled ?? current.huaqiuSearchEnabled) ? 1 : 0,
       normalizePartDownloadQuota(input.partDownloadQuota ?? current.partDownloadQuota),
+      input.reviewMode ?? current.reviewMode,
       normalizePartGateMode(input.partGateMode ?? current.partGateMode),
       normalizeConversationHardwareEnabled(
         input.conversationHardwareEnabled ?? current.conversationHardwareEnabled,

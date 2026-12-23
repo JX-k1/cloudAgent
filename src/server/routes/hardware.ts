@@ -1,3 +1,4 @@
+import { HARDWARE_PROMPT_LIMIT } from "../../hardware/requirementScope";
 import fs from "node:fs/promises";
 import { Router } from "express";
 
@@ -86,7 +87,8 @@ export function createHardwareRouter(_getConfig: () => AppConfig) {
     const description = String(req.body?.description || "").trim().slice(0, 2000);
     const briefIdRaw = String(req.body?.briefId ?? "").trim();
     const briefId = briefIdRaw ? briefIdRaw.slice(0, 64) : null;
-    const sourcePrompt = String(req.body?.prompt ?? "").trim().slice(0, 20_000);
+    const sourcePrompt = String(req.body?.prompt ?? "").trim();
+    if (sourcePrompt.length > HARDWARE_PROMPT_LIMIT) return res.status(400).json({ error: "硬件需求过长，最多 " + HARDWARE_PROMPT_LIMIT + " 字" });
     const conversationIdRaw = Number(req.body?.conversationId);
     const rawProductId = req.body?.productId;
     const productId =

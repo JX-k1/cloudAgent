@@ -94,6 +94,7 @@ export interface BriefCapabilityGap {
 export type RequirementVoiceMode = "offline" | "online" | "hybrid" | "not_voice";
 
 export interface RequirementBrief {
+  hardwareConfirmedFirst?: boolean;
   id: string;
   status: RequirementBriefStatus;
   summary: string;
@@ -120,6 +121,7 @@ export interface RequirementBrief {
 }
 
 export interface BuildRequirementBriefInput {
+  signal?: AbortSignal;
   model: ChatOpenAI;
   input: string;
   history?: BaseMessage[];
@@ -199,7 +201,7 @@ const BRIEF_SYSTEM_PROMPT_BASE = `你是一个软硬件产品需求分析师。�
 8. 不要问“你还有什么要求”这类空泛问题。
 9. 用户如果说“你决定/按推荐来”，可以给默认假设，questions 留空。
 10. 不要承诺当前平台或执行器做不到的能力。
-11. 平台会在用户确认后同时开始软件任务和硬件设计，不存在“只做软件”的分支。summary 只写“产品做什么”，不要把固件、网页、代码这类实现细节写成需求；如果需求涉及硬件（电路、PCB、结构、固件烧录等），questions 只澄清硬件范围（板框、供电、接口、器件选型等），不要询问“是否先做软件部分”；plan 与 deliverables 可以同时覆盖软件和硬件，硬件部分由硬件设计卡片负责实现。
+11. 软件任务和硬件设计由用户分别启动，顺序由用户决定。summary 只写“产品做什么”，不要把固件、网页、代码这类实现细节写成需求；如果需求涉及硬件（电路、PCB、结构、固件烧录等），questions 只澄清硬件范围（板框、供电、接口、器件选型等），不要询问“是否先做软件部分”；plan 与 deliverables 可以同时覆盖软件和硬件，硬件部分由硬件设计卡片负责实现。
 12. 如果输入里提供了【平台已配置能力目录】，推荐云服务、器件时必须优先从目录中选择；source 写 "catalog"，catalogId 必须来自目录（器件用 kind "component"、catalogId "part:<libId>"）。目录无法覆盖时才用 AI 补充方案，source 写 "ai"，且不得编造料号、价格或库存。目录里的器件是已建库、已试跑通过的物料，用户点名它们时不要当成平台缺口。平台不在后台维护主控芯片/模组目录：主控按下面的选型规则推荐，source 用 "ai"。
 13. 平台没有的能力必须写入 gaps，capabilityKey 用短英文/下划线，severity 只能是 blocking、degraded、nice_to_have；recommendations 最多 4 条，gaps 最多 5 条。**已收录在【平台已收录的 KiCad 器件】里的物料不属于缺口**，不要为它们生成 gaps；主控芯片/模组本身也不属于缺口。
 14. 选择题的推荐项优先使用【平台已收录的 KiCad 器件】里的物料；没有对应器件时再推荐通用主流方案。
@@ -212,6 +214,8 @@ const BRIEF_SYSTEM_PROMPT_BASE = `你是一个软硬件产品需求分析师。�
    - 主控还没确认时：recommendations 留空（或只放 1 条 required:false 的候选），assumptions 里只能写“主控待确认”，不能写成“已选定某颗芯片”；hardwareRequirement 用“主控待确认”描述，不要把未确认的型号写死。
    - 确认过之后再按第 12 条把主控写进 recommendations（source 用 ai；只有来自 KiCad 器件目录的才用 catalog）。
 16. hardwareRequirement 只写能落到板子上的内容：电路功能、板框与层数、供电与电池、对外接口/端子、关键器件或模组、工艺与认证要求（按键、指示灯、喇叭、蜂鸣器、传感器这类外设**只有用户明确要求时才写**）。禁止写固件、软件、代码、算法、网页、App、小程序、云端、数据库、部署；产品没有硬件内容时给空字符串。如果【产品项目上下文】里的产品范围是「仅软件」，hardwareRequirement 必须为空；是「软硬件」时按本条收窄，摘要里的软件部分不要复制进来。这段文字会直接作为硬件设计卡片的“需求输入”，写进去的每个词都会影响器件选型。
+   - 需要模拟咪头且未指定实现时，默认写成外接咪头 + 板上 2P 咪头座，不默认使用驻极体。尊重明确的板载、数字麦或模组自带方案，不重复添加。
+   - 使用开发板底板时确认具体版本、排针图、排距和取电轨。屏幕需明确连接器、针序、背光供电，若有经核实的具体模块资料则直接沿用，缺关键参数时在 questions 中集中询问，禁止猜测。
 17. softwareRequirement 只写交给软件执行器的内容：要实现的功能与业务流程、界面/页面与交互、数据与存储、对外接口与协议、固件行为（驱动什么外设、用什么引脚与通信协议）、部署与运行环境。禁止写电路设计、PCB、原理图、器件选型、BOM、板框、层数、供电/电源设计、封装、结构件、打样与制造文件；产品没有软件内容时给空字符串。如果产品范围是「仅软件」，softwareRequirement 就是完整需求，按上面的范围写全。这段文字会直接作为软件任务的输入，硬件内容写进来会让执行器跑偏。
    - 离线语音模组使用产品版本 JSON 时，PWM 占空比只能设固定整数或按固定步长增减。用户仅要求开关和调光时，开灯用固定档位，关灯输出 0，未指定的档位和步长列入 assumptions。不要自行添加恢复上次亮度、掉电记忆等功能，更新旧简报时也要核对用户原话。用户明确要求记忆时保留原需求，说明直接 PWM 配置无法绑定变量，在 questions 中确认是否接受固定开灯档位，不得擅自替换或承诺支持。
 18. hardwareRequirement 只能写用户**说过**的东西：用户没提按键/按钮/复位键，就不要写「按键」「轻触按键」「复位/强制关断按键」；没提指示灯，就不要写「电源指示灯/状态 LED」；没提喇叭、蜂鸣器、传感器、屏幕同理。允许的补全只有参数级细化（电压、电流、尺寸、板框、封装、工艺、器件等级），不能新增功能块或交互件。写完逐条自查：这句话在用户输入里有没有原话依据？没有就删掉。`;
@@ -242,7 +246,7 @@ ${VOICE_MODE_PROMPT_RULES}`;
 
 /**
  * 管理后台关闭「对话中的硬件生成」（硬件工作台 → 运行配置）时追加的运行模式说明。
- * 必须显式覆盖上面的第 11 条，否则模型仍会按「软件 + 硬件同时开始」来规划。
+ * 必须显式覆盖上面的第 11 条，否则模型仍会规划硬件设计。
  */
 export const HARDWARE_GENERATION_OFF_NOTE = `【运行模式 · 优先于上面第 11 条】管理后台已关闭「对话中的硬件生成」，本次需求只做软件/固件：
 - hardwareRequirement 必须为空字符串，不要写板框、供电、对外接口、器件选型、结构件等硬件内容；
@@ -279,9 +283,24 @@ export function guardHardwareRequirementFeasibility(
   options?: { hardwareEnabled?: boolean; sourceText?: string },
 ): RequirementBrief {
   const hardwareEnabled = options?.hardwareEnabled ?? true;
-  if (!hardwareEnabled || !profile || brief.status === "confirmed" || brief.status === "cancelled") {
+  if (!hardwareEnabled || brief.status === "confirmed" || brief.status === "cancelled") {
     return brief;
   }
+  const limit = hardwareRequirementLimit();
+  if ((brief.hardwareRequirement?.length ?? 0) > limit) {
+    const id = "hardware-requirement-length";
+    const recommended = "在保留所有硬件参数和限制的前提下，去重并整理到 " + limit + " 字以内。";
+    const question = { id, recommended,
+      question: "硬件需求超过 " + limit + " 字，已保留原文。如何整理后继续？",
+      why: "直接截断可能遗漏供电路径、板框尺寸或接口要求。",
+      options: [
+        { label: "合并重复描述", value: recommended, description: "保留所有技术要求", recommended: true },
+        { label: "手动修改", value: "我将重新提供精简的硬件需求", description: "等待补充需求", recommended: false },
+      ],
+    };
+    return { ...brief, status: "clarifying", questions: [question, ...brief.questions.filter(q => q.id !== id)].slice(0, 3) };
+  }
+  if (!profile) return brief;
   // 同时检查模型写出的需求和用户原话：即使模型擅自把冲突要求改顺了，
   // 也要把“原要求为何不可行、推荐怎么改”告诉用户，不能把澄清变成静默改写。
   const conflicts = [...findRequirementConflicts(brief.hardwareRequirement || "", profile)];
@@ -352,7 +371,7 @@ function cleanVoiceMode(value: unknown): RequirementVoiceMode | undefined {
   return VOICE_MODES.find((mode) => mode === text);
 }
 
-/** 硬件需求字段上限：管理后台「硬件工作台 → 运行配置」可调（100–4000，默认 600） */
+/** 硬件需求字段上限：管理后台「硬件工作台 → 运行配置」可调（100–4000，默认 4000） */
 function hardwareRequirementLimit(): number {
   try {
     return getHardwareSettingsSync().requirementMaxChars;
@@ -361,12 +380,8 @@ function hardwareRequirementLimit(): number {
   }
 }
 
-/** 清洗 + 剥离软件产物 + 按配置截断，供简报生成与历史归一化共用 */
-export function truncateHardwareRequirement(
-  value: unknown,
-  max: number = hardwareRequirementLimit(),
-): string {
-  return cleanText(stripSoftwareDeliverables(cleanText(value, max)), max);
+function cleanHardwareRequirement(value: unknown): string {
+  return stripSoftwareDeliverables(String(value ?? "").replace(/\s+/g, " ").trim()).trim();
 }
 
 const HARDWARE_PATTERN =
@@ -460,7 +475,7 @@ export function assessSoftwareFeasibility(
     reasons.push(
       hardwareOnly
         ? `检测到纯硬件设计范围（${hardwareMatches.slice(0, 4).join("、")}）。确认后将直接开始硬件设计，不创建软件任务。`
-        : `检测到硬件设计范围（${hardwareMatches.slice(0, 4).join("、")}）。软件任务与硬件设计会同时开始。`,
+        : `检测到硬件设计范围（${hardwareMatches.slice(0, 4).join("、")}）。软件任务与硬件设计可以分别启动。`,
     );
   }
   if (brief.questions.length) {
@@ -878,9 +893,11 @@ export async function buildRequirementBrief(
 
   try {
     const response = await input.model.invoke([
-      new SystemMessage(briefSystemPrompt(hardwareEnabled)),
+      new SystemMessage(briefSystemPrompt(hardwareEnabled) + (hardwareEnabled
+        ? "\n硬件需求字段最多 " + hardwareRequirementLimit() + " 字。合并重复内容，完整保留尺寸、接口及供电关系，禁止截断。" : "")),
       new HumanMessage(sections.join("\n\n")),
-    ]);
+    ], { signal: input.signal });
+    input.signal?.throwIfAborted();
     const usageMeta = (response as { usage_metadata?: Record<string, unknown> })
       .usage_metadata;
     if (usageMeta) {
@@ -903,7 +920,7 @@ export async function buildRequirementBrief(
       status: questions.length ? "clarifying" : "awaiting_confirmation",
       summary: cleanText(json.summary, 300) || cleanText(input.input, 200),
       hardwareRequirement: hardwareEnabled
-        ? truncateHardwareRequirement(json.hardwareRequirement)
+        ? cleanHardwareRequirement(json.hardwareRequirement)
         : "",
       softwareRequirement: cleanText(
         stripHardwareDeliverables(cleanText(json.softwareRequirement, 800)),
@@ -911,7 +928,7 @@ export async function buildRequirementBrief(
       ),
       voiceMode: cleanVoiceMode(json.voiceMode),
       goals: cleanList(json.goals, 8, 200),
-      constraints: cleanList(json.constraints, 8, 200),
+      constraints: cleanList(json.constraints, 8, 4000),
       assumptions: cleanList(json.assumptions, 8, 200),
       questions,
       plan: cleanList(json.plan, 8, 300),
@@ -936,6 +953,7 @@ export async function buildRequirementBrief(
       sourceText: input.input,
     });
   } catch {
+    input.signal?.throwIfAborted();
     return fallbackBrief(input.input);
   }
 }
@@ -949,16 +967,17 @@ export function normalizeBrief(raw: any): RequirementBrief {
       : "clarifying";
   const brief: RequirementBrief = {
     id: String(raw?.id || ""),
+    hardwareConfirmedFirst: raw?.hardwareConfirmedFirst === true,
     status,
     summary: cleanText(raw?.summary, 300),
-    hardwareRequirement: truncateHardwareRequirement(raw?.hardwareRequirement),
+    hardwareRequirement: cleanHardwareRequirement(raw?.hardwareRequirement),
     softwareRequirement: cleanText(
       stripHardwareDeliverables(cleanText(raw?.softwareRequirement, 800)),
       800,
     ),
     voiceMode: cleanVoiceMode(raw?.voiceMode ?? raw?.voice_mode),
     goals: cleanList(raw?.goals, 8, 200),
-    constraints: cleanList(raw?.constraints, 8, 200),
+    constraints: cleanList(raw?.constraints, 8, 4000),
     assumptions: cleanList(raw?.assumptions, 8, 200),
     questions: cleanQuestions(raw?.questions),
     plan: cleanList(raw?.plan, 8, 300),

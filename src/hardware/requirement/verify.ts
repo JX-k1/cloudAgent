@@ -98,6 +98,39 @@ export function inspectRequirement(ir: RequirementIR, built: BuiltDesign): strin
     errors.push("低压设计出现疑似市电端子，请核对本板与外部功率板的边界");
   const part = controller(ir, built);
   const paths = signalPaths(built);
+  const dedicated = ir.facts.dedicated;
+  if (dedicated?.swd4P) {
+    const stm = part?.libId === "MCU_ST_STM32F1:STM32F103C8Tx";
+    const data = part?.pins.find(p => /\bSWDIO\b/i.test(p.name) || (stm && /^PA13\b/i.test(p.name)));
+    const clock = part?.pins.find(p => /\bSWCLK\b/i.test(p.name) || (stm && /^PA14\b/i.test(p.name)));
+    const supply = part?.pins.filter(p => /^VDD\d*$/i.test(p.name) && /^(?:\+?3V3|\+?3\.3V|VCC_3V3)$/i.test(p.net));
+    const grounds = part?.pins.filter(p => /^(?:VSS\d*|GND)$/i.test(p.name) && isGroundNet(p.net));
+    if (!data || !clock || paths(data.net).has(clock.net) || !connectors.some(c =>
+        c.pins.length === 4 && c.pins.some(p => paths(data.net).has(p.net)) &&
+        c.pins.some(p => paths(clock.net).has(p.net)) &&
+        c.pins.some(p => supply?.some(v => v.net === p.net)) &&
+        c.pins.some(p => grounds?.some(g => g.net === p.net))))
+      errors.push("4P SWD 座须接主控 SWDIO、SWCLK、3V3 和 GND，请核对主控引脚与网络");
+  }
+  if (dedicated?.relayComNo) {
+    const connected = built.parts.some(r => {
+      if (!/relay|继电器/i.test(r.libId + " " + r.footprint)) return false;
+      const com = r.pins.find(p => /^(COM|C|11)$/i.test(p.name));
+      const no = r.pins.find(p => /^(NO|14)$/i.test(p.name));
+      return com && no && com.net !== no.net && connectors.some(c =>
+        c.pins.some(p => p.net === com.net) && c.pins.some(p => p.net === no.net));
+    });
+    if (!connected) errors.push("继电器 COM、NO 必须接到同一负载端子的两个不同引脚，请核对触点定义");
+  }
+  if (dedicated?.spiDisplay) {
+    const wired = connectors.some(c => {
+      const signals = c.pins.filter(p => part?.pins.some(q => paths(q.net).has(p.net)));
+      return signals.some(a => /SCK|SCLK|SCL/i.test(a.net) &&
+        signals.some(b => /MOSI|SDA|SDI/i.test(b.net) && !paths(a.net).has(b.net))) &&
+        c.pins.some(p => isGroundNet(p.net));
+    });
+    if (!wired) errors.push("SPI 屏接口需引出主控的独立 SCK、MOSI 与 GND，请核对屏幕接口");
+  }
   const output = ir.facts.controlOutput;
   if (output && !part && !ir.inventory) errors.push("控制输出未能定位唯一主控，无法核实引脚");
   if (output && part && !ir.inventory) {

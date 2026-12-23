@@ -325,6 +325,7 @@ export interface AdminHardwareSettings {
   /** 每次生成最多下载导入多少颗网络器件（0–10，0 = 只搜不下载） */
   partDownloadQuota: number;
   /** 下载件试跑门禁：strict / warn / off */
+  reviewMode: "strict" | "standard" | "relaxed";
   partGateMode: "strict" | "warn" | "off";
   /** 是否允许在对话里自动生成硬件设计（关闭后对话只跑软件生成） */
   conversationHardwareEnabled: boolean;
@@ -998,6 +999,7 @@ export const adminApi = {
     requirementMaxChars?: number;
     huaqiuSearchEnabled?: boolean;
     partDownloadQuota?: number;
+    reviewMode?: AdminHardwareSettings["reviewMode"];
     partGateMode?: "strict" | "warn" | "off";
     conversationHardwareEnabled?: boolean;
     spreadCost?: number;

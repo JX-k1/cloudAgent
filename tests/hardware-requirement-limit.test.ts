@@ -16,10 +16,8 @@ test("正常需求直接保留并追加范围说明", () => {
   assert.ok(requirement.endsWith(HARDWARE_SCOPE_NOTE));
 });
 
-test("超长需求截断后总长仍不超过 20k，不触发「需求过长」", () => {
-  const requirement = composeHardwareRequirement("x".repeat(50_000));
-  assert.equal(requirement.length, HARDWARE_REQUIREMENT_LIMIT);
-  assert.ok(requirement.endsWith(HARDWARE_SCOPE_NOTE));
+test("超长需求拒绝静默截断", () => {
+  assert.throws(() => composeHardwareRequirement("x".repeat(50_000)), /需求过长/);
 });
 
 test("用户可用长度 = 20000 - 范围说明", () => {
@@ -34,12 +32,20 @@ test("空需求只保留范围说明", () => {
   assert.equal(composeHardwareRequirement("   "), HARDWARE_SCOPE_NOTE);
 });
 
-test("对话带入的硬件需求字段上限 600 字", () => {
+test("超过旧的 600 字上限仍保留完整需求", () => {
   const brief = normalizeBrief({
     id: "limit-1",
     status: "awaiting_confirmation",
     summary: "电源",
     hardwareRequirement: "板".repeat(2000),
   });
-  assert.equal((brief.hardwareRequirement || "").length, 600);
+  assert.equal((brief.hardwareRequirement || "").length, 2000);
+});
+
+test("超限保留原文并阻止直接确认", () => {
+  const hardwareRequirement = "板".repeat(4000) + "板框不超过 100×100mm";
+  const brief = normalizeBrief({status:"awaiting_confirmation", hardwareRequirement});
+  assert.equal(brief.status,"clarifying");
+  assert.equal(brief.hardwareRequirement,hardwareRequirement);
+  assert.match(brief.questions[0].question,/4000/);
 });

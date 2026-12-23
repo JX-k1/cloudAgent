@@ -1,4 +1,5 @@
 import { HumanMessage, AIMessage } from "@langchain/core/messages";
+import { trackBriefGeneration } from "../../services/briefProgress";
 import {
   createConversation,
   addMessage,
@@ -6,7 +7,6 @@ import {
   getConversation,
   updateConversationTitle,
   updateConversationCategory,
-  listRunningTasksByConversation,
 } from "../../../db";
 import { updateMessageAttachments } from "../../../db/conversations";
 import {
@@ -34,8 +34,7 @@ import { detectTaskCategory } from "../../../taskDetector";
 import { streamChat } from "../../services/chatService";
 import { resolveTargetChipFromBrief } from "../../services/targetChip";
 import { ONLINE_VOICE_GUIDANCE, isOnlineVoiceRequirement } from "../../../software/productjson/defaultModule";
-import { isStopIntent } from "../../services/stopIntent";
-import { getProvider } from "../../../executors/registry";
+import type { ChatRun } from "../../services/chatRuns";
 import {
   isBriefQuestion,
   briefExplanation,
@@ -120,7 +119,9 @@ export async function handleMessage(
   { req, res, session }: ChatContext,
   getAgent: (userId: number) => Promise<ChatAgent>,
   getChatConfig: () => AppConfig,
+  run: ChatRun,
 ) {
+  const { signal } = run;
   const body = (req.body ?? {}) as { message?: unknown; attachments?: unknown };
   const message = typeof body.message === "string" ? body.message : "";
   const attachmentIds = normalizeAttachmentIds(body.attachments);
@@ -162,17 +163,22 @@ export async function handleMessage(
   }
 
   const { safeWrite, safeEnd } = openChatStream(res);
+  let partialReply = "";
+  let progress: ReturnType<typeof trackBriefGeneration> | undefined;
 
   try {
     let convId = session.conversationId;
     if (!convId) {
       const conv = await createConversation(session.userId);
       convId = conv.id;
+      run.conversationId = convId;
       session.conversationId = convId;
       const token = req.headers["x-auth-token"] as string;
       saveSession(token, session);
     }
 
+    // 分类前返回对话页也要能接续等待，不能等模型判定为简报才登记。
+    progress = trackBriefGeneration(convId);
     const conversation = await getConversation(session.userId, convId);
 
     const { productContext, capabilityCatalog } = await loadChatContext(
@@ -227,16 +233,18 @@ export async function handleMessage(
     }
 
     // 正在澄清/等待确认的简报优先处理，避免用户补充信息时又被分类成新任务
+    signal.throwIfAborted();
     const activeBrief = await getActiveRequirementBrief(convId, session.userId);
     const answeringQuestion = !!activeBrief && isBriefQuestion(message);
     if (activeBrief && !answeringQuestion) {
       // 简报更新同样是一次模型调用，先告诉前端处于“更新简报”阶段
+      progress.setStage("brief_update");
       safeWrite(`data: ${JSON.stringify({ status: "brief_update" })}\n\n`);
       let briefUsage: TokenUsage | null = null;
       // 上一轮简报里已经选定的主控继续沿用，避免重复追问
       const previousChip = resolveTargetChipFromBrief(activeBrief.brief);
       const revisedRaw = await buildRequirementBrief({
-        model: chatModel,
+        model: chatModel, signal,
         input: message,
         history,
         productContext,
@@ -256,6 +264,7 @@ export async function handleMessage(
           usage: briefUsage,
         });
       }
+      signal.throwIfAborted();
       const revised = finalizeBriefCapabilities(revisedRaw, capabilityCatalog);
       const updated =
         (await updateRequirementBrief(activeBrief.id, session.userId, revised)) ||
@@ -271,27 +280,6 @@ export async function handleMessage(
       safeWrite("data: [DONE]\n\n");
       safeEnd();
       return;
-    }
-
-    // 用户说“停一下 / 不做了 / 需求改了”时，SF 任务不调取消接口，只转交项目 lead agent。
-    // 放在简报澄清分支之后：正在澄清需求时的“取消”仍然按更新简报处理，避免误伤。
-    if (!answeringQuestion && isStopIntent(message)) {
-      const running = await listRunningTasksByConversation(convId).catch(() => []);
-      const sfTask = running.find((row) => row.executor === "sf");
-      if (sfTask) {
-        const forwarded = await getProvider("sf")
-          .forwardToLeadAgent(sfTask.task_id, message)
-          .catch((err) => ({ ok: false, detail: err instanceof Error ? err.message : String(err) }));
-        const text = forwarded.ok
-          ? "已把你的变更转给项目 lead agent，由它决定是否终止或重排当前任务。"
-          : `暂时没能把变更转交出去（${forwarded.detail ?? "原因未知"}）。你可以稍后重试，或到平台处理。`;
-        await addMessage(convId, "ai", text).catch(() => {});
-        try { invalidateMessages(session.userId, convId); } catch {}
-        safeWrite(`data: ${JSON.stringify({ text })}\n\n`);
-        safeWrite("data: [DONE]\n\n");
-        safeEnd();
-        return;
-      }
     }
 
     // 会话里已有硬件项目时，先识别“改电路”的意图，命中则排队修改而不是走普通问答。
@@ -317,7 +305,7 @@ export async function handleMessage(
 
       let intentUsage: TokenUsage | null = null;
       const intent = await detectHardwareEditIntent({
-        model: chatModel,
+        model: chatModel, signal,
         message,
         projectContext,
         conversation: recent,
@@ -345,6 +333,7 @@ export async function handleMessage(
           session.userId,
           "hardware",
         );
+        signal.throwIfAborted();
         const { jobId } = await enqueueHardwareRevise({
           userId: session.userId,
           project: hardwareProject,
@@ -403,12 +392,13 @@ export async function handleMessage(
     const detection = !answeringQuestion && message.trim()
       ? await detectTaskCategory(message, {
           previousReply,
-          model: chatModel,
+          model: chatModel, signal,
           onUsage: (usage) => {
             classifyUsage = usage;
           },
         })
       : null;
+    signal.throwIfAborted();
     if (classifyUsage) {
       await recordChatUsage({
         userId: session.userId,
@@ -426,10 +416,11 @@ export async function handleMessage(
 
     if (detection?.category === "code") {
       // 需求简报是独立的一次模型调用，先发阶段帧，前端据此显示生成提示
+      progress.setStage("brief");
       safeWrite(`data: ${JSON.stringify({ status: "brief" })}\n\n`);
       let briefUsage: TokenUsage | null = null;
       const briefRaw = await buildRequirementBrief({
-        model: chatModel,
+        model: chatModel, signal,
         input: message,
         history,
         productContext,
@@ -447,6 +438,7 @@ export async function handleMessage(
           usage: briefUsage,
         });
       }
+      signal.throwIfAborted();
       const brief = finalizeBriefCapabilities(briefRaw, capabilityCatalog);
       const messageRow = await addMessage(convId, "system", briefMessageContent(brief));
       let record: RequirementBriefRecord | null = null;
@@ -513,9 +505,10 @@ export async function handleMessage(
         : "（用户没有输入文字，只上传了附件，请先阅读附件内容再回答）"
     }${preparedAttachments?.textSuffix ?? ""}`;
 
+    signal.throwIfAborted();
     const { fullContent, usage: combinedUsage } = await streamChat(
       {
-        model: chatModel,
+        model: chatModel, signal,
         systemPrompt,
         maxHistoryTokens: modelConfig.maxHistoryTokens,
         history,
@@ -528,6 +521,7 @@ export async function handleMessage(
       },
       {
         onText: (text) => {
+          partialReply += text;
           safeWrite(`data: ${JSON.stringify({ text })}\n\n`);
         },
         onToolCall: (names) => {
@@ -563,6 +557,7 @@ export async function handleMessage(
       })}\n\n`);
     }
 
+    signal.throwIfAborted();
     // 思考过程先落 system 消息、再落助手回复：前端 loadMessages 会把它挂到
     // 紧随其后的助手消息上（历史过滤只取 human/ai，不会进模型上下文）。
     if (thinkingEntries.length) {
@@ -576,6 +571,7 @@ export async function handleMessage(
       try { invalidateMessages(session.userId, convId); } catch {}
     }
 
+    signal.throwIfAborted();
     await addMessage(convId, "ai", fullContent);
     try { invalidateMessages(session.userId, convId); } catch {}
 
@@ -599,11 +595,21 @@ export async function handleMessage(
     safeWrite("data: [DONE]\n\n");
     safeEnd();
   } catch (err: any) {
+    if (signal.aborted) {
+      if (partialReply && run.conversationId) {
+        await addMessage(run.conversationId, "ai", partialReply + "\n\n（已停止生成）").catch(() => {});
+        invalidateMessages(session.userId, run.conversationId);
+      }
+      safeWrite("data: [DONE]\n\n");
+      return safeEnd();
+    }
     log.error(
       { err: err?.message, stack: err?.stack },
       "聊天请求处理失败"
     );
     safeWrite(`data: ${JSON.stringify({ error: err.message })}\n\n`);
     safeEnd();
+  } finally {
+    progress?.finish();
   }
 }

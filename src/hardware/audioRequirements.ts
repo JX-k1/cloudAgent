@@ -8,6 +8,13 @@ export function requestedAudioPhrases(text: string): string[] {
     .filter(Boolean);
 }
 
+/** Default only when the user requests a microphone without specifying its implementation. */
+export function defaultMicSocket(text: string): boolean {
+  const phrases = requestedAudioPhrases(text);
+  return !wantsDigitalMic(text) && !phrases.some(p => /驻极体|ECM|electret|板载.{0,8}(?:咪头|麦克风)|(?:咪头|麦克风).{0,6}板载/i.test(p)) &&
+    phrases.some(p => /咪头|麦克风|microphone/i.test(p) && !/避让|禁布|keep.?out|自带|集成|预留空间/i.test(p));
+}
+
 export function requiresI2sAudioAmplifier(text: string): boolean {
   return requestedAudioPhrases(text).some((phrase) =>
     /功放|放大器|audio\s*amplifier|class[-\s]*d\s*amplifier/i.test(phrase) &&

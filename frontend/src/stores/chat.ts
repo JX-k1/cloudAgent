@@ -58,6 +58,28 @@ export interface ChatHardwareItem {
 
 export type ChatItem = ChatMessageItem | ChatTaskItem | ChatBriefItem | ChatHardwareItem;
 
+// 旧版服务没有进度响应头。只记阶段和时间，不存对话内容。
+function rememberBriefStage(id: number | null, stage?: "analyzing" | "brief" | "brief_update") {
+  if (!id) return;
+  const key = `chat:pending-brief:${id}`;
+  try {
+    if (stage) sessionStorage.setItem(key, JSON.stringify({ stage, at: Date.now() }));
+    else sessionStorage.removeItem(key);
+  } catch { /* 浏览器禁用存储时沿用服务端进度 */ }
+}
+
+function pendingBriefStage(id: number, lastRole?: string): string | null {
+  try {
+    const raw = sessionStorage.getItem(`chat:pending-brief:${id}`);
+    if (!raw) return null;
+    const { stage, at } = JSON.parse(raw);
+    if (lastRole === "human" && Date.now() - at < 5 * 60_000 &&
+        (stage === "analyzing" || stage === "brief" || stage === "brief_update")) return stage;
+  } catch { /* 忽略不可用的本地记录 */ }
+  rememberBriefStage(id);
+  return null;
+}
+
 /** 确认/重试软件后返回的结果，用于前端判断是否需要展示“先做硬件”的兜底 */
 export interface BriefActionResult {
   taskStarted: boolean;
@@ -81,12 +103,18 @@ export const useChatStore = defineStore("chat", () => {
   const streamingTaskId = ref<string | null>(null);
   /** 本轮请求的取消句柄：任务已终态时用来停掉等待中的 SSE */
   let activeController: AbortController | null = null;
+  let streamConversationId: number | null = null;
+  let historyVersion = 0;
+  const recoveringBriefId = ref<number | null>(null);
   /** 主动中止（任务已终态）时不要再往消息里写“请求失败” */
   let abortedBySettle = false;
   const feedback = reactive<Record<number, FeedbackEntry>>({});
   const tasksStore = useTasksStore();
 
   function reset() {
+    historyVersion++;
+    recoveringBriefId.value = null;
+    streamConversationId = null;
     // 切走会话后旧请求的结果已经没人看了：一并中止，避免 streaming 卡住新会话的输入框
     activeController?.abort();
     activeController = null;
@@ -100,7 +128,9 @@ export const useChatStore = defineStore("chat", () => {
   }
 
   /** 开始一轮请求：登记取消句柄，后续可被任务终态或会话切换中止 */
-  function beginStreaming(): AbortController {
+  function beginStreaming(convId: number | null): AbortController {
+    historyVersion++;
+    streamConversationId = convId;
     const controller = new AbortController();
     activeController = controller;
     abortedBySettle = false;
@@ -112,6 +142,8 @@ export const useChatStore = defineStore("chat", () => {
 
   /** 请求自然结束（成功/失败/中止）后的状态复位 */
   function clearStreaming(): void {
+    streamConversationId = null;
+    recoveringBriefId.value = null;
     streaming.value = false;
     streamingMsg.value = null;
     streamingStatus.value = "";
@@ -132,6 +164,14 @@ export const useChatStore = defineStore("chat", () => {
     return true;
   }
 
+  function finishStoppedConversation(id: number) {
+    rememberBriefStage(id);
+    if (streamConversationId !== id) return;
+    historyVersion++;
+    activeController?.abort();
+    clearStreaming();
+  }
+
   function findTask(taskId: string): ChatTaskItem | undefined {
     return items.value.find((i) => i.kind === "task" && i.taskId === taskId) as ChatTaskItem | undefined;
   }
@@ -142,7 +182,17 @@ export const useChatStore = defineStore("chat", () => {
   }
 
   async function loadMessages(convId: number) {
-    const msgs = await getMessages(convId);
+    // 返回同一会话时沿用原来的 SSE 和助手占位，历史快照里还没有生成中的简报。
+    if (activeController && streamConversationId === convId) return;
+    if (streaming.value && streamConversationId !== convId) reset();
+    const version = ++historyVersion;
+    const { messages: msgs, briefStage: serverStage } = await getMessages(convId, recoveringBriefId.value === convId);
+    if (version !== historyVersion) return;
+    const briefStage = serverStage ?? pendingBriefStage(convId, msgs.at(-1)?.role);
+    if (briefStage && recoveringBriefId.value === convId) {
+      streamingStatus.value = briefStage;
+      return;
+    }
 
     interface TimelineEntry {
       item: ChatItem;
@@ -327,6 +377,17 @@ export const useChatStore = defineStore("chat", () => {
     }
 
     items.value = entries.map((entry) => entry.item);
+    if (briefStage) {
+      // 页面重载或切换会话后没有原始 SSE，用历史接口恢复等待状态。
+      recoveringBriefId.value = convId;
+      streamConversationId = convId;
+      streaming.value = true;
+      streamingStatus.value = briefStage;
+      streamingMsg.value = { kind: "message", role: "assistant", content: "" };
+      items.value.push(streamingMsg.value);
+    } else if (recoveringBriefId.value === convId) {
+      clearStreaming();
+    }
 
     const mids = items.value
       .filter((i): i is ChatMessageItem => i.kind === "message" && i.role === "assistant" && !!i.id)
@@ -334,6 +395,7 @@ export const useChatStore = defineStore("chat", () => {
     if (mids.length) {
       try {
         const batch = await getFeedbackBatch(mids);
+        if (version !== historyVersion) return;
         for (const [k, v] of Object.entries(batch)) feedback[Number(k)] = v;
       } catch {
         /* ignore */
@@ -414,7 +476,9 @@ export const useChatStore = defineStore("chat", () => {
     attachments: ChatAttachment[] = [],
   ): Promise<void> {
     if (streaming.value) return;
-    const controller = beginStreaming();
+    const convId = getConvId();
+    const controller = beginStreaming(convId);
+    rememberBriefStage(convId, "analyzing");
 
     items.value.push({
       kind: "message",
@@ -437,6 +501,10 @@ export const useChatStore = defineStore("chat", () => {
       await readSse<ChatFrame>(
         "/chat",
         (frame) => {
+          if (activeController !== controller) return;
+          if (frame.brief || frame.error || frame.task || frame.hardware || (frame.text && !assistant.content)) {
+            rememberBriefStage(convId);
+          }
           if (frame.error) {
             failure = frame.error;
             throw new Error(frame.error);
@@ -444,6 +512,9 @@ export const useChatStore = defineStore("chat", () => {
 
           if (frame.status) {
             streamingStatus.value = frame.status;
+            if (frame.status === "brief" || frame.status === "brief_update") {
+              rememberBriefStage(convId, frame.status);
+            }
           }
 
           if (frame.hardware?.projectId) {
@@ -588,8 +659,10 @@ export const useChatStore = defineStore("chat", () => {
     } finally {
       // 执行结束：思考面板自动收起（组件里监听这个标志）
       assistant.thinkingActive = false;
-      clearStreaming();
-      abortedBySettle = false;
+      if (activeController === controller) {
+        clearStreaming();
+        abortedBySettle = false;
+      }
     }
   }
 
@@ -600,6 +673,7 @@ export const useChatStore = defineStore("chat", () => {
     onConfirmed?: () => void,
     options?: { retry?: boolean; voice?: VoicePreference },
   ): Promise<BriefActionResult> {
+    let hardwareConfirmed = false;
     if (streaming.value) {
       return {
         taskStarted: false,
@@ -609,7 +683,7 @@ export const useChatStore = defineStore("chat", () => {
         error: "当前已有请求在执行",
       };
     }
-    const controller = beginStreaming();
+    const controller = beginStreaming(convId ?? null);
 
     const assistant = reactive<ChatMessageItem>({
       kind: "message",
@@ -626,14 +700,18 @@ export const useChatStore = defineStore("chat", () => {
       await readSse<ChatFrame>(
         "/chat",
         (frame) => {
+          if (activeController !== controller) return;
           if (frame.error) {
             failure = frame.error;
             throw new Error(frame.error);
           }
 
-          // 纯硬件确认没有任务帧，用服务端回传的简报更新卡片状态
+          // 硬件确认没有软件任务帧，以对应简报的确认帧为准
           if (frame.brief) {
             const next = normalizeBrief(frame.brief);
+            if (mode === "hardware" && next.id === briefId && next.status === "confirmed") {
+              hardwareConfirmed = true;
+            }
             if (next.status === "confirmed" && onConfirmed) {
               onConfirmed();
               onConfirmed = undefined;
@@ -764,8 +842,10 @@ export const useChatStore = defineStore("chat", () => {
       const aborted = abortedBySettle || (err as { name?: string })?.name === "AbortError";
       if (!aborted && !failure) assistant.content += `请求失败: ${(err as Error).message}`;
     } finally {
-      clearStreaming();
-      abortedBySettle = false;
+      if (activeController === controller) {
+        clearStreaming();
+        abortedBySettle = false;
+      }
     }
 
     const task = currentTaskId ? findTask(currentTaskId) : undefined;
@@ -776,7 +856,7 @@ export const useChatStore = defineStore("chat", () => {
       taskId: currentTaskId,
       taskStatus: status,
       failed:
-        !currentTaskId ||
+        (!currentTaskId && !hardwareConfirmed) ||
         status === "failed" ||
         status === "timeout" ||
         !!failure,
@@ -807,8 +887,10 @@ export const useChatStore = defineStore("chat", () => {
     streaming,
     streamingMsg,
     streamingStatus,
+    recoveringBriefId,
     streamingTaskId,
     finishStreamingForTask,
+    finishStoppedConversation,
     feedback,
     reset,
     loadMessages,

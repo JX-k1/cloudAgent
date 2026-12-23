@@ -126,6 +126,14 @@ export function topologyChecks(ir:RequirementIR,built:BuiltDesign,bindings:Bindi
         check(id,"FAIL",[part.ref],"主控供电脚 "+n+" 悬空或接地");
         continue;
       }
+      if (primary && ir.directBattery) {
+        const cells = inputs.filter(b => b.source === "battery");
+        const direct = cells.length === 1 && cells[0].net === net &&
+          grounds.some(pin => sharedGround(cells[0], at(part,pin) ?? ""));
+        check(id+".direct", direct ? "PASS" : cells.length ? "FAIL" : "UNKNOWN",
+          [part.ref, ...cells.map(c=>c.part.ref)], direct ? "电池正极直连主控" :
+          "电池正极必须直连 " + part.ref + "." + n + " 并共地，不能串联二极管或稳压器");
+      }
       for (const source of requests) {
         const available=inputs.filter(b=>!source || b.source===source);
         const found=available.flatMap(input=>{

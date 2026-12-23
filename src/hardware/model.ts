@@ -25,8 +25,15 @@ const log = createChildLogger("hardware-model");
 const MIN_HARDWARE_MAX_TOKENS = 32768;
 const MAX_RETRY_MAX_TOKENS = 65536;
 
-function effectiveMaxTokens(value: number | undefined): number {
-  return Math.max(value ?? MIN_HARDWARE_MAX_TOKENS, MIN_HARDWARE_MAX_TOKENS);
+function extractionStage(label?: string): boolean {
+  return label === "kicad_plan" || label === "kicad_requirement_review";
+}
+
+function effectiveMaxTokens(value: number | undefined, label?: string): number {
+  // Short structured extraction still needs headroom for reasoning tokens.
+  const minimum = label === "kicad_plan" ? 16384 :
+    label === "kicad_requirement_review" ? 24576 : MIN_HARDWARE_MAX_TOKENS;
+  return Math.max(value ?? minimum, minimum);
 }
 
 export class HardwareGenerationError extends Error {
@@ -83,7 +90,7 @@ export function createModel(
   const maxTokens =
     configuredMaxOutput > 0
       ? configuredMaxOutput
-      : effectiveMaxTokens(options.maxTokens);
+      : effectiveMaxTokens(options.maxTokens, options.modelLabel);
   return new ChatOpenAI(modelConfig.modelName, {
     apiKey: modelConfig.apiKey,
     temperature: options.temperature ?? 0.2,
@@ -222,15 +229,16 @@ export async function invokeHardwareModel(
 
   for (const modelName of candidates) {
     assertNotCancelled(options.signal);
-    // 管理后台按模型配置的 maxOutputTokens 优先；0=自动（32768，截断时 65536）
+    // 管理后台按模型配置的 maxOutputTokens 优先；0=按阶段自动设置
     const configuredMaxOutput =
       Number(getModelConfigByModelNameSync(modelName)?.maxOutputTokens) || 0;
     let maxTokens =
       configuredMaxOutput > 0
         ? configuredMaxOutput
-        : effectiveMaxTokens(options.maxTokens);
+        : effectiveMaxTokens(options.maxTokens, options.modelLabel);
     const maxTokenCeiling =
-      configuredMaxOutput > 0 ? configuredMaxOutput : MAX_RETRY_MAX_TOKENS;
+      configuredMaxOutput > 0 ? configuredMaxOutput :
+        extractionStage(options.modelLabel) ? MIN_HARDWARE_MAX_TOKENS : MAX_RETRY_MAX_TOKENS;
     let transportRetries = 0;
     let budgetRetries = 0;
     let retriedEmptyStop = false;

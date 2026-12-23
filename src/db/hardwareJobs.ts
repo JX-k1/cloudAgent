@@ -223,6 +223,15 @@ export async function createHardwareJob(input: {
   } finally { conn.release(); }
 }
 
+export async function listActiveHardwareJobs(userId: number, conversationId: number) {
+  const [rows] = await getPool().execute<RowDataPacket[]>(
+    `SELECT id FROM hardware_generation_jobs
+     WHERE user_id = ? AND conversation_id = ? AND status IN ('queued', 'running')`,
+    [userId, conversationId],
+  );
+  return rows as { id: number }[];
+}
+
 export async function getHardwareJob(id: number): Promise<HardwareJobRow | null> {
   const [rows] = await getPool().execute<RowDataPacket[]>(
     "SELECT * FROM hardware_generation_jobs WHERE id = ?",

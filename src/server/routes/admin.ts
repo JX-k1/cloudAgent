@@ -82,6 +82,7 @@ import {
   normalizeConversationHardwareEnabled,
   normalizeHuaqiuSearchEnabled,
   normalizePartDownloadQuota,
+  isReviewMode,
   normalizePartGateMode,
   PART_GATE_MODES,
 } from "../../db/hardwareSettings";
@@ -968,6 +969,8 @@ router.put("/hardware-settings", async (req, res) => {
     return res.status(400).json({ error: partDownloadQuota.error });
   }
 
+  const reviewMode = req.body?.reviewMode ?? current.reviewMode;
+  if (!isReviewMode(reviewMode)) return res.status(400).json({ error: "无效的需求复核模式" });
   const gateRaw = req.body?.partGateMode;
   if (
     gateRaw !== undefined &&
@@ -1031,6 +1034,7 @@ router.put("/hardware-settings", async (req, res) => {
         requirementMaxChars,
         huaqiuSearchEnabled,
         partDownloadQuota,
+        reviewMode,
         partGateMode,
         conversationHardwareEnabled,
         spreadCost,

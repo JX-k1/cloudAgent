@@ -1,0 +1,148 @@
+{
+  "requirement": "载板以 JL-17T1 模组（36 脚 SMD 半孔焊盘，19×36mm）为核心；模组 VCC（脚 2）按 2.5–5.5V 设计，VCC 走线按 1A 载流设计；脚 35 的 3V3 为输出（总负载 ≤200mA），不得外灌或并接稳压器输出；IO_VDD（脚 3）与 17/18/19/31/32/33 悬空处理。供电：3.7V 锂电池（带保护板成品锂电，电压 3.0–4.2V）直供模组 VCC，USB Type-C 5V 作为外部供电与充电输入；板载单节锂电充电芯片（USB-C 5V 充电，约 500mA，保护由电池自带保护板承担），USB-C 5V 与电池两路共用模组 VCC 并做防反灌处理。显示接口：2.0 寸 ST7789 240×320 四线 SPI 单屏接口，采用 8P 2.54mm 排母插座（屏模块带排针直接插），信号为 SDA PC10、SCL PC09、CS PC08、DC PC07，无触摸。音频：驻极体 ECM 咪头与喇叭各通过一个 PH2.0 2P 端子外接，咪头接模组 M1±/M2±，喇叭接模组 SPK±；音频 Codec 与功放均在模组内部，载板不重复设计麦克风放大或功放。电池接载板对应 2P 端子（电池接口形式与充电电路配套）。板框为 2 层板，不超过 100×100mm；模组天线位于左上角 17.6×6.8mm 区域，其下方 3mm 内不铺铜、不走线。",
+  "facts": {
+    "power": {
+      "input": "usb",
+      "inputs": [
+        {
+          "source": "usb",
+          "voltage": 5,
+          "evidence": "USB Type-C 5V 作为外部供电与充电输入"
+        },
+        {
+          "source": "battery",
+          "voltage": 3.7,
+          "evidence": "3.7V 锂电池（带保护板成品锂电，电压 3.0–4.2V）直供模组 VCC"
+        }
+      ],
+      "voltage": 5,
+      "mains": "none",
+      "switchesMains": false,
+      "evidence": [
+        "3.7V 锂电池（带保护板成品锂电，电压 3.0–4.2V）直供模组 VCC，USB Type-C 5V 作为外部供电与充电输入",
+        "板载单节锂电充电芯片（USB-C 5V 充电，约 500mA，保护由电池自带保护板承担）"
+      ]
+    },
+    "board": {
+      "layers": 2,
+      "maxWidthMm": 100,
+      "maxHeightMm": 100
+    },
+    "controller": "JL-17T1",
+    "microphone": {
+      "allowed": [
+        "external2P"
+      ],
+      "channel": "M1",
+      "evidence": "驻极体 ECM 咪头与喇叭各通过一个 PH2.0 2P 端子外接，咪头接模组 M1±/M2±"
+    },
+    "button": "unspecified",
+    "controlOutput": null,
+    "regulatedVoltages": [],
+    "portCounts": [],
+    "speaker2P": true,
+    "uart4P": false,
+    "programming": null,
+    "display": {
+      "pitch": 2.54,
+      "spi": true,
+      "ports": {
+        "SDA": "PC10",
+        "SCL": "PC9",
+        "DC": "PC7",
+        "CS": "PC8"
+      },
+      "supply": "unspecified",
+      "headerPins": 8
+    },
+    "conflicts": [],
+    "ph2Ports": [
+      "microphone",
+      "speaker"
+    ],
+    "powerPaths": [
+      {
+        "source": "usb",
+        "to": "controller",
+        "evidence": "USB-C 5V 与电池两路共用模组 VCC 并做防反灌处理"
+      },
+      {
+        "source": "battery",
+        "to": "controller",
+        "evidence": "3.7V 锂电池（带保护板成品锂电，电压 3.0–4.2V）直供模组 VCC"
+      },
+      {
+        "source": "usb",
+        "to": "battery",
+        "chargeMa": 500,
+        "evidence": "板载单节锂电充电芯片（USB-C 5V 充电，约 500mA，保护由电池自带保护板承担）"
+      }
+    ]
+  },
+  "inventory": {
+    "kind": "digital",
+    "input": "battery",
+    "onboardMains": false,
+    "switchesMains": false,
+    "evidence": "供电：3.7V 锂电池（带保护板成品锂电，电压 3.0–4.2V）直供模组 VCC，USB Type-C 5V 作为外部供电与充电输入；板载单节锂电充电芯片（USB-C 5V 充电，约 500mA，保护由电池自带保护板承担），USB-C 5V 与电池两路共用模组 VCC 并做防反灌处理。",
+    "controllers": [
+      {
+        "model": "JL-17T1",
+        "quantity": 1,
+        "match": "exact",
+        "evidence": "载板以 JL-17T1 模组（36 脚 SMD 半孔焊盘，19×36mm）为核心；模组 VCC（脚 2）按 2.5–5.5V 设计，VCC 走线按 1A 载流设计；脚 35 的 3V3 为输出（总负载 ≤200mA），不得外灌或并接稳压器输出；IO_VDD（脚 3）与 17/18/19/31/32/33 悬空处理。"
+      }
+    ],
+    "interfaces": [],
+    "powerDomains": [
+      {
+        "role": "input",
+        "voltage": 5,
+        "source": "usb",
+        "evidence": "USB Type-C 5V 作为外部供电与充电输入"
+      },
+      {
+        "role": "battery",
+        "voltage": 3.7,
+        "source": "battery",
+        "evidence": "3.7V 锂电池（带保护板成品锂电，电压 3.0–4.2V）直供模组 VCC"
+      }
+    ],
+    "peripherals": {
+      "microphone": "external2P",
+      "speaker2P": true,
+      "programming": false,
+      "displayHeader": true,
+      "displayPins": 8,
+      "button": "unspecified"
+    },
+    "board": {
+      "layers": 2,
+      "maxWidthMm": 100,
+      "maxHeightMm": 100
+    },
+    "unresolved": [],
+    "ph2Ports": [
+      "microphone",
+      "speaker"
+    ],
+    "powerPaths": [
+      {
+        "source": "usb",
+        "to": "controller",
+        "evidence": "USB-C 5V 与电池两路共用模组 VCC 并做防反灌处理"
+      },
+      {
+        "source": "battery",
+        "to": "controller",
+        "evidence": "3.7V 锂电池（带保护板成品锂电，电压 3.0–4.2V）直供模组 VCC"
+      },
+      {
+        "source": "usb",
+        "to": "battery",
+        "chargeMa": 500,
+        "evidence": "板载单节锂电充电芯片（USB-C 5V 充电，约 500mA，保护由电池自带保护板承担）"
+      }
+    ]
+  }
+}

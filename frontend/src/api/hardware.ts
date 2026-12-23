@@ -287,6 +287,11 @@ export interface HardwareJobView {
     model?: string;
     usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number } | null;
     durationMs?: number;
+    review?: {
+      code: "MISSING_PARAMETER" | "UNSUPPORTED_FEATURE" | "EXTRACTION_MISMATCH" | "ELECTRICAL_CONFLICT";
+      inventory: { unresolved: string[] };
+      issues: string[];
+    };
     attempts?: import("./kicadPreview").KicadAttempt[];
     metrics?: {
       parts: number;

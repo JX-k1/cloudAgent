@@ -136,3 +136,22 @@ test("老简报没有 hardwareRequirement 时用收窄后的摘要", () => {
   assert.match(prompt, /2 层控制板硬件/);
   assert.match(prompt, /目标芯片\/模组：ESP32S3（芯片）/);
 });
+
+test("#67 完整正文后仍能传递板框、排除项和主控，不带软件约束", () => {
+  const brief = normalizeBrief({status:"confirmed", hardwareRequirement:"板".repeat(4000),
+    constraints:["2 层 PCB，板框不超过 100×100mm","不要按键和指示灯","云端部署数据库"],
+    recommendations:[{kind:"module",name:"JL-17T1",source:"catalog",required:true}]});
+  const prompt = hardwarePromptFromBrief(brief);
+  assert.match(prompt,/100×100mm/);
+  assert.match(prompt,/不要按键和指示灯/);
+  assert.match(prompt,/JL-17T1/);
+  assert.doesNotMatch(prompt,/数据库/);
+});
+
+test("历史板框仅从同一简报的唯一完整约束恢复", () => {
+  const brief = normalizeBrief({status:"confirmed",hardwareRequirement:"2 层 PCB，板框不超过 100×",
+    constraints:["2 层 PCB，板框不超过 100×100mm，面向小批量试产"]});
+  assert.match(hardwarePromptFromBrief(brief),/^2 层 PCB，板框不超过 100×100mm/);
+  brief.constraints.push("板框不超过 100×80mm");
+  assert.match(hardwarePromptFromBrief(brief),/100×\n/);
+});

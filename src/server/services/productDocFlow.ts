@@ -4,6 +4,7 @@
 // 远端执行器拿不到这份 JSON，只能猜命令。这里读本地 product.json，确定性生成
 // Markdown 协议文档 + 指令表 CSV，再走与固件分支一致的任务卡/SSE/产物登记流程。
 
+import { STOP_REASON, type ChatRun } from "./chatRuns";
 import { briefOutcome } from "./briefOutcome";
 import { randomUUID } from "node:crypto";
 
@@ -43,6 +44,7 @@ export function createDocTaskId(): string {
 }
 
 export interface ProductDocFlowParams {
+  run: ChatRun;
   res: any;
   write: (chunk: string) => void;
   end: () => void;
@@ -114,10 +116,10 @@ export async function runProductDocFlow(params: ProductDocFlowParams): Promise<v
   );
 
   const phasesEmitted: TaskPhaseEmit[] = [];
-  const controller = new AbortController();
+  const controller = params.run.controller;
   let timedOut = false;
   const timeout = setTimeout(() => {
-    if (timedOut) return;
+    if (timedOut || controller.signal.aborted) return;
     timedOut = true;
     controller.abort();
     log.warn({ taskId }, "协议文档任务超时");
@@ -139,7 +141,13 @@ export async function runProductDocFlow(params: ProductDocFlowParams): Promise<v
     detail: "文档需求：由本地智能体基于已生成的产品版本 JSON 输出文档（不重新生成固件）",
   });
 
-  void (async () => {
+  const done = getTaskStreams().get(taskId)?.donePromise;
+  const stop = () => {
+    if (!timedOut) failTaskStream(taskId, STOP_REASON);
+  };
+  if (controller.signal.aborted) stop();
+  else controller.signal.addEventListener("abort", stop, { once: true });
+  if (!controller.signal.aborted) void (async () => {
     try {
       pushPhaseToStream(taskId, {
         phase_name: "读取",
@@ -171,6 +179,7 @@ export async function runProductDocFlow(params: ProductDocFlowParams): Promise<v
       });
 
       const base = safeFileName(`${built.stats.productName}-串口通信协议`, "串口通信协议");
+      controller.signal.throwIfAborted();
       await upsertSoftwareArtifact({
         taskId,
         userId: params.userId,
@@ -181,6 +190,7 @@ export async function runProductDocFlow(params: ProductDocFlowParams): Promise<v
         sizeBytes: saved.markdown.sizeBytes,
         sha256: saved.markdown.sha256,
       }).catch((err) => log.warn({ taskId, err: textOf(err) }, "协议文档登记失败"));
+      controller.signal.throwIfAborted();
       await upsertSoftwareArtifact({
         taskId,
         userId: params.userId,
@@ -192,6 +202,7 @@ export async function runProductDocFlow(params: ProductDocFlowParams): Promise<v
         sha256: saved.csv.sha256,
       }).catch((err) => log.warn({ taskId, err: textOf(err) }, "指令表登记失败"));
 
+      controller.signal.throwIfAborted();
       const secret = String(params.config?.sf?.keyEncSecret ?? "");
       const docLink = secret
         ? `/api/software/docs/${taskId}/doc?token=${signDocDownload(secret, taskId, "doc")}`
@@ -222,14 +233,14 @@ export async function runProductDocFlow(params: ProductDocFlowParams): Promise<v
       ].join("\n");
       completeTaskStream(taskId, resultText);
     } catch (err) {
-      if (!timedOut) failTaskStream(taskId, `协议文档生成失败：${textOf(err)}`);
+      if (!timedOut && !controller.signal.aborted) failTaskStream(taskId, `协议文档生成失败：${textOf(err)}`);
     } finally {
       clearTimeout(timeout);
     }
   })();
 
-  const stream = getTaskStreams().get(taskId);
-  if (stream?.donePromise) await stream.donePromise;
+  await done;
+  controller.signal.removeEventListener("abort", stop);
 
   const task = await getTask(taskId);
   const finalStatus =

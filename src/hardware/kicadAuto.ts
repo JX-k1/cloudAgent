@@ -17,7 +17,7 @@ import {
   type KicadSpecResult,
 } from "./kicadSpec";
 import { planFunctionalBlocks } from "./kicadSpecPlan";
-import { HARDWARE_SCOPE_NOTE } from "./requirementScope";
+import { HARDWARE_SCOPE_NOTE, HARDWARE_PROMPT_LIMIT } from "./requirementScope";
 import type { HardwareTokenCall } from "./modelUsage";
 import {
   assertNotCancelled,
@@ -162,7 +162,7 @@ export function buildDegradedResult(
     attempts,
     error,
     degraded: true,
-    warning:
+    warning: preview.pendingReview ? "需求尚待确认，仅供诊断，禁止投板。"+preview.warnings.filter(w=>w.startsWith("待确认")).join("；") :
       `未通过工程检查（ERC ${m.ercErrors} / DRC ${m.drcErrors} / 未连接 ${m.unconnected}），` +
       `返回最佳一版：${m.board.width}×${m.board.height}、${m.parts} 器件。仅供诊断，禁止投板。`,
   };
@@ -231,21 +231,14 @@ async function reportAttempt(
 }
 
 /** 需求文本上限：generateKicadSpec 会拒绝超过 20k 字符的需求 */
-export const HARDWARE_REQUIREMENT_LIMIT = 20_000;
+export { HARDWARE_REQUIREMENT_LIMIT } from "./requirementScope";
 
-/**
- * 组装真正送给 spec 生成的需求：用户需求 + 范围说明，并保证总长不超过 20k。
- * 范围说明本身占 75 字符，所以用户可输入的上限是 19923；超出部分截断，
- * 避免"恰好写满 2 万字"时反而报「需求过长」。
- */
+/** 范围说明与正文共享模型输入预算，不能截去正文末尾的工程参数。 */
 export function composeHardwareRequirement(prompt: string): string {
-  const note = HARDWARE_SCOPE_NOTE;
-  const budget = Math.max(0, HARDWARE_REQUIREMENT_LIMIT - note.length - 2);
-  const base = String(prompt ?? "").trim().slice(0, budget);
-  return [base, note]
-    .filter(Boolean)
-    .join("\n\n")
-    .slice(0, HARDWARE_REQUIREMENT_LIMIT);
+  const base = String(prompt ?? "").trim();
+  const budget = HARDWARE_PROMPT_LIMIT;
+  if (base.length > budget) throw new Error("硬件需求过长，请整理到 " + budget + " 字以内后重试。");
+  return [base, HARDWARE_SCOPE_NOTE].filter(Boolean).join("\n\n");
 }
 
 export async function autoGenerateKicad(
@@ -293,6 +286,7 @@ export async function autoGenerateKicad(
     const plan = await planFunctionalBlocks(config, requirement, hooks?.signal,
       call => reportTokenUsage(hooks, call), undefined, hooks?.modelName);
     requirementIR = plan.ir;
+    for (const note of plan.ir.reviewPolicy?.notes ?? []) reportLog(hooks, note);
     hooks?.onRequirement?.(plan.ir);
     usage = addUsage(plan.usage, null);
   }

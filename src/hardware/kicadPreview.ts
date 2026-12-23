@@ -57,6 +57,7 @@ export interface KicadPreviewResult {
     drc: string;
   };
   warnings: string[];
+  pendingReview?: boolean;
 }
 
 const ID_RE = /^[a-f0-9-]{8,64}$/;
@@ -305,6 +306,10 @@ interface PreviewHooks {
   review?: (yaml: string, quality: Quality) => Promise<NonNullable<Quality["review"]>>;
 }
 
+export function allowProduction(checksPassed: boolean, policy?: RequirementIR["reviewPolicy"]) {
+  return checksPassed && !policy?.diagnosticOnly;
+}
+
 export async function generateKicadPreview(
   rawYaml: string,
   hooks?: PreviewHooks,
@@ -540,8 +545,10 @@ async function buildPreview(
     quality.notes.push({code: "LIMITS_UNVERIFIED", target: row.id,
       detail: (hasDoc ? "已摘录资料，" : "未取得匹配手册，") + "待核实供电范围、输入输出电平、额定电流、封装及推荐外围电路"});
   }
-  const passed = report.ok === true && passesChecks(quality);
-  if (passed && hooks?.review) {
+  const checksPassed = report.ok === true && passesChecks(quality);
+  const policy = hooks?.requirementIR?.reviewPolicy;
+  const passed = allowProduction(checksPassed, policy);
+  if (checksPassed && hooks?.review) {
     log("独立复核 · 对照需求、供电和布局证据");
     quality.review = await hooks.review(yaml, structuredClone(quality));
     assertNotCancelled(hooks.signal);
@@ -626,7 +633,15 @@ async function buildPreview(
   }
 
   await fs.writeFile(path.join(dir, "quality.json"), JSON.stringify(quality, null, 2), "utf8");
-  const projectEntries = [{ name: "quality.json", path: path.join(dir, "quality.json") }];
+  const accessories: { name: string; path: string }[] = [];
+  if (hooks?.requirementIR?.interfaces.microphone === "external2P") {
+    // Off-board items have no placement coordinates or PCB footprint.
+    const file = path.join(work, "accessories.csv");
+    await fs.writeFile(file, "\uFEFF配件,数量,安装方式,选型备注\r\n外接咪头,1,接板上 2P 咪头座,按目标通道核对偏置、极性和插头规格\r\n", "utf8");
+    accessories.push({name: "accessories.csv", path: file});
+    log("板上安装 2P 咪头座，外接咪头已单列在 accessories.csv");
+  }
+  const projectEntries = [...accessories, { name: "quality.json", path: path.join(dir, "quality.json") }];
   for (const file of await fs.readdir(work, { recursive: true, withFileTypes: true })) {
     if (!file.isFile() || !/\.kicad_(pro|sch|pcb|prl|dru)$/.test(file.name)) continue;
     const source = path.join(file.parentPath, file.name);
@@ -649,6 +664,7 @@ async function buildPreview(
   await zipFiles(path.join(dir, "project.zip"), projectEntries);
   if (passed) await zipFiles(path.join(dir, "gerber.zip"), [
     ...gerberFiles.map((name) => ({ name: `gerber/${name}`, path: path.join(gerberDir, name) })),
+    ...accessories,
     { name: "bom.csv", path: bomPath },
     { name: "positions.csv", path: positionsPath },
   ]);
@@ -662,6 +678,7 @@ async function buildPreview(
     title: nameMatch?.[1]?.trim() || "KiCad Preview",
     createdAt: new Date().toISOString(),
     ok: passed,
+    ...(policy?.diagnosticOnly ? {pendingReview:true} : {}),
     quality,
     metrics: {
       parts: Number(stats.parts ?? 0),
@@ -685,6 +702,7 @@ async function buildPreview(
     },
     warnings: [
       ...(!passed ? ["仅供诊断，禁止投板"] : []),
+      ...(policy?.notes ?? []),
       ...quality.issues.map(i => i.target + " " + i.detail),
       ...lint.map(i => i.message),
     ],
@@ -708,10 +726,10 @@ export async function getKicadPreview(id: string): Promise<KicadPreviewResult> {
   const matches = ir?.version === 2
     ? item.quality?.acceptance?.snapshot === snapshotId(ir)
     : !item.quality?.acceptance;
-  if (!matches || !canArchivePreview(item, yaml)) {
+  if (!matches || !allowProduction(canArchivePreview(item, yaml), ir?.reviewPolicy)) {
     item.ok = false;
     item.files.gerber = "";
-    if (!item.quality?.build || item.quality.status === "review") {
+    if (!item.quality?.build || (item.quality.status === "review" && !(matches && ir?.reviewPolicy?.diagnosticOnly))) {
       item.warnings = ["历史工程未通过当前版本的质量核验，需重新生成"];
       delete item.quality;
     }

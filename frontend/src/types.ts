@@ -429,6 +429,7 @@ export interface BriefCapabilityGap {
 export type RequirementVoiceMode = "offline" | "online" | "hybrid" | "not_voice";
 
 export interface RequirementBrief {
+  hardwareConfirmedFirst?: boolean;
   id: string;
   status: RequirementBriefStatus;
   summary: string;

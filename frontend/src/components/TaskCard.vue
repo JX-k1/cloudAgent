@@ -51,6 +51,7 @@ watch(
 );
 
 const statusText = computed(() => {
+  if (props.result === "用户已停止执行") return "已停止";
   switch (props.status) {
     case "pending":
       return "准备中";
@@ -247,6 +248,7 @@ const resultParts = computed(() => {
 });
 
 const resultLabel = computed(() => {
+  if (props.result === "用户已停止执行") return "停止说明";
   if (props.status === "completed") return "执行结果";
   if (props.status === "timeout") return "超时说明";
   return "失败原因";

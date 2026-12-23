@@ -18,6 +18,8 @@ import { resolveModelConfigForUser } from "../db/modelConfigs";
 import { getProduct, isProductArchived } from "../db/products";
 import type { RequirementBrief } from "../server/services/requirementBrief";
 import {
+  HARDWARE_PROMPT_LIMIT,
+  hardwareConstraints,
   hasSoftwareDeliverable,
   isHardwareScopeClean,
   stripSoftwareDeliverables,
@@ -93,12 +95,21 @@ export function hardwarePromptFromBrief(brief: RequirementBrief): string {
   );
   // 硬件卡片只吃硬件范围：优先用模型给出的 hardwareRequirement；
   // 老简报没有该字段时，对摘要做一次确定性的软件产物剥离。
-  const requirement =
+  let requirement =
     (brief.hardwareRequirement || "").trim() ||
     stripSoftwareDeliverables(brief.summary || brief.userMessage);
-  // 生成链路是 KiCad design.yaml，提示词只保留需求与目标芯片。
+  // 历史简报可能在尺寸分隔符处截断。只采用同一简报中唯一、完整的原文尺寸。
+  const partial = requirement.match(/板框不超过\s*\d+(?:\.\d+)?\s*[×xX*]$/)?.[0];
+  if (partial) {
+    const matches = new Set((brief.constraints ?? []).flatMap(item =>
+      item.match(/板框不超过\s*\d+(?:\.\d+)?\s*[×xX*]\s*\d+(?:\.\d+)?\s*(?:mm|毫米)/gi) ?? []));
+    const [full] = matches;
+    if (matches.size === 1 && full.startsWith(partial)) requirement += full.slice(partial.length);
+  }
+  const constraints = hardwareConstraints(brief.constraints ?? [], requirement);
   return [
-    requirement ? `${requirement}` : "",
+    requirement,
+    ...constraints.map(text => "硬件约束：" + text),
     targetChips.length
       ? `目标芯片/模组：${targetChips
           .map((item) => `${item.name}（${item.kind === "chip" ? "芯片" : "模组"}）`)
@@ -106,8 +117,7 @@ export function hardwarePromptFromBrief(brief: RequirementBrief): string {
       : "",
   ]
     .filter(Boolean)
-    .join("\n")
-    .slice(0, 4000);
+    .join("\n");
 }
 
 function isLegacyProjectPrompt(value: string): boolean {
@@ -277,7 +287,10 @@ export async function startHardwareDesignFromBrief(input: {
   // 硬件生成只使用用户需求（摘要/目标/约束/目标芯片），
   // 不再拼接最近对话补充、执行计划和交付物，避免提示词过长和跑偏。
   const recent = await getMessages(input.conversationId).catch(() => []);
-  const prompt = hardwarePromptFromBrief(brief).slice(0, 6000);
+  const prompt = hardwarePromptFromBrief(brief);
+  const limit = getHardwareSettingsSync().requirementMaxChars;
+  if ((brief.hardwareRequirement?.length ?? 0) > limit || prompt.length > HARDWARE_PROMPT_LIMIT)
+    throw new HardwareChatError(400, "硬件需求过长，请整理后重试。正文上限 " + limit + " 字，含范围说明合计上限 20000 字。");
 
   let project =
     (await findHardwareProjectByBrief(input.userId, brief.id)) ||
@@ -358,7 +371,8 @@ export async function enqueueHardwareRevise(input: {
   /** 显式指定的模型标识；不传则用用户的硬件设计模型 / 管理员默认 */
   model?: string | null;
 }): Promise<{ jobId: number }> {
-  const instruction = input.instruction.trim().slice(0, 2000);
+  const instruction = input.instruction.trim();
+  if (instruction.length > 2000) throw new HardwareChatError(400, "修改要求超过 2000 字，请整理后重试");
   if (!instruction) throw new HardwareChatError(400, "缺少修改要求");
 
   const basePrompt = await resolveHardwareProjectPrompt(input.project);

@@ -25,6 +25,7 @@ import { MAX_ATTACHMENTS, useChatAttachments } from "@/composables/useChatAttach
 import { useChatScroll } from "@/composables/useChatScroll";
 import { previousBriefIntros } from "@/utils/brief";
 import { useVoicePreference } from "@/composables/useVoicePreference";
+import { stopConversation } from "@/api/conversations";
 import { errMsg } from "@/api/client";
 import {
   saveProductDraft,
@@ -115,7 +116,6 @@ const activeProductId = computed(
 async function startHardwareInChat(
   brief: RequirementBrief,
   force = false,
-  options: { concurrentWithSoftware?: boolean } = {},
 ): Promise<number | null> {
   if (readOnly.value) {
     showToast("产品已归档，仅支持查看，不能新增硬件设计");
@@ -125,7 +125,8 @@ async function startHardwareInChat(
     showToast("管理后台已关闭「对话中的硬件生成」，可在 硬件工作台 → 运行配置 开启");
     return null;
   }
-  if (startingHardware.value) return null;
+  if (startingHardware.value || isStopping.value) return null;
+  const version = stopVersion;
   if (!activeProductId.value) {
     showToast("当前对话未关联产品，无法进行硬件设计");
     return null;
@@ -135,12 +136,11 @@ async function startHardwareInChat(
     showToast("请先在对话里确认需求，再开始硬件设计");
     return null;
   }
-  // 必须在等待硬件启动接口前拿到本轮助手占位：软件任务帧可能先到或后到，
-  // 用它作为锚点才能把硬件卡片稳定地放到软件「正在思考」上方。
-  const before = options.concurrentWithSoftware ? chat.streamingMsg : null;
+  const before = chat.streamingMsg;
   startingHardware.value = true;
   try {
     const result = await startHardwareChatDesign(convId, brief.id, { force });
+    if (version !== stopVersion || conversations.currentId !== convId) return null;
     chat.upsertHardware(
       result.project.id,
       result.project.name,
@@ -229,6 +229,7 @@ async function continueHardwareDesign() {
 async function retryRecoveredSoftware() {
   const recovery = softwareRecovery.value;
   if (!recovery || retryingSoftware.value || chat.streaming || voiceDialog.value) return;
+  const version = stopVersion;
   retryingSoftware.value = true;
   try {
     const gate = await collectVoicePreference(recovery.brief);
@@ -238,6 +239,7 @@ async function retryRecoveredSoftware() {
       conversations.currentId,
       gate.voice,
     );
+    if (version !== stopVersion) return;
     if (outcome.taskStarted && !outcome.failed) {
       softwareRecovery.value = null;
       showToast("已重新提交软件任务");
@@ -319,6 +321,40 @@ const toastText = ref("");
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
 const readOnly = computed(() => product.value?.status === "archived");
+const activeHardware = ref(new Set<number>());
+const stopping = ref(new Set<number>());
+let stopVersion = 0;
+const isStopping = computed(() => stopping.value.has(conversations.currentId ?? 0));
+const canStop = computed(() => conversations.currentId && (
+  chat.streaming || hasRunningTask.value || startingHardware.value || activeHardware.value.size || isStopping.value
+));
+
+function hardwareActivity(id: number, running: boolean) {
+  if (running) activeHardware.value.add(id);
+  else activeHardware.value.delete(id);
+}
+
+async function stopExecution() {
+  const id = conversations.currentId;
+  if (!id || isStopping.value) return;
+  stopping.value.add(id);
+  stopVersion++;
+  try {
+    const result = await stopConversation(id);
+    if (result.ok) chat.finishStoppedConversation(id);
+    if (disposed || conversations.currentId !== id) return;
+    if (result.ok) activeHardware.value.clear();
+    softwareRecovery.value = null;
+    showToast(result.ok ? "已停止当前对话执行" : result.errors.join("；"));
+    await chat.loadMessages(id);
+    if (conversations.currentId === id) await attachRunning();
+  } catch (err) {
+    if (conversations.currentId === id) showToast(errMsg(err));
+  } finally {
+    stopping.value.delete(id);
+  }
+}
+
 const hasRunningTask = computed(() => chat.runningTaskIds().length > 0);
 /** 当前产品是否允许在对话里创建硬件设计 */
 const canUseHardware = computed(() => {
@@ -340,6 +376,7 @@ const canSend = computed(
   () =>
     !readOnly.value &&
     !chat.streaming &&
+    !isStopping.value &&
     !startingDraft.value &&
     uploadingCount.value === 0 &&
     (input.value.trim().length > 0 || readyAttachments.value.length > 0),
@@ -347,6 +384,26 @@ const canSend = computed(
 
 /** 空助手气泡的阶段提示：需求简报由服务端单独生成，耗时会明显长于普通回答 */
 const waitingSeconds = ref(0);
+// 仅在原连接已断开、服务端仍在生成简报时补查。切换会话或离开页面即停止。
+watch(() => chat.recoveringBriefId === conversations.currentId ? chat.recoveringBriefId : null, (id, _, cleanup) => {
+  if (!id) return;
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout>;
+  const refresh = async () => {
+    if (stopped || conversations.currentId !== id) return;
+    try {
+      await chat.loadMessages(id);
+    } catch {
+      // 网络短暂中断时继续等待下一次刷新。
+    }
+    if (!stopped && chat.recoveringBriefId === id) timer = setTimeout(refresh, 3000);
+  };
+  timer = setTimeout(refresh, 3000);
+  cleanup(() => {
+    stopped = true;
+    clearTimeout(timer);
+  });
+}, { immediate: true });
 watch(() => chat.streaming && !!chat.streamingMsg && !chat.streamingMsg.content, (waiting, _, cleanup) => {
   waitingSeconds.value = 0;
   if (!waiting) return;
@@ -443,6 +500,7 @@ function phasesOf(item: { taskId: string; phases: TaskPhase[] }): TaskPhase[] {
 
 async function loadConversation(id?: number) {
   if (id) await conversations.select(id);
+  if (disposed) return;
   await chat.loadMessages(conversations.currentId!);
   await attachRunning();
   restoreSoftwareRecovery();
@@ -590,6 +648,7 @@ async function bootstrap() {
       : null;
 
   const active = await conversations.load();
+  if (disposed) return;
   const queryConv = conversationFilter
     ? conversations.list.find((c) => c.id === conversationFilter)
     : null;
@@ -689,67 +748,51 @@ async function refreshAfterConfirm() {
   if (activeProductId.value) await loadProduct(activeProductId.value);
 }
 
-async function confirmBrief(brief: RequirementBrief) {
-  if (chat.streaming || readOnly.value || voiceDialog.value) return;
-  // 管理后台关闭「对话中的硬件生成」后，即使简报里有硬件范围也只确认软件任务
-  const hasHardware =
-    conversationHardwareEnabled.value &&
-    brief.feasibility?.softwareOnly === false;
+async function confirmBrief(brief: RequirementBrief, mode: "software" | "hardware") {
+  if (chat.streaming || isStopping.value || readOnly.value || voiceDialog.value) return;
+  const version = stopVersion;
   stickToBottom.value = true;
-
-  if (!hasHardware) {
-    const gate = await collectVoicePreference(brief);
-    if (!gate.proceed) return;
+  if (mode === "hardware") {
+    if (!conversationHardwareEnabled.value || startingHardware.value) return;
+    if (!activeProductId.value) {
+      showToast("当前对话缺少产品信息，无法开始硬件设计，请从产品空间重新发起对话");
+      return;
+    }
     lockBrief(brief.id);
+    try {
+      const outcome = await chat.confirmBrief(brief.id, conversations.currentId, "hardware");
+      if (version !== stopVersion) return;
+      if (!outcome.failed) await startHardwareInChat(brief);
+      else showToast(outcome.error || "硬件设计确认失败，请重试");
+    } finally {
+      lockedBriefIds.value.delete(brief.id);
+    }
+    await refreshAfterConfirm();
+    return;
+  }
+
+  const gate = await collectVoicePreference(brief);
+  if (!gate.proceed) return;
+  lockBrief(brief.id);
+  try {
     const outcome = await chat.confirmBrief(
       brief.id,
       conversations.currentId,
-      undefined,
+      "software",
       undefined,
       { voice: gate.voice },
     );
     await refreshAfterConfirm();
-    if (outcome.failed) handleSoftwareFailure(brief, outcome, null);
-    return;
+    if (version === stopVersion && outcome.failed) handleSoftwareFailure(brief, outcome, null);
+  } finally {
+    lockedBriefIds.value.delete(brief.id);
   }
+}
 
-  if (!activeProductId.value) {
-    showToast("当前对话缺少产品信息，无法开始硬件设计，请从产品空间重新发起对话");
-    return;
-  }
-
-  // 纯硬件需求：只确认简报并生成硬件，不创建软件任务
-  if (
-    conversationHardwareEnabled.value &&
-    brief.feasibility?.hardwareOnly === true
-  ) {
-    lockBrief(brief.id);
-    await chat.confirmBrief(brief.id, conversations.currentId, "hardware");
-    await startHardwareInChat(brief);
-    await refreshAfterConfirm();
-    return;
-  }
-
-  // 软硬结合：软件任务走原有执行器，硬件在对话里异步生成
-  const gate = await collectVoicePreference(brief);
-  if (!gate.proceed) return;
-  lockBrief(brief.id);
-  let hardwareStart: Promise<number | null> | null = null;
-  const outcome = await chat.confirmBrief(
-    brief.id,
-    conversations.currentId,
-    "software",
-    () => {
-      // 不强制重生成：已有硬件版本时复用，避免重复烧 token
-      hardwareStart = startHardwareInChat(brief, false, { concurrentWithSoftware: true });
-    },
-    { voice: gate.voice },
-  );
-  const hardwareProjectId = hardwareStart ? await hardwareStart : null;
-  await refreshAfterConfirm();
-  if (outcome.failed) {
-    handleSoftwareFailure(brief, outcome, hardwareProjectId);
-  }
+function supplementHardware(name: string, questions: string[]) {
+  const lines = questions.map((q, i) => (i + 1) + ". " + q + "\n答：");
+  pickRecommendation([input.value.trimEnd(), "补充《" + name + "》的硬件需求", ...lines].filter(Boolean).join("\n"));
+  nextTick(focusBriefInput);
 }
 
 function focusBriefInput() {
@@ -789,6 +832,7 @@ async function submitBriefAnswers(answers: RequirementBriefAnswer[]) {
 }
 
 async function sendMessage() {
+  if (isStopping.value) return;
   if (readOnly.value) {
     showToast("产品已归档，仅支持查看，不能继续对话");
     return;
@@ -815,9 +859,12 @@ async function sendMessage() {
 
   input.value = "";
   clearDrafts();
-  await chat.send(msg, () => conversations.currentId, attachments);
+  const sentTo = conversations.currentId;
+  await chat.send(msg, () => sentTo, attachments);
+  if (disposed || conversations.currentId !== sentTo) return;
   await conversations.load();
-  if (conversations.currentId) await chat.loadMessages(conversations.currentId);
+  if (disposed || conversations.currentId !== sentTo) return;
+  if (sentTo) await chat.loadMessages(sentTo);
   if (activeProductId.value) await loadProduct(activeProductId.value);
   await attachRunning();
   syncChatRoute();
@@ -944,7 +991,8 @@ onBeforeUnmount(() => {
                 :hardware-enabled="conversationHardwareEnabled"
                 :busy="chat.streaming || hasRunningTask || cancellingBrief || readOnly"
                 :locked="lockedBriefIds.has(item.brief.id)"
-                @confirm="confirmBrief(item.brief)"
+                :hardware-busy="startingHardware || cancellingBrief || readOnly || (lockedBriefIds.has(item.brief.id) && item.brief.hardwareConfirmedFirst)"
+                @confirm="confirmBrief(item.brief, $event)"
                 @design="startHardwareInChat(item.brief)"
                 @supplement="focusBriefInput"
                 @cancel="cancelBrief(item.brief.id)"
@@ -952,12 +1000,14 @@ onBeforeUnmount(() => {
               />
               <HardwareChatCard
                 v-else-if="item.kind === 'hardware'"
-                :key="`hardware-${item.projectId}`"
+                :key="`hardware-${item.projectId}-${item.jobId ?? 0}`"
                 :project-id="item.projectId"
                 :name="item.name"
                 :job-id="item.jobId"
+                @activity="hardwareActivity"
                 @completed="onHardwareCompleted"
                 @failed="onHardwareFailed"
+                @supplement="supplementHardware"
               />
               <TaskCard
                 v-else-if="item.kind === 'task'"
@@ -1102,7 +1152,20 @@ onBeforeUnmount(() => {
                   compact
                 />
               </div>
-              <button id="send-btn" :disabled="!canSend" @click="sendMessage">
+              <button
+                v-if="canStop"
+                class="stop-execution"
+                type="button"
+                title="停止当前对话及关联的软件、硬件任务"
+                :disabled="isStopping"
+                @click="stopExecution"
+              >
+                <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                  <rect x="1" y="1" width="12" height="12" rx="2" fill="currentColor" />
+                </svg>
+                <!-- {{ isStopping ? "停止中…" : "停止" }} -->
+              </button>
+              <button v-if="!chat.streaming && !isStopping" id="send-btn" :disabled="!canSend" @click="sendMessage">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <line x1="12" y1="19" x2="12" y2="5"></line>
                   <polyline points="5 12 12 5 19 12"></polyline>

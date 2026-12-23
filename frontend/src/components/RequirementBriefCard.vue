@@ -9,6 +9,7 @@ import type {
 const props = defineProps<{
   brief: RequirementBrief;
   busy?: boolean;
+  hardwareBusy?: boolean;
   /** 用户已点击“确认并开始”，后端状态回写前先锁定操作 */
   locked?: boolean;
   /** 管理后台是否允许在对话里生成硬件；false 时卡片只按软件范围展示 */
@@ -16,7 +17,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  confirm: [];
+  confirm: [mode: "software" | "hardware"];
   supplement: [];
   cancel: [];
   design: [];
@@ -147,21 +148,6 @@ function recommendationKindLabel(kind: string): string {
   if (kind === "template") return "产品模板";
   if (kind === "component") return "物料";
   return "配置";
-}
-
-function submitRecommended() {
-  const next: Record<string, string> = {};
-  for (const question of questions.value) {
-    next[question.id] = recommendedValue(question);
-  }
-  selections.value = next;
-  emit(
-    "answers",
-    questions.value.map((question) => ({
-      question: question.question,
-      answer: answerText(question),
-    })),
-  );
 }
 </script>
 
@@ -318,7 +304,7 @@ function submitRecommended() {
       </details>
 
       <footer class="brief-foot">
-        <span class="brief-hint">不知道怎么选？直接用推荐方案即可。</span>
+        <span class="brief-hint">{{ isLastQuestion ? "确认选择后即可生成计划。" : "保留已选答案，其余问题按推荐选项生成计划。" }}</span>
         <div class="brief-actions">
           <button
             class="brief-btn brief-btn-cancel"
@@ -337,12 +323,13 @@ function submitRecommended() {
             自己补充
           </button>
           <button
+            v-if="!isLastQuestion"
             class="brief-btn brief-btn-primary"
             type="button"
             :disabled="busy"
-            @click="submitRecommended"
+            @click="submitAnswers"
           >
-            全部用推荐
+            后续选项用推荐
           </button>
         </div>
       </footer>
@@ -431,15 +418,18 @@ function submitRecommended() {
               确认后会直接在对话中生成硬件设计，不创建软件任务。
             </span>
             <span v-else-if="hasHardware" class="brief-hint">
-              确认后会同时开始软件任务，并在对话中自动生成硬件设计。
+              软件和硬件可分别启动，先做哪一项都可以。
             </span>
             <span v-else class="brief-hint">
               确认后才会开始执行，不会自动创建任务。
             </span>
           </template>
           <template v-else-if="brief.status === 'confirmed'">
-            <span v-if="hardwareOnly" class="brief-hint">
-              硬件设计已开始，下方硬件卡片会实时更新。
+            <span v-if="brief.hardwareConfirmedFirst && !hardwareOnly" class="brief-hint">
+              已确认硬件设计，软件任务尚未启动。
+            </span>
+            <span v-else-if="hardwareOnly" class="brief-hint">
+              已确认硬件设计，请查看下方硬件卡片。
             </span>
             <span v-else-if="hasHardware" class="brief-hint">
               软件部分已提交执行，可继续在对话中推进硬件设计。
@@ -469,42 +459,46 @@ function submitRecommended() {
             继续调整
           </button>
           <button
+            v-if="!hardwareOnly"
             class="brief-btn brief-btn-primary"
             type="button"
             :disabled="busy"
-            :title="hardwareSuppressed
-              ? '管理后台已关闭对话中的硬件生成，确认后只执行软件部分'
-              : hardwareOnly
-                ? '确认后直接在对话中生成硬件设计，不创建软件任务'
-                : hasHardware
-                  ? '同时开始软件任务，并在对话中生成硬件设计'
-                  : '确认计划并开始执行'"
-            @click="emit('confirm')"
+            @click="emit('confirm', 'software')"
           >
-            {{
-              hardwareSuppressed
-                ? "确认并开始（仅软件）"
-                : hardwareOnly
-                  ? "确认并开始硬件设计"
-                  : hasHardware
-                    ? "确认并开始（软件 + 硬件）"
-                    : "确认并开始"
-            }}
+            {{ hasHardware ? "开始软件开发" : hardwareSuppressed ? "确认并开始（仅软件）" : "确认并开始" }}
+          </button>
+          <button
+            v-if="hasHardware"
+            class="brief-btn brief-btn-primary"
+            type="button"
+            :disabled="busy || hardwareBusy"
+            @click="emit('confirm', 'hardware')"
+          >
+            {{ hardwareOnly ? "确认并开始硬件设计" : "开始硬件设计" }}
           </button>
         </div>
 
         <div
-          v-else-if="brief.status === 'confirmed' && hasHardware"
+          v-else-if="brief.status === 'confirmed' && (hasHardware || brief.hardwareConfirmedFirst)"
           class="brief-actions"
         >
           <button
+            v-if="brief.hardwareConfirmedFirst && !hardwareOnly"
             class="brief-btn brief-btn-primary"
             type="button"
             :disabled="busy"
-            title="在对话里继续生成或调整硬件设计"
+            @click="emit('confirm', 'software')"
+          >
+            开始软件开发
+          </button>
+          <button
+            v-if="hasHardware"
+            class="brief-btn brief-btn-primary"
+            type="button"
+            :disabled="hardwareBusy"
             @click="emit('design')"
           >
-            {{ busy ? (hardwareOnly ? "生成中…" : "软件执行中…") : "继续在对话中设计硬件" }}
+            {{ hardwareOnly || brief.hardwareConfirmedFirst ? "继续硬件设计" : "开始硬件设计" }}
           </button>
         </div>
       </footer>
@@ -1038,6 +1032,7 @@ function submitRecommended() {
 
 .brief-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -1059,6 +1054,8 @@ function submitRecommended() {
 }
 
 .brief-actions {
+  max-width: 100%;
+  margin-left: auto;
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;

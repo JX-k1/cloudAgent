@@ -22,11 +22,11 @@ import {
   normalizeSpecAgentDeadlineSeconds,
 } from "../src/db/hardwareSettings";
 import { spreadEnvFromSettings } from "../src/hardware/kicadPreview";
-import { truncateHardwareRequirement } from "../src/server/services/requirementBrief";
+import { normalizeBrief } from "../src/server/services/requirementBrief";
 
-test("硬件需求字段长度默认 600，范围 100–4000", () => {
-  assert.equal(DEFAULT_REQUIREMENT_MAX_CHARS, 600);
-  assert.equal(normalizeRequirementMaxChars(undefined), 600);
+test("硬件需求字段长度默认 4000，范围 100–4000", () => {
+  assert.equal(DEFAULT_REQUIREMENT_MAX_CHARS, 4000);
+  assert.equal(normalizeRequirementMaxChars(undefined), 4000);
   assert.equal(normalizeRequirementMaxChars(10), MIN_REQUIREMENT_MAX_CHARS);
   assert.equal(normalizeRequirementMaxChars(99999), MAX_REQUIREMENT_MAX_CHARS);
 });
@@ -39,16 +39,9 @@ test("工具循环时间上限默认 600 秒，范围 120–1800", () => {
   assert.equal(normalizeSpecAgentDeadlineSeconds("900"), 900);
 });
 
-test("硬件需求按配置的长度截断", () => {
-  const long = "板".repeat(2000);
-  assert.equal(truncateHardwareRequirement(long).length, DEFAULT_REQUIREMENT_MAX_CHARS);
-  assert.equal(truncateHardwareRequirement(long, 1000).length, 1000);
-  assert.equal(truncateHardwareRequirement(long, 4000).length, 2000);
-});
-
 test("放宽长度后仍会剥离软件产物", () => {
   const text = "2 层板，板框 50×50，USB-C 供电；交付固件、Web 控制端与源码";
-  const value = truncateHardwareRequirement(text, 1000);
+  const value = normalizeBrief({ hardwareRequirement: text }).hardwareRequirement!;
   assert.match(value, /2 层板/);
   assert.ok(!/固件|Web\s*控制端|源码/.test(value), value);
 });

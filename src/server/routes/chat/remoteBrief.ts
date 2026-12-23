@@ -1,3 +1,4 @@
+import { STOP_REASON, type ChatRun } from "../../services/chatRuns";
 import { briefOutcome } from "../../services/briefOutcome";
 import { addMessage, updateMessage, createTask, updateTaskStatus, getTask } from "../../../db";
 import { invalidateMessages, invalidateConversationList } from "../../../redis";
@@ -15,6 +16,7 @@ import { syncBriefMessage, openChatStream, type ChatContext } from "./shared";
 const log = createChildLogger("chat");
 
 interface RemoteBriefInput extends ReturnType<typeof openChatStream> {
+  run: ChatRun;
   res: ChatContext["res"];
   session: Session;
   brief: RequirementBrief;
@@ -26,7 +28,7 @@ interface RemoteBriefInput extends ReturnType<typeof openChatStream> {
 }
 
 export async function runRemoteBrief({
-  res, session, brief, briefId, convId, productId, taskContent, config, safeWrite, safeEnd,
+  run, res, session, brief, briefId, convId, productId, taskContent, config, safeWrite, safeEnd,
 }: RemoteBriefInput) {
   // SF 的链路映射表对 tasks 有外键：必须先落 tasks 行再派发，否则 poller 看不到任务。
   const sfTaskId = createExecutorTaskId("sf");
@@ -42,6 +44,10 @@ export async function runRemoteBrief({
     log.error({ convId, taskId: sfTaskId, err: err instanceof Error ? err.message : err }, "SF 任务行预建失败");
   });
 
+  if (run.signal.aborted) {
+    if (created) await updateTaskStatus(sfTaskId, "failed", STOP_REASON);
+    run.signal.throwIfAborted();
+  }
   const dispatched = created ? await startRemoteTask({
     localTaskId: sfTaskId,
     taskName: brief.taskName,
@@ -100,6 +106,7 @@ export async function runRemoteBrief({
     pushPhaseToStream(tid, phase);
   }
 
+  run.taskReady();
   const stream = getTaskStreams().get(tid);
   if (stream?.donePromise) await stream.donePromise;
   const task = await getTask(tid);

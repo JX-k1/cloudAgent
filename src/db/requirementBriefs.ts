@@ -1,5 +1,5 @@
 import { randomUUID } from "crypto";
-import type { RowDataPacket } from "mysql2";
+import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { getPool } from "./connection";
 import {
   normalizeBrief,
@@ -117,6 +117,7 @@ function rowToRecord(row: RowDataPacket): RequirementBriefRecord {
   const brief = normalizeBrief({
     id: row.id,
     status: row.status,
+    hardwareConfirmedFirst: row.execution_status === "hardware_confirmed",
     summary: row.summary,
     hardwareRequirement: row.hardware_requirement,
     softwareRequirement: row.software_requirement,
@@ -551,19 +552,20 @@ export async function setRequirementBriefStatus(
   status: RequirementBriefStatus,
   actor: "user" | "system" = "system",
   eventType = "status_changed",
+  expectedVersion?: number,
 ): Promise<RequirementBriefRecord | null> {
   const current = await getRequirementBrief(id);
   if (!current) return null;
   const version = current.version + 1;
-  await getPool().execute(
-    "UPDATE requirement_briefs SET status = ?, version = ?, confirmed_at = ? WHERE id = ?",
-    [
-      status,
-      version,
-      status === "confirmed" ? new Date() : null,
-      id,
-    ],
+  // 先确认硬件时保留一次软件启动机会；版本检查防止重复提交。
+  const [result] = await getPool().execute<ResultSetHeader>(
+    `UPDATE requirement_briefs SET status = ?, version = ?, confirmed_at = ?,
+       execution_status = CASE WHEN ? = 'hardware' THEN 'hardware_confirmed'
+         WHEN execution_status = 'hardware_confirmed' THEN NULL ELSE execution_status END
+     WHERE id = ? AND version = ?`,
+    [status, version, status === "confirmed" ? new Date() : null, eventType, id, expectedVersion ?? current.version],
   );
+  if (!result.affectedRows) return null;
   await insertEvent(
     id,
     current.conversationId,

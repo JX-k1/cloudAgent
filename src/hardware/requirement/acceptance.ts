@@ -166,7 +166,7 @@ export function evaluateAcceptance(ir: RequirementIR, built: BuiltDesign): Accep
     speaker2P:false, uart4P:false, microphone:"unspecified" as const};
   const interfaces = [
     ["microphone", !!f.microphone, {microphone:spec.microphone, channel:spec.channel}],
-    ["speaker", spec.speaker2P, {speaker2P:spec.speaker2P}],
+    ["speaker", spec.speaker2P || !!spec.speakerOutput, {speaker2P:spec.speaker2P, speakerOutput:spec.speakerOutput}],
     ["uart4P", spec.uart4P, {uart4P:spec.uart4P}],
     ["display", !!spec.display, {display:spec.display}],
   ] as const;

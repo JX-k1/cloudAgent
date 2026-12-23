@@ -186,6 +186,7 @@ export interface LiveClientOptions {
   token?: string | null;
   /** 单次请求超时（秒），对齐 Python 版的 ``timeout=120.0``。 */
   timeout?: number;
+  signal?: AbortSignal;
   /** 为 true 时在进程级关闭 TLS 证书校验（仅自签证书环境使用，见文件头注释）。 */
   insecure?: boolean;
 }
@@ -195,6 +196,7 @@ export class LiveClient {
   token: string | null;
   /** 单次请求超时（秒）。 */
   timeout: number;
+  private readonly signal?: AbortSignal;
   /** ``login()`` 之后填充。 */
   userId: any = null;
   /** ``login()`` 之后填充。 */
@@ -205,6 +207,7 @@ export class LiveClient {
     this.base = (opts.base ?? DEFAULT_BASE).replace(/\/+$/, "");
     this.token = opts.token ?? null;
     this.timeout = opts.timeout ?? 120.0;
+    this.signal = opts.signal;
 
     if (opts.insecure) {
       // ⚠️ 警告：这会在**整个进程**关闭 TLS 证书校验（Node 的全局 fetch/undici
@@ -257,6 +260,10 @@ export class LiveClient {
     // Python 的 timeout 是 socket 级超时；这里用整请求超时，语义足够接近。
     if (this.timeout > 0) {
       init.signal = AbortSignal.timeout(Math.round(this.timeout * 1000));
+    }
+
+    if (this.signal) {
+      init.signal = init.signal ? AbortSignal.any([this.signal, init.signal]) : this.signal;
     }
 
     // 连接失败/超时时 fetch 会直接 reject（相当于 Python 版的 urllib.error.URLError），

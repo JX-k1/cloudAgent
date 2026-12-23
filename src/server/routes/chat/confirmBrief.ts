@@ -24,6 +24,7 @@ import {
   openChatStream,
   type ChatContext,
 } from "./shared";
+import { STOP_REASON, type ChatRun } from "../../services/chatRuns";
 import { runRemoteBrief } from "./remoteBrief";
 
 const log = createChildLogger("chat");
@@ -32,6 +33,7 @@ export async function handleConfirmBrief(
   { req, res, session }: ChatContext,
   getChatConfig: () => AppConfig,
   retry: boolean,
+  run: ChatRun,
 ) {
   const briefId = String(req.body?.briefId || "").trim();
   const convId = session.conversationId;
@@ -45,8 +47,10 @@ export async function handleConfirmBrief(
   }
 
   const { safeWrite, safeEnd } = openChatStream(res);
+  let softwareConfirmed = false;
 
   try {
+    run.signal.throwIfAborted();
     const config = getChatConfig();
     const conversation = await getConversation(session.userId, convId);
     if (!conversation) {
@@ -63,6 +67,11 @@ export async function handleConfirmBrief(
       return;
     }
     let brief = record.brief;
+    const softwareAfterHardware =
+      record.status === "confirmed" &&
+      record.executionStatus === "hardware_confirmed" &&
+      req.body?.mode === "software" &&
+      !brief.feasibility?.hardwareOnly;
     if (retry) {
       const canRetry =
         record.status === "awaiting_confirmation" ||
@@ -91,7 +100,7 @@ export async function handleConfirmBrief(
         safeEnd();
         return;
       }
-    } else if (brief.status !== "awaiting_confirmation" || brief.questions.length) {
+    } else if ((!softwareAfterHardware && brief.status !== "awaiting_confirmation") || brief.questions.length) {
       safeWrite(`data: ${JSON.stringify({ error: "需求还没有澄清完成，请先补充关键信息" })}\n\n`);
       safeWrite("data: [DONE]\n\n");
       safeEnd();
@@ -120,7 +129,7 @@ export async function handleConfirmBrief(
     ) {
       safeWrite(`data: ${JSON.stringify({
         error:
-          "这个需求包含硬件范围，请在对话里点「确认并开始」——软件任务和硬件设计会同时开始。",
+          "请在需求简报中选择启动软件任务或硬件设计。",
       })}\n\n`);
       safeWrite("data: [DONE]\n\n");
       safeEnd();
@@ -142,11 +151,11 @@ export async function handleConfirmBrief(
     // 目标芯片由模型在需求简报里自主判断（平台不再维护芯片目录）
     const targetChip = resolveTargetChipFromBrief(brief);
 
-    // 纯硬件需求：只确认简报，不创建软件任务；硬件生成由 /hardware/chat/start 负责
+    // 选择硬件时只确认简报，不创建软件任务；硬件生成由 /hardware/chat/start 负责
+    run.signal.throwIfAborted();
     if (hardwareMode) {
-      const confirmed =
-        (await setRequirementBriefStatus(briefId, "confirmed", "system", "hardware")) ||
-        record;
+      const confirmed = await setRequirementBriefStatus(briefId, "confirmed", "system", "hardware", record.version);
+      if (!confirmed) throw new Error("简报已更新，请刷新后重试");
       await syncBriefMessage(convId, session.userId, confirmed);
       const text =
         "已确认硬件设计，正在对话中生成，请查看下方硬件卡片。";
@@ -183,9 +192,10 @@ export async function handleConfirmBrief(
       taskContent = `[目标芯片] ${targetChip.name}（${chipLabel}）\n\n${taskContent}`;
     }
 
-    const confirmed =
-      (await setRequirementBriefStatus(briefId, "confirmed", "system", "confirmed")) ||
-      record;
+    run.signal.throwIfAborted();
+    const confirmed = await setRequirementBriefStatus(briefId, "confirmed", "system", "confirmed", record.version);
+    if (!confirmed) throw new Error("简报已更新，请刷新后重试");
+    softwareConfirmed = true;
     brief = confirmed.brief;
     await syncBriefMessage(convId, session.userId, confirmed);
 
@@ -202,7 +212,7 @@ export async function handleConfirmBrief(
       );
       return null;
     });
-    // 在确定实际执行器后才检查并发。确认帧让硬件独立启动，无需等待软件派发。
+    // 在确定实际执行器后才检查并发。
     const softwareBusy = async (executor: "sf" | "productjson") => {
       safeWrite('data: ' + JSON.stringify({ brief }) + '\n\n');
       if (!(await countRunningTasksByUser(session.userId, executor))) return false;
@@ -244,7 +254,9 @@ export async function handleConfirmBrief(
           safeWrite(`data: ${JSON.stringify({ text: branchNotice })}\n\n`);
         }
         if (await softwareBusy("productjson")) return;
+        run.signal.throwIfAborted();
         await runProductDocFlow({
+          run,
           res,
           write: safeWrite,
           end: safeEnd,
@@ -321,7 +333,9 @@ export async function handleConfirmBrief(
         safeWrite(`data: ${JSON.stringify({ text: branchNotice })}\n\n`);
       }
       if (await softwareBusy("productjson")) return;
+      run.signal.throwIfAborted();
       await runProductJsonFirmwareFlow({
+        run,
         res,
         write: safeWrite,
         end: safeEnd,
@@ -377,11 +391,18 @@ export async function handleConfirmBrief(
 
 
     if (await softwareBusy("sf")) return;
+    run.signal.throwIfAborted();
     await runRemoteBrief({
+      run,
       res, session, brief, briefId, convId, taskContent, config,
       productId: conversation?.product_id ?? null, safeWrite, safeEnd,
     });
   } catch (err) {
+    if (run.signal.aborted) {
+      if (softwareConfirmed) await markRequirementBriefExecutionFailed(briefId, STOP_REASON).catch(() => {});
+      safeWrite("data: [DONE]\n\n");
+      return safeEnd();
+    }
     log.error(
       { err: err instanceof Error ? err.message : err },
       "确认需求简报失败",

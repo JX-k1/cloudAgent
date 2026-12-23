@@ -46,7 +46,8 @@ export async function updateTaskStatus(
   taskId: string,
   status: TaskRow["status"],
   result?: string,
-  firmwareLink?: string
+  firmwareLink?: string,
+  onlyActive = false,
 ): Promise<boolean> {
   const pool = getPool();
   const sets = ["status = ?"];
@@ -64,7 +65,7 @@ export async function updateTaskStatus(
   params.push(taskId);
   const [r] = await pool.execute(
     `UPDATE tasks SET ${sets.join(", ")} WHERE task_id = ?
-     ${status === "timeout" ? "AND status IN ('pending', 'running')" : ""}`,
+     ${status === "timeout" || onlyActive ? "AND status IN ('pending', 'running')" : ""}`,
     params
   );
   if (firmwareLink && (r as mysql.ResultSetHeader).affectedRows) await touchFirmwareProduct(taskId);

@@ -73,6 +73,110 @@ test("卸载聊天页时解除语音配置等待", { timeout: 3000 }, async t =>
   assert.deepEqual(await result, { proceed: false });
 });
 
+test("生成简报时返回对话保留原流，迟到的历史请求不能覆盖简报", async t => {
+  const { createPinia } = await import("pinia");
+  const { useChatStore } = await vite.ssrLoadModule("/src/stores/chat.ts");
+  const store = useChatStore(createPinia());
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => null } });
+  t.after(() => {
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else delete globalThis.localStorage;
+  });
+  let finishHistory;
+  const stale = new Promise(resolve => { finishHistory = resolve; });
+  t.mock.method(http, "get", () => stale);
+  const history = store.loadMessages(7);
+  let stream;
+  const body = new ReadableStream({ start(controller) { stream = controller; } });
+  const frame = data => stream.enqueue(new TextEncoder().encode("data: " + JSON.stringify(data) + "\n\n"));
+  t.mock.method(globalThis, "fetch", async () => new Response(body));
+  const sending = store.send("设计控制器", () => 7);
+  frame({ status: "brief" });
+  await flush();
+  const placeholder = store.streamingMsg;
+  await store.loadMessages(7);
+  assert.equal(store.items.at(-1), placeholder);
+  assert.equal(store.streamingStatus, "brief");
+  frame({ brief: { id: "b7", status: "clarifying" } });
+  stream.close();
+  await sending;
+  finishHistory({ data: [] });
+  await history;
+  assert.equal(store.items.at(-1).brief.id, "b7");
+  assert.equal(store.streaming, false);
+  assert.equal(globalThis.fetch.mock.callCount(), 1);
+});
+
+test("旧服务缺少进度头时，刷新后继续等待首次简报且不重复提交", async t => {
+  const { createPinia } = await import("pinia");
+  const { useChatStore } = await vite.ssrLoadModule("/src/stores/chat.ts");
+  const values = new Map();
+  for (const key of ["localStorage", "sessionStorage"]) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value: {
+      setItem: (k, v) => values.set(k, v),
+      getItem: k => values.get(k) ?? null,
+      removeItem: k => values.delete(k),
+    } });
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, key, previous);
+      else delete globalThis[key];
+    });
+  }
+  const rows = [{ id: 1, role: "human", content: "设计控制器" }];
+  t.mock.method(http, "get", async () => ({ data: rows }));
+  t.mock.method(globalThis, "fetch", async () => new Response('data: {"status":"brief"}\n\n'));
+  await useChatStore(createPinia()).send(rows[0].content, () => 7);
+  const restored = useChatStore(createPinia());
+  await restored.loadMessages(7);
+  assert.equal(restored.streamingStatus, "brief");
+  assert.equal(restored.recoveringBriefId, 7);
+  rows.push({ id: 2, role: "system", content: JSON.stringify({
+    type: "requirement_brief", brief: { id: "new", status: "clarifying" },
+  }) });
+  await restored.loadMessages(7);
+  assert.equal(restored.items.at(-1).brief.id, "new");
+  assert.equal(restored.streaming, false);
+  assert.equal(values.size, 0);
+  assert.equal(globalThis.fetch.mock.callCount(), 1);
+});
+
+test("断线后恢复简报更新，完成后替换旧版，切换会话清除等待状态", async t => {
+  const { createPinia } = await import("pinia");
+  const { useChatStore } = await vite.ssrLoadModule("/src/stores/chat.ts");
+  const store = useChatStore(createPinia());
+  let stage = "analyzing";
+  t.mock.method(http, "get", async (url, config) => {
+    if (url.includes("/8/")) return { data: [] };
+    if (config?.params?.checkBrief && stage) return { headers: { "x-brief-stage": stage }, data: [] };
+    const brief = { id: "b7", status: stage ? "clarifying" : "awaiting_confirmation" };
+    return {
+      headers: { "x-brief-stage": stage },
+      data: [{ role: "system", content: JSON.stringify({ type: "requirement_brief", brief }) }],
+    };
+  });
+  await store.loadMessages(7);
+  assert.equal(store.recoveringBriefId, 7);
+  assert.equal(store.streamingStatus, "analyzing");
+  stage = "brief_update";
+  await store.loadMessages(7);
+  assert.equal(store.streamingStatus, "brief_update");
+  assert.equal(store.items.length, 2);
+  assert.equal(store.items.at(-1), store.streamingMsg);
+  stage = null;
+  await store.loadMessages(7);
+  assert.equal(store.items.length, 1);
+  assert.equal(store.items[0].brief.status, "awaiting_confirmation");
+  assert.equal(store.streaming, false);
+  assert.equal(store.recoveringBriefId, null);
+  stage = "brief";
+  await store.loadMessages(7);
+  await store.loadMessages(8);
+  assert.equal(store.streaming, false);
+  assert.equal(store.items.length, 0);
+});
+
 test("确认后软件占用不阻断硬件，重新载入后仍可恢复失败简报", async t => {
   const { createPinia } = await import("pinia");
   const { useChatStore } = await vite.ssrLoadModule("/src/stores/chat.ts");
@@ -99,6 +203,46 @@ test("确认后软件占用不阻断硬件，重新载入后仍可恢复失败�
   await store.loadMessages(1);
   assert.equal(store.items[0].brief.feasibility.hardwareOnly, false);
   assert.deepEqual(store.items[0].recovery, recovery);
+});
+
+test("先确认硬件不创建软件任务，重载简报后可单独启动软件", async t => {
+  const { createPinia } = await import("pinia");
+  const { useChatStore } = await vite.ssrLoadModule("/src/stores/chat.ts");
+  const store = useChatStore(createPinia());
+  const brief = {
+    id: "b-split", status: "confirmed", hardwareConfirmedFirst: true,
+    feasibility: { level: "blocked", softwareOnly: false, hardwareOnly: false },
+  };
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => null } });
+  t.after(() => {
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else delete globalThis.localStorage;
+  });
+  const modes = [];
+  t.mock.method(globalThis, "fetch", async (_, init) => {
+    const { mode } = JSON.parse(init.body);
+    modes.push(mode);
+    const frames = mode === "hardware" ? [{ brief }] : [
+      { brief: { ...brief, hardwareConfirmedFirst: false } },
+      { task: { taskId: "t-split", name: "软件", description: "软件开发" } },
+    ];
+    return new Response(frames.map(f => "data: " + JSON.stringify(f) + "\n\n").join("") + "data: [DONE]\n\n");
+  });
+  const hardware = await store.confirmBrief(brief.id, 1, "hardware");
+  assert.equal(hardware.failed, false);
+  assert.equal(hardware.taskStarted, false);
+  assert.deepEqual(modes, ["hardware"]);
+  t.mock.method(http, "get", async () => ({ data: [
+    { role: "system", content: JSON.stringify({ type: "requirement_brief", brief }) },
+  ] }));
+  store.reset();
+  await store.loadMessages(1);
+  assert.equal(store.items[0].brief.hardwareConfirmedFirst, true);
+  const software = await store.confirmBrief(brief.id, 1, "software");
+  assert.equal(software.taskStarted, true);
+  assert.equal(store.items[0].brief.hardwareConfirmedFirst, false);
+  assert.deepEqual(modes, ["hardware", "software"]);
 });
 
 test("首页产品名称保留完整英文单词，超出数据库长度才省略", async () => {
@@ -205,4 +349,28 @@ test("软件结束后再补做硬件时不改变原有思考卡与结果的先�
   const store = useChatStore(createPinia());
   await store.loadMessages(2);
   assert.deepEqual(store.items.map(item => item.kind), ["message", "task", "message", "hardware"]);
+});
+
+test("停止恢复中的对话会清理等待标记，其他会话的停止不会解锁本轮", async t => {
+  const { createPinia } = await import("pinia");
+  const { useChatStore } = await vite.ssrLoadModule("/src/stores/chat.ts");
+  const store = useChatStore(createPinia());
+  const values = new Map([["chat:pending-brief:7", JSON.stringify({ stage: "brief", at: Date.now() })]]);
+  const old = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: {
+    getItem: key => values.get(key), removeItem: key => values.delete(key),
+  } });
+  t.after(() => {
+    if (old) Object.defineProperty(globalThis, "sessionStorage", old);
+    else delete globalThis.sessionStorage;
+  });
+  t.mock.method(http, "get", async () => ({ data: [{ id: 1, role: "human", content: "需求" }] }));
+  await store.loadMessages(7);
+  store.finishStoppedConversation(8);
+  assert.equal(store.streaming, true);
+  store.finishStoppedConversation(7);
+  assert.equal(store.streaming, false);
+  assert.equal(store.recoveringBriefId, null);
+  await store.loadMessages(7);
+  assert.equal(store.streaming, false);
 });

@@ -1,6 +1,6 @@
 import { dcRails } from "./electricalGraph";
 import type { InterfaceRequirements } from "./interfaceRequirements";
-import { requestedAudioPhrases, requiresI2sAudioAmplifier, wantsDigitalMic } from "./audioRequirements";
+import { defaultMicSocket, requestedAudioPhrases, requiresI2sAudioAmplifier, wantsDigitalMic } from "./audioRequirements";
 export { wantsDigitalMic } from "./audioRequirements";
 // 目标模组的「内部已集成外设」知识：硬件生成时用它避免重复设计。
 //
@@ -83,7 +83,7 @@ export type MicInterface = "connector" | "component" | "unknown";
 
 /** 语音模组共用约束：外部只接 ECM，内部带音频 Codec/放大/功放 */
 const VOICE_MODULE_RULES = [
-  "麦克风只用 2 脚驻极体 ECM（或 2P 咪头座）接到模组 MIC±/M±：音频 Codec 与放大在模组内部，不要设计 MEMS/I2S 麦克风、独立麦克风放大或功放芯片；偏置/滤波按模组规格书的最小外围即可，不要复刻一整条音频链路。",
+  "默认用外接咪头加板上 2P 咪头座，仅明确指定板载 ECM 时用 2 脚驻极体，按规格书接到模组 MIC±/M±：音频 Codec 与放大在模组内部，不要设计 MEMS/I2S 麦克风、独立麦克风放大或功放芯片；偏置/滤波按模组规格书的最小外围即可，不要复刻一整条音频链路。",
   "喇叭直接接模组 SPK±（或 2P 喇叭插座）：功放已集成，不要再加 Audio/Amplifier 功放器件。",
   "咪头/喇叭如果由需求指定走端子外接（PH2.0/2P、PH2.54/2P 等），载板只放对应的 2P 端子（Connector_Generic:Conn_01x02），不要放麦克风/喇叭器件，偏置与放大都在模组内部。",
 ];
@@ -99,10 +99,10 @@ export const BUILTIN_MODULE_PROFILES: ModulePeripheralProfile[] = [
     integrated: [
       "音频 Codec：双路 ADC + 单路 DAC",
       "1W Class-AB 功放（SPK± 直推 4/8Ω 喇叭）",
-      "麦克风输入与音频放大（MIC±/M1±，外部只需 ECM 咪头/咪头座）",
+      "麦克风输入与音频放大（MIC±/M1±，外接咪头 + 2P 咪头座）",
       "3V3 输出（脚 3，只能带 <20mA 小负载）",
     ],
-    external: ["驻极体 ECM 咪头（经 B1/B2 硅咪偏置、信号走 M1±/M2±）"],
+    external: ["外接咪头 + 板上 2P 咪头座（经 B1/B2 硅咪偏置、信号走 M1±/M2±）"],
     mic: "external-element",
     rules: [
       ...VOICE_MODULE_RULES,
@@ -129,7 +129,7 @@ export const BUILTIN_MODULE_PROFILES: ModulePeripheralProfile[] = [
       "全双工 UART（3.3V 电平）：B0（脚 14）=TXD、B1（脚 15）=RXD",
       "3V3 输出（脚 3，≤150mA，由模组内部 5V→3.3V LDO 产生）",
     ],
-    external: ["驻极体 ECM 咪头（2.2kΩ 偏置）→ 模组 MIC+/MIC−"],
+    external: ["外接咪头 + 板上 2P 咪头座（2.2kΩ 偏置）→ 模组 MIC+/MIC−"],
     mic: "external-element",
     rules: [
       ...VOICE_MODULE_RULES,
@@ -146,7 +146,7 @@ export const BUILTIN_MODULE_PROFILES: ModulePeripheralProfile[] = [
       "内置功放（3.3V/8Ω 约 0.31W）",
       "3V3（脚 1）是电源输入 2.2–3.6V，不是输出",
     ],
-    external: ["驻极体 ECM 咪头 → 模组 M+/M−"],
+    external: ["外接咪头 + 板上 2P 咪头座 → 模组 M+/M−"],
     mic: "external-element",
     rules: [
       ...VOICE_MODULE_RULES,
@@ -166,7 +166,7 @@ export const BUILTIN_MODULE_PROFILES: ModulePeripheralProfile[] = [
       "蓝牙天线（模组内部）",
       "3V3 输出（脚 3，≤150mA，PWR=5V 时稳压）",
     ],
-    external: ["驻极体 ECM 咪头 → 模组 M+/M−"],
+    external: ["外接咪头 + 板上 2P 咪头座 → 模组 M+/M−"],
     mic: "external-element",
     rules: [
       ...VOICE_MODULE_RULES,
@@ -184,7 +184,7 @@ export const BUILTIN_MODULE_PROFILES: ModulePeripheralProfile[] = [
       "1.1W@8Ω / 1.6W@4Ω PA 功放",
       "没有 3V3 输出脚（脚 3 是 PB7），板上需要 3.3V 时另加 LDO",
     ],
-    external: ["驻极体 ECM 咪头 → 模组 MIC±"],
+    external: ["外接咪头 + 板上 2P 咪头座 → 模组 MIC±"],
     mic: "external-element",
     rules: [
       ...VOICE_MODULE_RULES,
@@ -225,7 +225,7 @@ export const BUILTIN_MODULE_PROFILES: ModulePeripheralProfile[] = [
       "Wi-Fi / BT5.0 与天线",
       "3V3 输出（脚 35，≤200mA）",
     ],
-    external: ["驻极体 ECM 咪头 → 模组 M1±/M2±（双咪按 M1/M2 配对）"],
+    external: ["外接咪头 + 板上 2P 咪头座 → 模组 M1±/M2±（双咪按 M1/M2 配对）"],
     mic: "external-element",
     rules: [
       ...VOICE_MODULE_RULES,
@@ -370,7 +370,7 @@ export function profileFromSpecPart(row: ModuleSpecPartLike): ModulePeripheralPr
 
   const external: string[] = [];
   if (mic === "external-element") {
-    external.push("驻极体 ECM 咪头（或 2P 咪头座）直接接模组 MIC±");
+    external.push("外接咪头 + 板上 2P 咪头座直接接模组 MIC±");
   }
 
   const rules: string[] = [];
@@ -382,7 +382,7 @@ export function profileFromSpecPart(row: ModuleSpecPartLike): ModulePeripheralPr
   }
   if (mic === "external-element") {
     rules.push(
-      "麦克风只用 2 脚驻极体 ECM（或 2P 咪头座）接到模组 MIC±：音频 Codec/放大在模组内部，不要用 MEMS/I2S 麦克风、独立放大或额外功放；偏置按规格书最小外围。",
+      "默认用外接咪头加板上 2P 咪头座，仅明确指定板载 ECM 时用 2 脚驻极体，按规格书接到模组 MIC±：音频 Codec/放大在模组内部，不要用 MEMS/I2S 麦克风、独立放大或额外功放；偏置按规格书最小外围。",
     );
   }
   if (/(功放|amplifier|class-ab|class d)/i.test(text)) rules.push(SPEAKER_AMP_RULE);
@@ -571,7 +571,7 @@ export function adaptBlocksForModule(
 ): { blocks: FunctionalBlock[]; changes: string[] } {
   // 需求明确要数字麦克风（I2S/MEMS）时，即使句子里出现端子也不能把麦克风块换成端子
   const digitalMic = locked ? locked.microphone === "digital" : wantsDigitalMic(requirement);
-  const micTerminal = locked ? locked.microphone === "external2P" : micInterfaceFromText(requirement) === "connector" && !digitalMic;
+  const micTerminal = locked ? locked.microphone === "external2P" : (micInterfaceFromText(requirement) === "connector" || defaultMicSocket(requirement)) && !digitalMic;
   const spkTerminal = locked ? locked.speaker2P : speakerInterfaceFromText(requirement) === "connector";
   const changes: string[] = [];
   const asTerminal = (block: FunctionalBlock, need: string, label: string): FunctionalBlock => ({
@@ -594,8 +594,8 @@ export function adaptBlocksForModule(
       return asTerminal(
         block,
         profile?.mic === "external-element"
-          ? "咪头外接端子（PH2.0/2P，偏置按模组规格书连接）"
-          : "咪头外接端子（PH2.0/2P）",
+          ? "咪头外接端子（外接咪头 + 2P 咪头座，偏置按模组规格书连接）"
+          : "咪头外接端子（外接咪头 + 2P 咪头座）",
         "microphone connector",
       );
     }
@@ -678,7 +678,7 @@ export function checkModulePeripheralConflicts(
   } else if (profile.mic === "external-element") {
     for (const part of micParts.filter((item) => /^Sensor_Audio:/i.test(item.libId))) {
       errors.push(
-        `${label(part)}：${profile.name} 已内置音频 Codec/偏置，麦克风只允许 2 脚驻极体 ECM 直连 MIC±，不要用 I2S MEMS（Sensor_Audio:*）`,
+        `${label(part)}：${profile.name} 已内置音频 Codec/偏置，默认使用外接咪头与 2P 咪头座接 MIC±，不要用 I2S MEMS（Sensor_Audio:*）`,
       );
     }
   }
@@ -716,7 +716,7 @@ export function dropRedundantAudioParts<T extends { parts?: unknown }>(
   if (!rawParts.length) return { design, notes: [] };
   const notes: string[] = [];
   const digitalMic = locked ? locked.microphone === "digital" : wantsDigitalMic(requirement);
-  const micViaTerminal = locked ? locked.microphone === "external2P" : micInterfaceFromText(requirement) === "connector" && !digitalMic;
+  const micViaTerminal = locked ? locked.microphone === "external2P" : (micInterfaceFromText(requirement) === "connector" || defaultMicSocket(requirement)) && !digitalMic;
   const spkViaTerminal = locked ? locked.speaker2P : speakerInterfaceFromText(requirement) === "connector";
   const micIntegrated = profile?.mic === "integrated" || profile?.mic === "socket";
   const micAnalogOnModule = profile?.mic === "external-element";
@@ -750,7 +750,7 @@ export function dropRedundantAudioParts<T extends { parts?: unknown }>(
               ? "需求要求咪头走 2P 端子外接，板上不放麦克风器件"
               : micIntegrated
                 ? "目标模组已内置麦克风/咪头"
-                : "目标模组已内置音频 Codec/偏置，麦克风只允许 2 脚驻极体 ECM"
+                : "目标模组已内置音频 Codec/偏置，默认使用外接咪头与 2P 咪头座"
           }）`,
         );
         continue;

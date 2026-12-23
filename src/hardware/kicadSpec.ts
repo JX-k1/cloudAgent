@@ -1093,6 +1093,7 @@ export async function generateKicadSpec(
   const plan = await planFunctionalBlocks(config, text, hooks?.signal,
     call => reportSpecUsage(hooks, call), hint, defaultModel);
   const ir = plan.ir;
+  for (const note of ir.reviewPolicy?.notes ?? []) specLog(hooks, note);
   hooks?.onRequirement?.(ir);
   const { interfaces } = ir;
   const profile = interfaces.controller ? resolveModuleProfile(interfaces.controller, getEnabledSpecPartsSync()) ?? hint : hint;

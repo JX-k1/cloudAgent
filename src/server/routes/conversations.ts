@@ -1,4 +1,5 @@
 import { briefOutcome } from "../services/briefOutcome";
+import { briefStage } from "../services/briefProgress";
 import { getBriefRecovery } from "../../db/requirementBriefs";
 import { Router } from "express";
 import { requireAuth, saveSession } from "../middleware";
@@ -153,7 +154,13 @@ router.get("/:id/messages", async (req, res) => {
     const conv = await getConversation(session.userId, id);
     if (!conv) return res.status(403).json({ error: "无权访问此对话" });
 
-    let msgs = await getCachedMessages(session.userId, id);
+    // 读取历史前记录阶段，避免读到生成完成前的快照却误报已完成。
+    const stage = briefStage(id);
+    if (stage) res.setHeader("X-Brief-Stage", stage);
+    const checkingBrief = req.query.checkBrief === "1";
+    // 客户端已有等待中的快照，生成期间只返回阶段；结束后从数据库读取最终版本。
+    if (checkingBrief && stage) return res.json([]);
+    let msgs = checkingBrief ? null : await getCachedMessages(session.userId, id);
     if (msgs && msgs.length > 0 && msgs[0].id == null) {
       msgs = null;
     }
@@ -166,7 +173,7 @@ router.get("/:id/messages", async (req, res) => {
         // MySQL 的 JSON 列可能返回字符串，统一解析成附件数组
         attachments: parseMessageAttachments(r.attachments),
       }));
-      if (msgs.length) {
+      if (msgs.length && !stage) {
         await cacheMessages(session.userId, id, msgs);
       }
     }

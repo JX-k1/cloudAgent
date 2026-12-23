@@ -32,11 +32,23 @@ const RULE_BARE = new RegExp(ITEM_SRC, "gi");
 
 /** 句子级判定用：出现这些词说明句子在讲硬件 */
 const HARDWARE_HINT =
-  /(PCB|PCBA|电路|原理图|布线|走线|板框|层板|层数|打样|焊接|BOM|元器件|器件|封装|结构|外壳|丝印|焊盘|过孔|贴片|插件|EMC|EMI|硬件|控制板|供电|电源|电池|充电|稳压|LDO|DC-?DC|接口|端子|连接器|排针|排母|引脚|GPIO|USB|按键|复位|指示灯|LED|OLED|屏幕|显示屏|麦克风|喇叭|扬声器|舵机|电机|继电器|传感器|灯珠|灯带|WS2812|芯片|模组|MCU|单片机|ESP32|ESP8266|STM32|GD32|RP2040|nRF52|总线|I2C|SPI|UART|I2S|CAN|RS485|天线|晶振|电阻|电容|电感|保险丝|TVS)/i;
+  /(PCB|PCBA|电路|原理图|布线|走线|板框|层板|层数|打样|焊接|BOM|元器件|器件|封装|结构|外壳|丝印|焊盘|过孔|贴片|插件|EMC|EMI|硬件|控制板|供电|电源|电池|充电|稳压|LDO|DC-?DC|接口|端子|连接器|排针|排母|引脚|GPIO|USB|按键|复位|指示灯|LED|OLED|屏幕|显示屏|咪头|麦克风|喇叭|扬声器|舵机|电机|继电器|传感器|灯珠|灯带|WS2812|芯片|模组|MCU|单片机|ESP32|ESP8266|STM32|GD32|RP2040|nRF52|总线|I2C|SPI|UART|I2S|CAN|RS485|天线|晶振|电阻|电容|电感|保险丝|TVS)/i;
 
 /** 软件侧信号：用于句子/片段级判定，以及判断清理结果是否还有残留 */
 const SOFTWARE_HINT =
   /(固件|软件|程序|代码|算法|网页|网站|前端|后端|服务端|上位机|控制端|客户端|App|APP|小程序|移动端|手机端|云端|云平台|API|数据库|部署|脚本|管理后台|ESP-?IDF|OTA|NVS|设备热点)/i;
+
+export function hardwareConstraints(items: string[], requirement: string): string[] {
+  const result = new Set<string>();
+  for (const item of items) {
+    for (const clause of item.split(/[。；;\n]/)) {
+      const text = stripSoftwareDeliverables(clause).trim();
+      if (text && HARDWARE_HINT.test(text) && !SOFTWARE_HINT.test(text) && !requirement.includes(text))
+        result.add(text);
+    }
+  }
+  return [...result];
+}
 
 function dropSoftwareOnlySentences(text: string): string {
   const sentences = text.split(/(?<=[。；;！!？?\n])/);
@@ -139,6 +151,9 @@ export function isHardwareScopeClean(text: string): boolean {
 /** 附加在硬件生成任务里的范围说明，避免设计模型按软件需求去规划功能块 */
 export const HARDWARE_SCOPE_NOTE =
   "【范围说明】本任务只做硬件设计：原理图、PCB、BOM 与制造文件；固件、网页、App、云端等软件不在本次范围，相关功能只体现为对外接口与器件选型。";
+
+export const HARDWARE_REQUIREMENT_LIMIT = 20_000;
+export const HARDWARE_PROMPT_LIMIT = HARDWARE_REQUIREMENT_LIMIT - HARDWARE_SCOPE_NOTE.length - 2;
 
 /** 文本里是否含明显软件产物（用于判断是否需要收窄） */
 export function hasSoftwareDeliverable(text: string): boolean {

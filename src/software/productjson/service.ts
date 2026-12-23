@@ -136,6 +136,7 @@ export async function runProductJsonPipeline(
   let summary: ProductJsonSummary | undefined;
 
   try {
+    input.signal?.throwIfAborted();
     phase("配置", "spec", "解析需求，生成产品版本配置（spec）");
     const jl = input.module.pSystem === "jl_ac791n";
     if (jl && shouldRunProductJsonLive(input.settings) && isProductJsonLiveConfigured(input.settings)) {
@@ -181,6 +182,7 @@ export async function runProductJsonPipeline(
       log(`播报体积提示：${line}`);
     }
 
+    input.signal?.throwIfAborted();
     const artifacts = await saveProductJsonArtifacts({
       taskId: input.taskId,
       spec: spec.spec,
@@ -194,6 +196,7 @@ export async function runProductJsonPipeline(
       },
     });
     productJsonFile = artifacts.productFile;
+    input.signal?.throwIfAborted();
     log(`产品版本 JSON 已保存：${artifacts.productFile}`);
     log(`提示：${PRODUCTJSON_IMPORT_HINT}`);
 
@@ -261,7 +264,9 @@ export async function runProductJsonPipeline(
           voiceEstimatedKb: summary?.voiceEstimatedKb,
           voiceBudgetKb: summary?.voiceBudgetKb,
         });
+        input.signal?.throwIfAborted();
         const saved = await saveProductManualArtifact(input.taskId, manual.markdown);
+        input.signal?.throwIfAborted();
         const filename = productManualFileName(manual.stats, input.taskId);
         await upsertSoftwareArtifact({
           taskId: input.taskId,
@@ -303,6 +308,7 @@ export async function runProductJsonPipeline(
           ? "已关闭在线固件构建（SOFTWARE_PRODUCTJSON_LIVE=off）"
           : "未配置平台账号（PRODUCTJSON_USER / PRODUCTJSON_PWD）";
       log(`${reason}，只生成产品版本 JSON`);
+      input.signal?.throwIfAborted();
       const manual = await emitManual({
         firmwareBuilt: false,
         firmwareSkippedReason: reason,
@@ -335,6 +341,7 @@ export async function runProductJsonPipeline(
     const revision: Revision | undefined = pending ?? (journal ? {
       key:journal.key, spec:spec.spec, doc:spec.compiled.doc, taskId:input.taskId, stage:"ready",
     } : undefined);
+    input.signal?.throwIfAborted();
     const live: LiveFirmwareResult = await runProductJsonLive({
       revision, parent, save:journal?.save,
       settings: input.settings,
@@ -344,6 +351,7 @@ export async function runProductJsonPipeline(
       onLog: (line) => log(line),
     });
 
+    input.signal?.throwIfAborted();
     log("固件构建完成，用时 " + Math.round(live.elapsedMs / 1000) + " 秒");
     const manual = await emitManual({
       firmwareLink: live.firmwareLink,

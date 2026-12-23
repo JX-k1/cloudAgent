@@ -102,7 +102,7 @@ function agentPromptLines(domain: DesignDomain, kind?: BoardKind): string[] {
       ? "- 板框严格按需求给的上限（如 50x50），不要自动放大；最多 48 个器件；"
       : "- 用户指定板框优先，未指定时器件 ≥28 个用 100x80，否则 80x60；最多 48 个器件；",
     "- 安装孔不要放进 parts：四角孔写 board.mounting_holes（M2=2.2、M2.5=2.7、M3=3.2，单位 mm，不是孔数量；固定四角各 1 个）；Mechanical:MountingHole 是 0 脚符号，MountingHole:* 是封装不是 symbol，也不要用 Connector_Generic:Conn_01x01 / MK1..MK4 冒充定位孔。",
-    "- 咪头/喇叭/串口按需求走端子、排针、插座外接时（含「预留…连接通路」「引出」「接口」这类写法，例如「咪头接口使用 PH2.0/2P 端子」），只用 Connector_Generic:Conn_01x02 等通用连接器引出，不要为它们再放麦克风/功放器件；目标模组需要模拟 ECM 时（见末尾模组资料）：板载就在 MIC±/M± 上放一颗带封装的 2 脚 ECM，不板载就用 2P 咪头座（Conn_01x02 接 MIC±/M± 与 GND）引出，两种都算落地；麦克风只有在需求明确写 I2S/MEMS/数字麦克风时才用 Sensor_Audio:*（本机库里的真实符号有 Sensor_Audio:ICS-43434、SPH0645LM4H，libId 必须是 search_parts / get_part 实际返回过的）；凭记忆写的料号本机多数不存在，写错会让整轮选型失败；",
+    "- 咪头/喇叭/串口按需求走端子、排针、插座外接时（含「预留…连接通路」「引出」「接口」这类写法，例如「咪头接口使用 PH2.0/2P 端子」），只用 Connector_Generic:Conn_01x02 等通用连接器引出，不要为它们再放麦克风/功放器件；模拟咪头默认拆成外接咪头和板上 2P 咪头座，座子两脚分别接 MIC±/M± 的正负端，只有明确要求板载驻极体时才放 ECM 器件；麦克风只有在需求明确写 I2S/MEMS/数字麦克风时才用 Sensor_Audio:*（本机库里的真实符号有 Sensor_Audio:ICS-43434、SPH0645LM4H，libId 必须是 search_parts / get_part 实际返回过的）；凭记忆写的料号本机多数不存在，写错会让整轮选型失败；",
     ...(kind && kind !== "digital" ? [] : mains
       ? [
           "- 市电板禁止出现 USB-C / 锂电 / ESP32 等无关器件；",

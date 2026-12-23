@@ -39,6 +39,11 @@ md.renderer.rules.tool_meta = (tokens, idx) => {
   return `<span class="msg-meta">${md.utils.escapeHtml(token.content)}</span>`;
 };
 
+md.renderer.rules.table_open = (tokens, idx, options, _env, renderer) =>
+  '<div class="markdown-table">' + renderer.renderToken(tokens, idx, options);
+md.renderer.rules.table_close = (tokens, idx, options, _env, renderer) =>
+  renderer.renderToken(tokens, idx, options) + "</div>\n";
+
 md.renderer.rules.fence = (tokens, idx) => {
   const token = tokens[idx];
   const info = token.info ? token.info.trim() : "";

@@ -1,0 +1,114 @@
+# 校验未通过的设计草稿（不可直接下单，仅供查看/手工接续）
+name: "ci03t-voice-carrier"
+fab: "jlcpcb"
+board:
+  width: 60
+  height: 40
+  layers: 2
+  thickness: 1.6
+  corner_radius: 2
+  ground_plane: "GND"
+  margin: 3
+  mounting_holes: 2.2
+power_nets: ["+5V", "VCC_F", "VCC", "GND"]
+net_classes:
+  Power:
+    nets: ["+5V", "VCC_F", "VCC"]
+    track_width: 0.8
+parts:
+  - ref: "U1"
+    symbol: "ci03t:CI-03T"
+    footprint: "ci03t:CI-03T"
+    value: "CI-03T"
+    pins: {1: "VCC", 2: "GND", 8: "M1_N", 9: "M1_P", 10: "B1_BIAS", 14: "CTRL_GPIO", 16: "CTRL_PWM", 18: "UART0_TX", 19: "UART0_RX", 20: "GND", 21: "SPK_N", 22: "SPK_P"}
+    nc: ["3", "4", "5", "6", "7", "11", "12", "13", "15", "17"]
+  - ref: "J3"
+    symbol: "Connector_Pluggable:Pluggable_Terminal_01x02"
+    footprint: "Connector_Phoenix_MC:PhoenixContact_MCV_1,5_2-G-3.5_1x02_P3.50mm_Vertical"
+    value: "DC_IN_5V"
+    pins: {1: "+5V", 2: "GND"}
+  - ref: "F1"
+    symbol: "Device:Polyfuse"
+    footprint: "Fuse:Fuse_1206_3216Metric"
+    value: "1A/16V"
+    pins: {1: "+5V", 2: "VCC_F"}
+  - ref: "L1"
+    symbol: "Device:FerriteBead"
+    footprint: "Inductor_SMD:L_0603_1608Metric"
+    value: "600R@100MHz"
+    pins: {1: "VCC_F", 2: "VCC"}
+  - ref: "C1"
+    symbol: "Device:C"
+    footprint: "Capacitor_SMD:C_0402_1005Metric"
+    value: "10uF"
+    pins: {1: "+5V", 2: "GND"}
+  - ref: "C2"
+    symbol: "Device:C"
+    footprint: "Capacitor_SMD:C_0402_1005Metric"
+    value: "100nF"
+    pins: {1: "+5V", 2: "GND"}
+  - ref: "C3"
+    symbol: "Device:C"
+    footprint: "Capacitor_SMD:C_0402_1005Metric"
+    value: "100nF"
+    pins: {1: "VCC_F", 2: "GND"}
+  - ref: "C4"
+    symbol: "Device:C"
+    footprint: "Capacitor_SMD:C_0402_1005Metric"
+    value: "100nF"
+    pins: {1: "VCC", 2: "GND"}
+  - ref: "C5"
+    symbol: "Device:C"
+    footprint: "Capacitor_SMD:C_0402_1005Metric"
+    value: "10uF"
+    pins: {1: "VCC", 2: "GND"}
+  - ref: "C6"
+    symbol: "Device:C_Polarized"
+    footprint: "Capacitor_SMD:CP_Elec_6.3x5.8"
+    value: "100uF/16V"
+    pins: {1: "VCC", 2: "GND"}
+  - ref: "R2"
+    symbol: "Device:R"
+    footprint: "Resistor_SMD:R_0402_1005Metric"
+    value: "1k"
+    pins: {1: "VCC", 2: "LED_A"}
+  - ref: "LED1"
+    symbol: "Device:LED"
+    footprint: "LED_SMD:LED_0603_1608Metric"
+    value: "LED_0805_Green"
+    pins: {1: "GND", 2: "LED_A"}
+  - ref: "J1"
+    symbol: "Connector_Generic:Conn_01x02"
+    footprint: "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical"
+    value: "MIC_2P"
+    pins: {1: "M1_P", 2: "M1_N"}
+  - ref: "R1"
+    symbol: "Device:R"
+    footprint: "Resistor_SMD:R_0402_1005Metric"
+    value: "2k2"
+    pins: {1: "M1_P", 2: "B1_BIAS"}
+  - ref: "J2"
+    symbol: "Connector_Generic:Conn_01x02"
+    footprint: "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical"
+    value: "SPK_2P"
+    pins: {1: "SPK_P", 2: "SPK_N"}
+  - ref: "J4"
+    symbol: "Connector_Pluggable:Pluggable_Terminal_01x03"
+    footprint: "Connector_Phoenix_MC:PhoenixContact_MCV_1,5_3-G-3.5_1x03_P3.50mm_Vertical"
+    value: "CTRL_OUT"
+    pins: {1: "CTRL_PWM", 2: "CTRL_GPIO", 3: "GND"}
+  - ref: "TP1"
+    symbol: "Connector:TestPoint"
+    footprint: "TestPoint:TestPoint_Pad_D1.5mm"
+    value: "UART0_TX"
+    pins: {1: "UART0_TX"}
+  - ref: "TP2"
+    symbol: "Connector:TestPoint"
+    footprint: "TestPoint:TestPoint_Pad_D1.5mm"
+    value: "UART0_RX"
+    pins: {1: "UART0_RX"}
+  - ref: "TP3"
+    symbol: "Connector:TestPoint"
+    footprint: "TestPoint:TestPoint_Pad_D1.5mm"
+    value: "GND"
+    pins: {1: "GND"}

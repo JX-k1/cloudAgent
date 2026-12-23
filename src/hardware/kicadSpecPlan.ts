@@ -1,3 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
+import { getHardwareSettingsSync } from "../db/hardwareSettings";
+import { applyReviewPolicy, catalogEvidence } from "./requirement/reviewPolicy";
+import { checkDedicated } from "./requirement/inventory";
 import { modelCapability } from "./requirement/capabilities";
 import { isBoardConnector } from "./connectors";
 import { INVENTORY_PROMPT, parseInventory, cleanSource, type BoardKind } from "./requirement/inventory";
@@ -62,6 +66,24 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
 
+// Only retry an omitted direct battery feed or an optional socket. Neither
+// conflicting paths nor missing parameters can be resolved by this retry.
+function canRecheckOmission(review: NonNullable<RequirementConflict["review"]>, source: string) {
+  const { inventory, facts, issues } = review;
+  if (inventory.unresolved.length) return false;
+  return issues.every(issue => {
+    if (issue.startsWith("喇叭座要求不一致"))
+      return !facts.speaker2P && /喇叭.{0,8}或\s*2P\s*喇叭插座/i.test(source);
+    if (!issue.startsWith("供电或充电路径不一致")) return false;
+    const paths = inventory.powerPaths ?? [];
+    const planned = facts.powerPaths ?? [];
+    const direct = planned.find(p => p.source === "battery" && p.to === "controller");
+    const keys = (items: typeof paths) => items.map(p => [p.source,p.to,p.chargeMa].join("/")).sort().join(",");
+    return !!direct && /电池(?:正极)?直(?:连|供)(?:主控|模组)/.test(direct.evidence) &&
+      !paths.some(p => p.source === "battery") && keys([...paths, direct]) === keys(planned);
+  });
+}
+
 export async function planFunctionalBlocks(
   config: AppConfig,
   requirement: string,
@@ -72,6 +94,11 @@ export async function planFunctionalBlocks(
   deps = { invoke: invokeHardwareModel, resolveModel: designModel },
 ): Promise<{ ir: RequirementIR; blocks: FunctionalBlock[]; model: string; usage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } }> {
   const { modelName } = deps.resolveModel(preferredModel);
+  const mode = getHardwareSettingsSync().reviewMode;
+  const source = cleanSource(requirement);
+  const catalog = mode === "strict" ? [] : catalogEvidence(source);
+  const reviewPrompt = mode === "strict" ? INVENTORY_PROMPT : INVENTORY_PROMPT +
+    "\n仅复核用户需求。catalog 是按原文型号检索的已验证器件数据，不是额外需求。已核实的引脚、焊盘及天线标注无需用户重复提供。未指定的普通阻容封装、通用连接器选型和自由板框由设计阶段按规格和布局决定。保留真实缺失、冲突、截断、负载和安全问题。";
   // 模组内部已集成的功能不要再拆成功能块（否则工具循环会被迫去检索一颗重复的麦克风/功放）
   const planSystem = [KICAD_PLAN_SYSTEM_PROMPT, ...renderModuleGuidance(moduleProfile)]
     .filter(Boolean)
@@ -83,7 +110,7 @@ export async function planFunctionalBlocks(
     const result = await deps.invoke(
       config,
       [new SystemMessage(planSystem), new HumanMessage(`用户需求：\n${requirement}` + reason)],
-      { temperature: 0, maxTokens: 3000, modelCandidates: [modelName],
+      { temperature: 0, maxTokens: 3000, timeoutMs: 180_000, modelCandidates: [modelName],
         modelLabel: "kicad_plan", signal, onUsage },
     );
     usage.inputTokens += result.usage.inputTokens ?? 0;
@@ -98,25 +125,128 @@ export async function planFunctionalBlocks(
     }
   }
   if (!plan) throw new Error("硬件规划失败");
+  const notes = new Set<string>();
+  let diagnosticOnly = false;
+  const withPolicy = (ir: RequirementIR): RequirementIR => {
+    if (!notes.size) return ir;
+    const reviewPolicy = Object.freeze({ mode, notes: [...notes], diagnosticOnly });
+    Object.freeze(reviewPolicy.notes);
+    return Object.freeze({ ...ir, reviewPolicy });
+  };
+  let previous: RequirementConflict | undefined;
+  let recheckOmission = false;
   // Blind pass: neither the draft nor module guidance is visible to the reviewer.
   reason = "";
   for (let attempt = 0; attempt < 2; attempt++) {
     const result = await deps.invoke(config, [
-      new SystemMessage(INVENTORY_PROMPT),
-      new HumanMessage(JSON.stringify({ requirement: cleanSource(requirement), formatError: reason })),
-    ], { temperature: 0, maxTokens: 3200, modelCandidates: [modelName],
+      new SystemMessage(reviewPrompt),
+      new HumanMessage(JSON.stringify({ requirement: source, formatError: reason, ...(catalog.length ? {catalog} : {}) })),
+    ], { temperature: 0, maxTokens: 3200, timeoutMs: 300_000, modelCandidates: [modelName],
       modelLabel: "kicad_requirement_review", signal, onUsage });
     usage.inputTokens += result.usage.inputTokens ?? 0;
     usage.outputTokens += result.usage.outputTokens ?? 0;
     usage.totalTokens += result.usage.totalTokens ?? 0;
     try {
-      const inventory = parseInventory(result.content, requirement);
-      return { ...plan, ir: reviewedRequirement(plan.ir, inventory), model: modelName, usage };
+      const raw = parseInventory(result.content, requirement);
+      const policy = applyReviewPolicy(raw, mode, catalog, source);
+      const { inventory } = policy;
+      if (policy.notes.length) {
+        checkDedicated(source, inventory.dedicated);
+        policy.notes.forEach(note => notes.add(note));
+        diagnosticOnly ||= policy.diagnosticOnly;
+      }
+      const first = previous?.review?.inventory;
+      if (first && recheckOmission) {
+        reviewedRequirement(plan.ir, inventory);
+        const added = inventory.powerPaths?.filter(p => p.source === "battery" && p.to === "controller" &&
+          /电池(?:正极)?直(?:连|供)(?:主控|模组)/.test(p.evidence)) ?? [];
+        const issues = previous!.review!.issues;
+        const ir = reviewedRequirement(plan.ir, {
+          ...first,
+          powerPaths: issues.some(i => i.startsWith("供电或充电路径"))
+            ? [...(first.powerPaths ?? []), ...added] : first.powerPaths,
+          peripherals: issues.some(i => i.startsWith("喇叭座"))
+            ? { ...first.peripherals, speaker2P: inventory.peripherals.speaker2P } : first.peripherals,
+        });
+        return { ...plan, ir: withPolicy(ir), model: modelName, usage };
+      }
+      if (first && previous) {
+        // A second pass may reclassify display-only signals. Preserve unrelated
+        // interfaces, their electrical constraints, and every dedicated connection.
+        const remaining = [...inventory.interfaces];
+        for (const p of first.interfaces) {
+          const same = remaining.findIndex(q => q.type === p.type && q.owner === p.owner &&
+            q.direction === p.direction && q.voltage === p.voltage && q.quantity === p.quantity &&
+            q.independent === p.independent && q.ground === p.ground);
+          if (same >= 0) { remaining.splice(same, 1); continue; }
+          if (!inventory.dedicated?.spiDisplay || !["SPI","GPIO","PWM_OR_GPIO","PWM"].includes(p.type) ||
+              !/屏|显示|LCD|TFT|背光|ST7789/i.test(p.evidence) || /独立|另行|额外|预留.*(?:GPIO|SPI|PWM)/i.test(p.evidence))
+            throw previous;
+        }
+        for (const key of ["swd4P","relayComNo","spiDisplay"] as const)
+          if (first.dedicated?.[key] && !inventory.dedicated?.[key]) throw previous;
+      }
+      const checked = reviewedRequirement(plan.ir, inventory);
+      // Only import the corrected connections; preserve the first review's
+      // supply, board, controller, and peripheral evidence (including ratings).
+      const ir = first ? reviewedRequirement(plan.ir, {
+        ...first, dedicated: inventory.dedicated, interfaces: inventory.interfaces,
+      }) : checked;
+      return { ...plan, ir: withPolicy(ir), model: modelName, usage };
     } catch (error) {
-      if (error instanceof RequirementConflict) throw error;
+      if (error instanceof RequirementConflict) {
+        const review = error.review;
+        // One bounded planner correction. The independent inventory stays fixed.
+        // Only additions are permitted, never drop or replace an existing constraint.
+        if (!attempt && mode !== "strict" && review?.code === "EXTRACTION_MISMATCH" &&
+            review.issues.every(i => /^(麦克风方案|喇叭座要求|按键要求|屏幕排母要求|烧录口要求)不一致/.test(i))) {
+          const { facts, inventory } = review;
+          const p = inventory.peripherals;
+          const additions = new Set<string>();
+          if (!facts.microphone && p.microphone !== "none") additions.add("microphone");
+          if (!facts.speaker2P && p.speaker2P) additions.add("speaker2P");
+          if (facts.button === "unspecified" && p.button !== "unspecified") additions.add("button");
+          if (!facts.display && p.displayHeader) additions.add("display");
+          if (!facts.programming && p.programming) additions.add("programming");
+          if (!additions.size) throw error;
+          const correction = await deps.invoke(config, [
+            new SystemMessage(planSystem),
+            new HumanMessage("用户需求：" + requirement + "\n重读原文，核对可能遗漏的 " +
+              [...additions].join("、") + "。仅补全原文明确要求，保留其他字段和功能块，返回完整 JSON。上次规划：" + JSON.stringify(plan.ir.facts)),
+          ], { temperature: 0, maxTokens: 3000, timeoutMs: 180_000, modelCandidates: [modelName],
+            modelLabel: "kicad_plan", signal, onUsage });
+          usage.inputTokens += correction.usage.inputTokens ?? 0;
+          usage.outputTokens += correction.usage.outputTokens ?? 0;
+          usage.totalTokens += correction.usage.totalTokens ?? 0;
+          let fixed: typeof plan;
+          try { fixed = parsePlan(correction.content, requirement, moduleProfile); }
+          catch { throw error; }
+          const unchanged = (value: typeof facts) => Object.entries(value).filter(([k]) => !additions.has(k));
+          if (!isDeepStrictEqual(unchanged(facts), unchanged(fixed.ir.facts))) throw error;
+          const ir = reviewedRequirement(fixed.ir, inventory);
+          notes.add("已按原文补全外设要求并通过独立复核");
+          const original = plan.blocks;
+          const blocks = [...original, ...fixed.blocks.filter(b => !original.some(old => old.query === b.query))].slice(0, MAX_BLOCKS);
+          return { blocks, ir: withPolicy(ir), model: modelName, usage };
+        }
+        if (!attempt && review && canRecheckOmission(review, cleanSource(requirement))) {
+          previous = error;
+          recheckOmission = true;
+          reason = "独立重读原文，逐条核对充电路径和主控取电路径，区分可选与强制接口。保留逐字依据和全部未决问题。";
+          continue;
+        }
+        // Blind retry only for signal ownership. Never reveal the expected counts.
+        if (attempt || review?.code !== "EXTRACTION_MISMATCH" ||
+            !review.issues.every(i => /^(接口类型或数量|专用接口不一致|规划遗漏控制输出|控制输出或参考地遗漏)/.test(i)))
+          throw error;
+        previous = error;
+        reason = "仅重新核对接口归属。逐项区分独立引出与外设专用信号，不遗漏独立控制端子或调试座，不改动电气要求。";
+        continue;
+      }
       reason = String(error).slice(0, 500);
     }
   }
+  if (previous) throw previous;
   throw new Error("需求独立复核格式无效，未开始选型：" + reason);
 }
 
@@ -178,14 +308,16 @@ export function augmentBlocks(
   const text = String(requirement ?? "");
   const existing = new Set(blocks.map((block) => block.block.toLowerCase()));
   const result = [...blocks];
-  if (ir && interfaces.microphone !== "unspecified" && !blocks.some(b => /microphone|麦克风|咪头|语音输入/i.test(b.block))) {
+  if (interfaces.microphone === "external2P" && !blocks.some(b => /microphone|麦克风|咪头|语音输入/i.test(b.block))) {
+    result.unshift({block:"microphone connector", need:"外接咪头 + 板上 2P 咪头座", query:"Conn_01x02", minPins:2});
+  } else if (ir && interfaces.microphone !== "unspecified" && !blocks.some(b => /microphone|麦克风|咪头|语音输入/i.test(b.block))) {
     const digital = interfaces.microphone === "digital";
     result.unshift({ block: "microphone", need: digital ? "数字麦克风" : "驻极体咪头 ECM",
       query: digital ? "MEMS microphone" : "electret microphone", minPins: digital ? 4 : 2 });
   }
   for (const hint of ir ? [] : BLOCK_HINTS) {
     if (hint.block.block === "microphone") {
-      if (blocks.some(({ block }) => /语音输入|咪头|麦克风|microphone/i.test(block))) continue;
+      if (result.some(({ block }) => /语音输入|咪头|麦克风|microphone/i.test(block))) continue;
       if (!requestedAudioPhrases(text).some((phrase) => hint.test.test(phrase))) continue;
     } else if (!hint.test.test(text)) continue;
     if ([...existing].some((name) => name.includes(hint.block.block) || hint.block.block.includes(name))) {
@@ -201,6 +333,10 @@ export function augmentBlocks(
   }
   // 模组已集成的麦克风/功放不要去检索：直接去掉对应功能块；外接 ECM 时改写成 ECM 直连，
   // 咪头走端子外接时改写成 2P 端子（都不应该再逼模型找一颗麦克风器件）
+  if (ir?.facts.dedicated?.swd4P && !result.some(b => /SWD/i.test(b.block)))
+    result.unshift({block:"SWD", need:"SWDIO、SWCLK、3V3、GND 调试座", query:"Conn_01x04", minPins:4});
+  if (ir?.facts.dedicated?.relayComNo && !result.some(b => /relay|继电器/i.test(b.block)))
+    result.unshift({block:"relay", need:"继电器及 COM/NO 负载端子，核对直流额定值", query:"Relay", minPins:4});
   const size = interfaces.display?.size;
   if (size) {
     const header = {
@@ -211,6 +347,10 @@ export function augmentBlocks(
     result.splice(0, result.length, header, ...other);
   }
   const adapted = adaptBlocksForModule(result, moduleProfile, text, ir?.interfaces);
+  if (interfaces.microphone === "external2P") {
+    const sockets = adapted.blocks.filter(b => b.block === "microphone connector");
+    if (sockets.length) adapted.blocks = [sockets[0], ...adapted.blocks.filter(b => b.block !== "microphone connector")];
+  }
   if (ir && interfaces.controller) {
     const id = interfaces.controller;
     // 规划器有时只返回外围器件。指定主控必须保留在检索清单首位。

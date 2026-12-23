@@ -149,8 +149,10 @@ export async function runProductJsonLive(input: RunLiveInput): Promise<LiveFirmw
   const client = new lib.LiveClient({
     base: settings.base,
     timeout: settings.requestTimeoutSec,
+    signal: input.signal,
   });
 
+  assertAlive(input.signal);
   phase("平台", "login", "正在连接语音平台");
   try {
     await client.login(settings.user, settings.password);
@@ -178,6 +180,7 @@ export async function runProductJsonLive(input: RunLiveInput): Promise<LiveFirmw
   if (!productId || !sdkId) {
     phase("导入", "import", input.parent ? "继承上次成功版本" : "导入产品版本 JSON");
     await checkpoint("creating");
+    assertAlive(input.signal);
     try {
       const imported = input.parent ? await inheritSdk(client, input.parent, input.doc) : await client.importProduct(input.doc);
       productId = imported?.productId;
@@ -195,6 +198,7 @@ export async function runProductJsonLive(input: RunLiveInput): Promise<LiveFirmw
   if (!rev || rev.stage === "created") {
     phase("训练", "train_submit", "正在提交云端训练");
     await checkpoint("submitting");
+    assertAlive(input.signal);
     let submitted=false;
     try {
       await client.generateSdk(sdkId);

@@ -73,6 +73,7 @@ export interface TaskDetectionContext {
   previousReply?: string;
   /** 分类调用使用的模型；对话接口传用户当前选择的模型，不传则用后台默认模型 */
   model?: ChatOpenAI;
+  signal?: AbortSignal;
   /** 分类调用的 token 用量，供用量统计使用 */
   onUsage?: (usage: TokenUsage) => void;
 }
@@ -153,7 +154,7 @@ export async function detectTaskCategory(
       new SystemMessage(TASK_EXTRACTION_SYSTEM),
       new HumanMessage(userContent),
     ];
-    const response = await model.invoke(messages);
+    const response = await model.invoke(messages, { signal: context?.signal });
     const usageMeta = (response as { usage_metadata?: Record<string, unknown> })
       .usage_metadata;
     if (usageMeta) {
@@ -194,6 +195,7 @@ export async function detectTaskCategory(
       "任务分类为 none/未知，判定不创建任务"
     );
   } catch (err) {
+    context?.signal?.throwIfAborted();
     log.error(
       { err: err instanceof Error ? err.message : err },
       "任务分类 LLM 调用失败，判定不创建任务"

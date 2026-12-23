@@ -232,6 +232,7 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
     : (config.nodeEnv === "production" ? false : true);
   app.use(cors({
     origin: corsOrigins,
+    exposedHeaders: ["X-Brief-Stage"],
     credentials: true,
   }));
 

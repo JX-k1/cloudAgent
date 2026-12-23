@@ -1,3 +1,4 @@
+import { HARDWARE_PROMPT_LIMIT } from "../../hardware/requirementScope";
 // 对话内硬件设计（异步任务）接口。
 //
 // 对话卡片点「一键生成硬件」后走这里：建项目 → 入队 → 卡片轮询 job 状态。
@@ -29,6 +30,7 @@ import {
   startHardwareDesignFromBrief,
 } from "../../hardware/chatFlow";
 import { assertKicadQuota, kicadErrorStatus } from "../../hardware/kicadDesign";
+import { ChatRun } from "../services/chatRuns";
 import { cancelHardwareJobRun } from "../../hardware/jobs";
 import {
   getEnabledModelConfigByIdSync,
@@ -133,8 +135,10 @@ export function createHardwareJobsRouter(getConfig: () => AppConfig): Router {
     if (!Number.isInteger(conversationId) || conversationId <= 0 || !briefId) {
       return res.status(400).json({ error: "缺少会话或需求简报" });
     }
+    const run = new ChatRun(session.userId, conversationId, "hardware");
     try {
       const model = await resolveJobModelName(session.userId, req.body?.modelConfigId);
+      if (run.signal.aborted) return res.status(409).json({ error: "已停止执行" });
       const result = await startHardwareDesignFromBrief({
         userId: session.userId,
         conversationId,
@@ -157,6 +161,8 @@ export function createHardwareJobsRouter(getConfig: () => AppConfig): Router {
       res.status(status).json({
         error: err instanceof Error ? err.message : "启动硬件设计失败",
       });
+    } finally {
+      run.finish();
     }
   });
 
@@ -252,6 +258,7 @@ export function createHardwareJobsRouter(getConfig: () => AppConfig): Router {
         projectRequirement(project) || project.name.trim();
       if (!prompt) return res.status(400).json({ error: "缺少设计需求" });
 
+      if (prompt.length > HARDWARE_PROMPT_LIMIT) return res.status(400).json({ error: "硬件需求过长，最多 " + HARDWARE_PROMPT_LIMIT + " 字" });
       validateSubmission(projectRequirement(project), prompt, req.body?.projectPrompt, req.body?.confirmOverride);
       const job = await createHardwareJob({
         expectedPrompt: projectRequirement(project),
@@ -261,7 +268,7 @@ export function createHardwareJobsRouter(getConfig: () => AppConfig): Router {
         projectId: project.id,
         conversationId: project.source_conversation_id ?? null,
         kind,
-        prompt: prompt.slice(0, 20_000),
+        prompt,
         model,
       });
       res.status(201).json({ job: publicJob(job) });

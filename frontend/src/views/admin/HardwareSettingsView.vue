@@ -11,9 +11,10 @@ const settings = ref<AdminHardwareSettings | null>(null);
 const artifactDir = ref("data/hardware");
 const dailyGenerateLimit = ref(10);
 const specAgentDeadlineSeconds = ref(600);
-const requirementMaxChars = ref(600);
+const requirementMaxChars = ref(4000);
 const huaqiuSearchEnabled = ref(true);
 const partDownloadQuota = ref(3);
+const reviewMode = ref<AdminHardwareSettings["reviewMode"]>("standard");
 const partGateMode = ref<"strict" | "warn" | "off">("warn");
 const conversationHardwareEnabled = ref(true);
 const spreadCost = ref(0);
@@ -26,9 +27,10 @@ function applySettings(next: AdminHardwareSettings) {
   artifactDir.value = next.artifactDir;
   dailyGenerateLimit.value = next.dailyGenerateLimit;
   specAgentDeadlineSeconds.value = next.specAgentDeadlineSeconds ?? 600;
-  requirementMaxChars.value = next.requirementMaxChars ?? 600;
+  requirementMaxChars.value = next.requirementMaxChars ?? 4000;
   huaqiuSearchEnabled.value = next.huaqiuSearchEnabled ?? true;
   partDownloadQuota.value = next.partDownloadQuota ?? 3;
+  reviewMode.value = next.reviewMode ?? "standard";
   partGateMode.value = next.partGateMode ?? "warn";
   conversationHardwareEnabled.value = next.conversationHardwareEnabled !== false;
   spreadCost.value = next.spreadCost ?? 0;
@@ -61,6 +63,7 @@ async function save() {
       requirementMaxChars: requirementMaxChars.value,
       huaqiuSearchEnabled: huaqiuSearchEnabled.value,
       partDownloadQuota: partDownloadQuota.value,
+      reviewMode: reviewMode.value,
       partGateMode: partGateMode.value,
       conversationHardwareEnabled: conversationHardwareEnabled.value,
       spreadCost: spreadCost.value,
@@ -119,6 +122,18 @@ defineExpose({ refresh: load });
             </div>
           </el-form-item>
 
+          <el-form-item label="需求独立复核">
+            <el-select v-model="reviewMode" style="width: 260px">
+              <el-option label="严格 · 保留全部复核疑点" value="strict" />
+              <el-option label="标准 · 自动核验器件资料（默认）" value="standard" />
+              <el-option label="宽松 · 允许待确认的诊断预览" value="relaxed" />
+            </el-select>
+            <div class="hwadmin-help">
+              标准模式允许按工程规则选择未指定的常规参数。宽松模式下，非关键外观或布局偏好待确认时仅展示诊断预览，禁止投板。
+              所有模式均检查供电、主控、必需接口和电气安全。
+            </div>
+          </el-form-item>
+
           <el-form-item label="产物存储目录">
             <el-input
               v-model="artifactDir"
@@ -168,8 +183,7 @@ defineExpose({ refresh: load });
             />
             <div class="hwadmin-help">
               需求简报里 <code>hardwareRequirement</code>（会带入硬件设计页「需求输入」）的最大字符数，
-              默认 <b>600</b>，范围 100–4000。调大后简报可以保留更细的板框/供电/接口描述，
-              但硬件生成提示词也更长；超过 2000 字收益有限。
+              默认 <b>4000</b>，范围 100–4000。超限时保留原文并提示整理，避免截断板框、供电和接口要求。
             </div>
           </el-form-item>
 

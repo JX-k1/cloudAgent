@@ -1,5 +1,5 @@
 import type { AcceptanceReport } from "./requirement/acceptance";
-import type { RequirementIR } from "./requirement/ir";
+import { RequirementConflict, type RequirementIR } from "./requirement/ir";
 // In-process async job worker for chat-driven hardware generation.
 //
 // 对话卡片走异步任务：入队后由这里轮询领取，用 KiCad 引擎（design.yaml →
@@ -60,7 +60,7 @@ export function cancelHardwareJobRun(jobId: number): void {
 
 function jobPrompt(job: HardwareJobRow, projectSourcePrompt: string | null): string {
   const base = (projectSourcePrompt || "").trim();
-  return (job.prompt || base).trim().slice(0, 20_000);
+  return (job.prompt || base).trim();
 }
 
 async function failJob(job: HardwareJobRow, error: unknown): Promise<void> {
@@ -90,6 +90,7 @@ async function finishFailedJob(
     attempts: KicadAttempt[];
     diagnosticPreviewId?: string;
     requirementIR?: RequirementIR;
+    review?: RequirementConflict['review'];
     acceptance?: AcceptanceReport;
     error: string;
     kind: "generate" | "repair";
@@ -99,7 +100,7 @@ async function finishFailedJob(
 ): Promise<void> {
   await updateHardwareJob(job.id, {
     resultJson: JSON.stringify({
-      attempts: input.attempts,
+      attempts: input.attempts, review: input.review,
       requirementIR: input.requirementIR, acceptance: input.acceptance,
       usage: input.usage,
       durationMs: input.durationMs,
@@ -295,6 +296,7 @@ async function processJob(config: AppConfig, job: HardwareJobRow, lease: AbortSi
     await finishFailedJob(job, {
       model: usageModelName(usage),
       requirementIR, acceptance, usage,
+      review: err instanceof RequirementConflict ? err.review : undefined,
       durationMs: Date.now() - startedAt,
       attempts,
       error: message,

@@ -32,6 +32,7 @@ export interface HardwareEditIntent {
 
 export async function detectHardwareEditIntent(input: {
   model: ChatOpenAI;
+  signal?: AbortSignal;
   message: string;
   projectContext: string;
   conversation?: string;
@@ -50,7 +51,8 @@ export async function detectHardwareEditIntent(input: {
           .filter(Boolean)
           .join("\n\n"),
       ),
-    ]);
+    ], { signal: input.signal });
+    input.signal?.throwIfAborted();
     const usageMeta = (response as { usage_metadata?: Record<string, unknown> })
       .usage_metadata;
     if (usageMeta) {
@@ -72,6 +74,7 @@ export async function detectHardwareEditIntent(input: {
     const instruction = typeof parsed.instruction === "string" ? parsed.instruction.trim() : "";
     return { edit: edit && !!instruction, instruction: instruction.slice(0, 2000) };
   } catch (err) {
+    input.signal?.throwIfAborted();
     log.warn({ err }, "硬件修改意图识别失败，按普通对话处理");
     return { edit: false, instruction: "" };
   }

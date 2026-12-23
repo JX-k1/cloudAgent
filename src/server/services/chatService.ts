@@ -8,6 +8,7 @@ import { trimHistory } from "../../agent";
 
 export interface ChatStreamConfig {
   model: ChatOpenAI;
+  signal?: AbortSignal;
   systemPrompt: string;
   maxHistoryTokens: number;
   history: BaseMessage[];
@@ -62,13 +63,15 @@ export async function streamChat(
   const maxIters = config.maxIterations ?? 10;
 
   for (let iteration = 0; iteration < maxIters; iteration++) {
+    config.signal?.throwIfAborted();
     const modelWithTools = tools.length ? config.model.bindTools(tools) : config.model;
 
     const chunks: AIMessageChunk[] = [];
     let hasToolCalls = false;
 
-    const stream = await modelWithTools.stream(messages);
+    const stream = await modelWithTools.stream(messages, { signal: config.signal });
     for await (const chunk of stream) {
+      config.signal?.throwIfAborted();
       const typed = chunk as AIMessageChunk;
       chunks.push(typed);
 
@@ -112,6 +115,7 @@ export async function streamChat(
       }
 
       for (const call of tc) {
+        config.signal?.throwIfAborted();
         const tool = tools.find((t) => t.name === call.name);
         if (tool) {
           try {
@@ -120,6 +124,7 @@ export async function streamChat(
                 ? JSON.parse(call.args)
                 : call.args;
             const result = await invokeToolWithPolicy(tool, args, {
+              signal: config.signal,
               userId: config.userId,
               conversationId: config.conversationId,
             });
@@ -130,6 +135,7 @@ export async function streamChat(
               })
             );
           } catch (err) {
+            config.signal?.throwIfAborted();
             console.error("[chatService] 工具调用失败:", err instanceof Error ? err.message : err);
             messages.push(
               new ToolMessage({
@@ -145,6 +151,7 @@ export async function streamChat(
     }
   }
 
+  config.signal?.throwIfAborted();
   return {
     fullContent,
     usage: usageTotals

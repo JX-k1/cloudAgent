@@ -6,8 +6,21 @@ export async function listConversations(): Promise<Conversation[]> {
   return data;
 }
 
-export async function getMessages(convId: number): Promise<MessageRow[]> {
-  const { data } = await http.get<MessageRow[]>(`/conversations/${convId}/messages`);
+export async function getMessages(convId: number, checkBrief = false) {
+  const { data, headers } = await http.get<MessageRow[]>(`/conversations/${convId}/messages`, {
+    params: checkBrief ? { checkBrief: 1 } : undefined,
+  });
+  const stage = headers?.["x-brief-stage"];
+  return {
+    messages: data,
+    briefStage: stage === "analyzing" || stage === "brief" || stage === "brief_update" ? stage : null,
+  };
+}
+
+export async function stopConversation(conversationId: number) {
+  const { data } = await http.post<{ ok: boolean; errors: string[] }>("/chat", {
+    action: "stop", conversationId,
+  });
   return data;
 }
 

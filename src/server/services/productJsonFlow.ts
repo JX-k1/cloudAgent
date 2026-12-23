@@ -6,6 +6,7 @@
 //
 // 与远端链的唯一区别：任务 ID 是本地生成的（pj + 32 位 hex），不经过远端执行器。
 
+import { STOP_REASON, type ChatRun } from "./chatRuns";
 import { briefOutcome } from "./briefOutcome";
 import { randomUUID } from "node:crypto";
 
@@ -44,6 +45,7 @@ export function createLocalTaskId(): string {
 }
 
 export interface ProductJsonFlowParams {
+  run: ChatRun;
   /** SSE 响应对象（createTaskStream 需要绑定/解绑） */
   res: any;
   write: (chunk: string) => void;
@@ -117,7 +119,7 @@ export async function runProductJsonFirmwareFlow(
   );
 
   const phasesEmitted: TaskPhaseEmit[] = [];
-  const controller = new AbortController();
+  const controller = params.run.controller;
   let timedOut = false;
 
   createTaskStream(taskId, {
@@ -126,7 +128,7 @@ export async function runProductJsonFirmwareFlow(
     userId: params.userId,
     phasesEmitted,
     timeout: setTimeout(() => {
-      if (timedOut) return;
+      if (timedOut || controller.signal.aborted) return;
       timedOut = true;
       controller.abort();
       log.warn({ taskId }, "产品版本固件任务超时");
@@ -152,7 +154,14 @@ export async function runProductJsonFirmwareFlow(
     });
   }
 
-  void runProductJsonPipeline({
+  let submittedToPlatform = false;
+  const done = getTaskStreams().get(taskId)?.donePromise;
+  const stop = () => {
+    if (!timedOut) failTaskStream(taskId, STOP_REASON);
+  };
+  if (controller.signal.aborted) stop();
+  else controller.signal.addEventListener("abort", stop, { once: true });
+  if (!controller.signal.aborted) void runProductJsonPipeline({
     config: params.config,
     settings,
     module: params.module,
@@ -164,16 +173,17 @@ export async function runProductJsonFirmwareFlow(
     conversationId: params.conversationId,
     signal: controller.signal,
     onPhase: (name, step, detail) => {
-      if (timedOut) return;
+      if (timedOut || controller.signal.aborted) return;
+      if (step === "train_submit" || step === "firmware_wait") submittedToPlatform = true;
       pushPhaseToStream(taskId, { phase_name: name, step, detail });
     },
     onLog: (line) => {
-      if (timedOut) return;
+      if (timedOut || controller.signal.aborted) return;
       log.info({ taskId }, line);
     },
   })
     .then((result) => {
-      if (timedOut) return;
+      if (timedOut || controller.signal.aborted) return;
       if (result.ok) {
         completeTaskStream(taskId, result.resultText, result.firmwareLink || undefined);
       } else {
@@ -181,12 +191,12 @@ export async function runProductJsonFirmwareFlow(
       }
     })
     .catch((err) => {
-      if (timedOut) return;
+      if (timedOut || controller.signal.aborted) return;
       failTaskStream(taskId, textOf(err));
     });
 
-  const stream = getTaskStreams().get(taskId);
-  if (stream?.donePromise) await stream.donePromise;
+  await done;
+  controller.signal.removeEventListener("abort", stop);
 
   const task = await getTask(taskId);
   const finalStatus =
@@ -218,7 +228,9 @@ export async function runProductJsonFirmwareFlow(
     }
   }
 
-  const text = briefOutcome(finalStatus, task?.result);
+  const text = briefOutcome(finalStatus, task?.result) +
+    (submittedToPlatform && task?.result === STOP_REASON
+      ? " 外部固件平台不提供取消接口，已提交的训练或构建可能继续运行。" : "");
   write(`data: ${JSON.stringify({ text })}\n\n`);
   await addMessage(params.conversationId, "ai", text).catch(() => {});
   try {

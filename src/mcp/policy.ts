@@ -4,6 +4,7 @@ import { recordToolAudit } from "../db/toolAudits";
 export type ToolPermission = "read" | "write" | "dangerous";
 
 export interface ToolInvocationContext {
+  signal?: AbortSignal;
   userId?: number | null;
   conversationId?: number | null;
 }
@@ -58,7 +59,7 @@ export async function invokeToolWithPolicy(
   }
 
   try {
-    const result = await tool.invoke(args);
+    const result = await tool.invoke(args, { signal: context.signal });
     const text = resultText(result);
     await recordToolAudit({
       userId: context.userId,

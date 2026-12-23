@@ -1,3 +1,4 @@
+import { defaultMicSocket } from "./audioRequirements";
 import { documentedMatch } from "./requirement/capabilities";
 import { isBoardConnector } from "./connectors";
 import { dcRails } from "./electricalGraph";
@@ -48,6 +49,7 @@ export type InterfaceRequirements = Readonly<{
   channel?: "M1" | "M2";
   ph2Ports?: readonly ("microphone" | "speaker")[];
   speaker2P: boolean;
+  speakerOutput?: boolean;
   uart4P: boolean;
   display?: Display;
 }>;
@@ -81,7 +83,7 @@ function parseDisplay(text: string): Display | undefined {
 
 export function parseInterfaceRequirements(text: string): InterfaceRequirements {
   const mode = micInterfaceFromText(text);
-  const microphone = wantsDigitalMic(text) ? "digital" : mode === "connector" ? "external2P"
+  const microphone = wantsDigitalMic(text) ? "digital" : (mode === "connector" || defaultMicSocket(text)) ? "external2P"
     : mode === "component" && /(?:板载|板上(?:安装|放置|焊接))[^。；;，,\n]{0,12}(?:咪头|麦克风|ECM)/i.test(text) ? "onboardECM" : "unspecified";
   const channel = /(?:咪头|麦克风)[^。；;，,\n]{0,18}(M[12])(?:±|\+\/-)/i.exec(text)?.[1].toUpperCase() as "M1" | "M2" | undefined;
   const controller = requiredVoiceModule(text);
@@ -96,7 +98,7 @@ export function parseInterfaceRequirements(text: string): InterfaceRequirements 
 
 export function interfacePrompt(spec: InterfaceRequirements): string {
   if (!spec.controller && !spec.display && !spec.speaker2P && !spec.uart4P && spec.microphone === "unspecified") return "";
-  return "接口约束（external2P 只放外接咪头座，speaker2P 为独立 SPK± 喇叭端子，uart4P 仅接 TX/RX/GND 且另留一脚悬空，display 为屏幕排母，ports 指定主控引脚，module3V3 要接模组输出）\n" + JSON.stringify(spec);
+  return "接口约束（external2P 为外接咪头加板上 2P 咪头座，PCB 只放咪头座，正负端分别接目标通道，不额外放驻极体，speaker2P 为独立 SPK± 喇叭端子，uart4P 仅接 TX/RX/GND 且另留一脚悬空，display 为屏幕排母，ports 指定主控引脚，module3V3 要接模组输出）\n" + JSON.stringify(spec);
 }
 
 const key = (s: string) => s.toUpperCase().replace(/[-_ ]/g, "");
@@ -167,8 +169,9 @@ function displayIssue(p: Part, display: Display, endpoints: Pin[], rails: Return
   }
 }
 
-function audioPair(p: Part, endpoints: Pin[], prefixes: string[]): boolean {
-  if (!isBoardConnector(p) || p.pins?.length !== 2 || p.nc?.length) return false;
+function audioPair(p: Part, endpoints: Pin[], prefixes: string[], allowSpeaker = false): boolean {
+  const speaker = allowSpeaker && /^Device:Speaker(?:_Small)?$/.test(p.libId);
+  if ((!speaker && !isBoardConnector(p)) || p.pins?.length !== 2 || p.nc?.length) return false;
   const nets = new Set(p.pins.map(pin => pin.net));
   if (nets.size !== 2) return false;
   for (const prefix of prefixes) {
@@ -202,6 +205,9 @@ export function inspectInterfaces(input: Input, parts: Part[]) {
     errors.push(refs + " 4P 串口必须接主控 TX、RX 和 GND，另留一个空脚，禁止引出电源");
   const speaker = parts.filter(p => controllers.some(c => audioPair(p, c.pins ?? [], ["SPK"])));
   const microphone: Part[] = [];
+  if (spec.speakerOutput && !spec.speaker2P &&
+      !parts.some(p => controllers.some(c => audioPair(p, c.pins ?? [], ["SPK"], true))))
+    errors.push(refs + " 必须将 SPK+、SPK- 分别接到喇叭或独立 2P 喇叭座，不能悬空");
   if (spec.speaker2P && !speaker.length)
     errors.push(refs + " 缺少独立连接 SPK+ 和 SPK- 的 2P 喇叭座，不能用地线代替 SPK-");
   const onboard = parts.filter(p => isImportedMic(p) || /^(Sensor_Audio:|Device:Microphone|Microphone:)/i.test(p.libId));

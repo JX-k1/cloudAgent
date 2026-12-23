@@ -1,3 +1,9 @@
+import { getConversation, addMessage } from "../../db";
+import { invalidateMessages } from "../../redis";
+import { ChatRun } from "../services/chatRuns";
+import { stopChat } from "../services/stopChat";
+import { isStopIntent } from "../services/stopIntent";
+import { openChatStream } from "./chat/shared";
 import { Router } from "express";
 import type { ChatAgent } from "../../agent";
 import type { AppConfig } from "../../types";
@@ -16,16 +22,35 @@ export function createChatRouter(
     const session = (req as typeof req & { _session?: Session })._session;
     if (!session) return res.status(401).json({ error: "未登录" });
     const context = { req, res, session };
-    switch (req.body?.action) {
-      case "confirm":
-      case "retry":
-        return handleConfirmBrief(context, getChatConfig, req.body.action === "retry");
-      case "voice_options":
-        return handleVoiceOptions(context);
-      case "cancel":
-        return handleCancelBrief(context);
-      default:
-        return handleMessage(context, getAgent, getChatConfig);
+    const action = req.body?.action;
+    const typedStop = !action && session.conversationId && !req.body?.attachments?.length &&
+      typeof req.body?.message === "string" && isStopIntent(req.body.message);
+    if (action === "stop" || typedStop) {
+      const id = typedStop ? session.conversationId : Number(req.body.conversationId);
+      if (!id || !Number.isSafeInteger(id) || !await getConversation(session.userId, id)) {
+        return res.status(404).json({ error: "会话不存在" });
+      }
+      const result = await stopChat(session.userId, id);
+      if (!typedStop) return res.json(result);
+      const text = result.ok ? "已停止当前对话执行。" : result.errors.join("；");
+      await addMessage(id, "human", req.body.message);
+      await addMessage(id, "ai", text);
+      invalidateMessages(session.userId, id);
+      const { safeWrite, safeEnd } = openChatStream(res);
+      safeWrite(`data: ${JSON.stringify({ text })}\n\ndata: [DONE]\n\n`);
+      return safeEnd();
+    }
+    if (action === "voice_options") return handleVoiceOptions(context);
+    if (action === "cancel") return handleCancelBrief(context);
+    const confirming = action === "confirm" || action === "retry";
+    const run = new ChatRun(session.userId, session.conversationId ?? 0, confirming ? "software" : "message");
+    try {
+      if (confirming) {
+        return await handleConfirmBrief(context, getChatConfig, action === "retry", run);
+      }
+      return await handleMessage(context, getAgent, getChatConfig, run);
+    } finally {
+      run.finish();
     }
   });
 

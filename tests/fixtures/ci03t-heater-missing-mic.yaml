@@ -1,0 +1,102 @@
+# 校验未通过的设计草稿（不可直接下单，仅供查看/手工接续）
+name: "ci03t-voice-carrier"
+fab: "jlcpcb"
+board:
+  width: 70
+  height: 50
+  layers: 2
+  thickness: 1.6
+  corner_radius: 2
+  ground_plane: "GND"
+  margin: 3
+  mounting_holes: 2.2
+power_nets: ["+5V", "GND"]
+net_classes:
+  Power:
+    nets: ["+5V", "GND"]
+    track_width: 0.9
+  Signal:
+    nets: ["3V3"]
+    track_width: 0.25
+parts:
+  - ref: "U1"
+    symbol: "ci03t:CI-03T"
+    footprint: "ci03t:CI-03T"
+    value: "CI-03T"
+    pins: {1: "+5V", 2: "GND", 3: "3V3", 6: "HEATER_PWM2", 8: "GND", 9: "MIC_P", 10: "MIC_BIAS", 16: "HEATER_PWM", 17: "PG_EN", 18: "U0_TX_MOD", 19: "U0_RX_MOD", 20: "GND", 21: "SPK_N", 22: "SPK_P"}
+    nc: ["4", "5", "7", "11", "12", "13", "14", "15"]
+  - ref: "J1"
+    symbol: "Connector:Screw_Terminal_01x02"
+    footprint: "TerminalBlock_CUI:TerminalBlock_CUI_TB007-508-02_1x02_P5.08mm_Horizontal"
+    value: "5V_IN"
+    pins: {1: "+5V", 2: "GND"}
+  - ref: "J2"
+    symbol: "Connector:Screw_Terminal_01x03"
+    footprint: "TerminalBlock_CUI:TerminalBlock_CUI_TB007-508-03_1x03_P5.08mm_Horizontal"
+    value: "HEATER_PWM"
+    pins: {1: "HEATER_PWM", 2: "GND", 3: "HEATER_PWM2"}
+  - ref: "J3"
+    symbol: "Connector_Generic:Conn_01x02"
+    footprint: "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical"
+    value: "SPK"
+    pins: {1: "SPK_P", 2: "SPK_N"}
+  - ref: "J4"
+    symbol: "Connector_Generic:Conn_01x04"
+    footprint: "Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical"
+    value: "UART0"
+    pins: {1: "GND", 2: "UART0_TX", 3: "UART0_RX", 4: "GND"}
+  - ref: "TP1"
+    symbol: "Connector:TestPoint"
+    footprint: "TestPoint:TestPoint_Pad_D1.5mm"
+    value: "UART0_TX"
+    pins: {1: "UART0_TX"}
+  - ref: "TP2"
+    symbol: "Connector:TestPoint"
+    footprint: "TestPoint:TestPoint_Pad_D1.5mm"
+    value: "UART0_RX"
+    pins: {1: "UART0_RX"}
+  - ref: "TP3"
+    symbol: "Connector:TestPoint"
+    footprint: "TestPoint:TestPoint_Pad_D1.5mm"
+    value: "GND"
+    pins: {1: "GND"}
+  - ref: "R1"
+    symbol: "Device:R"
+    footprint: "Resistor_SMD:R_0402_1005Metric"
+    value: "2k2"
+    pins: {1: "MIC_BIAS", 2: "MIC_P"}
+  - ref: "R2"
+    symbol: "Device:R"
+    footprint: "Resistor_SMD:R_0402_1005Metric"
+    value: "2k2"
+    pins: {1: "3V3", 2: "U0_RX_MOD"}
+  - ref: "R3"
+    symbol: "Device:R"
+    footprint: "Resistor_SMD:R_0402_1005Metric"
+    value: "10k"
+    pins: {1: "PG_EN", 2: "GND"}
+  - ref: "R4"
+    symbol: "Device:R"
+    footprint: "Resistor_SMD:R_0402_1005Metric"
+    value: "100"
+    pins: {1: "U0_TX_MOD", 2: "UART0_TX"}
+  - ref: "R5"
+    symbol: "Device:R"
+    footprint: "Resistor_SMD:R_0402_1005Metric"
+    value: "100"
+    pins: {1: "U0_RX_MOD", 2: "UART0_RX"}
+  - ref: "C1"
+    symbol: "Device:C_Polarized"
+    footprint: "Capacitor_SMD:CP_Elec_6.3x5.8"
+    value: "100uF/16V"
+    pins: {1: "+5V", 2: "GND"}
+  - ref: "C2"
+    symbol: "Device:C"
+    footprint: "Capacitor_SMD:C_0402_1005Metric"
+    value: "100nF"
+    pins: {1: "+5V", 2: "GND"}
+  - ref: "C3"
+    symbol: "Device:C"
+    footprint: "Capacitor_SMD:C_0402_1005Metric"
+    value: "10uF"
+    pins: {1: "3V3", 2: "GND"}

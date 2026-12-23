@@ -1784,6 +1784,36 @@
   /* border-bottom-left-radius: var(--radius-sm); */
   /* border: 1px solid var(--border); */
 }
+.message.assistant .markdown-table {
+  margin: 12px 0 16px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.message.assistant .markdown-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 15px;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+.message.assistant .markdown-table :is(th, td) {
+  min-width: 6em;
+  padding: 10px 14px;
+  text-align: left;
+  vertical-align: top;
+}
+.message.assistant .markdown-table th {
+  background: var(--bg-secondary);
+  font-weight: 600;
+}
+.message.assistant .markdown-table td {
+  border-top: 1px solid var(--border);
+}
+.message.assistant .markdown-table :is(th, td):not(:first-child) {
+  min-width: 11em;
+  border-left: 1px solid var(--border);
+}
 .message .content pre {
   /* 仅缩进式代码块会走到这里（围栏代码块由 .code-block 提供深色底） */
   background: rgba(0, 0, 0, 0.03);
@@ -2049,6 +2079,27 @@
   flex-wrap: nowrap;
   align-items: center;
   gap: 6px 8px;
+}
+.composer-actions .stop-execution {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 18px;
+  color: white;
+  background: #b42318;
+  cursor: pointer;
+}
+.composer-actions .stop-execution:disabled {
+  opacity: .7;
+  cursor: wait;
+}
+.composer-actions .stop-execution + #send-btn {
+  margin-left: 0;
 }
 .composer-actions #send-btn {
   margin-left: auto;

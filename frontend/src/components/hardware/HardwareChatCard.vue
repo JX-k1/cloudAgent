@@ -23,6 +23,8 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  activity: [projectId: number, running: boolean];
+  supplement: [name: string, questions: string[]];
   completed: [projectId: number];
   failed: [projectId: number, justFailed: boolean];
 }>();
@@ -211,6 +213,7 @@ async function load(initial = false) {
     if (stopped) return;
     const wasRunning = running.value && next.job?.id === job.value?.id;
     card.value = next;
+    emit("activity", props.projectId, running.value);
     error.value = "";
     const active = next.job;
     if (active) {
@@ -284,6 +287,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopped = true;
+  emit("activity", props.projectId, false);
   clearTimer();
 });
 </script>
@@ -339,6 +343,16 @@ onBeforeUnmount(() => {
       </div>
     </details>
 
+    <div v-if="job?.status === 'failed' && job.result?.review?.code === 'MISSING_PARAMETER'" class="hw-chat-card-attachment">
+      <strong>生成前还需要确认以下参数</strong>
+      <ul>
+        <li v-for="(item, index) in job.result.review.inventory.unresolved" :key="index">{{ item }}</li>
+      </ul>
+      <button type="button" class="hw-chat-card-btn is-ghost"
+        @click="emit('supplement', project?.name || name, job.result.review.inventory.unresolved)">
+        在对话中补充参数
+      </button>
+    </div>
     <p v-else-if="job?.status === 'failed'" class="hw-chat-card-error">
       {{ design ? "最近一次重新生成失败：" : "生成失败：" }}{{ job.error || "请重试" }}
     </p>
