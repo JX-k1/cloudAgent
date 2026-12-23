@@ -430,12 +430,11 @@ async function handleFrame(raw: string): Promise<void> {
     payload: {
       eventId: notification.eventId,
       seq: notification.seq,
-      customer: notification.customer,
       importance: notification.importance ?? null,
       eventType: notification.eventType ?? null,
       planId: notification.planId ?? null,
-      actorName: notification.actorName,
-      body: notification.body,
+      actorName: notification.actorName?.slice(0, 64),
+      body: notification.body?.slice(0, 200),
       createdAt: notification.createdAt,
     },
   }).catch(() => {});

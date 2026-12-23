@@ -20,6 +20,13 @@ const emit = defineEmits<{
 
 const language = ref("cn");
 const wake = ref("");
+const isCi = computed(() => props.options?.module?.family === "qytl");
+const formattedWake = computed(() => {
+  const text = wake.value.trim();
+  if (language.value !== "en") return text;
+  const words = text.replace(/[ -]+/g, " ");
+  return isCi.value ? words.toUpperCase().replace(/ /g, "-") : words;
+});
 const welcome = ref("");
 const speaker = ref("");
 const errors = ref<string[]>([]);
@@ -138,6 +145,10 @@ function validate(): boolean {
     else if (wakeText.length < 2 || wakeText.length > 10) list.push("唤醒词长度请在 2-10 个字之间");
   } else if (/[\u4e00-\u9fff]/.test(wakeText)) {
     list.push(`${language.value} 唤醒词不能含中文`);
+  } else if (language.value === "en" && !/^[A-Za-z]+(?:[ -]+[A-Za-z]+)*$/.test(wakeText)) {
+    list.push("英文唤醒词只能用英文字母、空格和短横线");
+  } else if (formattedWake.value.length > 20) {
+    list.push("唤醒词不要超过 20 个字符");
   }
 
   if (!speaker.value) list.push("请选择音色");
@@ -152,6 +163,8 @@ function validate(): boolean {
   else if (welcomeText.length > 60) list.push("开机播报不要超过 60 个字符");
   else if (language.value === "en" && /[\u4e00-\u9fff]/.test(welcomeText)) {
     list.push("英文产品的开机播报不能含中文");
+  } else if (language.value === "en" && !/^[A-Za-z ,.?]+$/.test(welcomeText)) {
+    list.push("英文开机播报仅支持英文字母、空格和英文逗号、句号、问号");
   }
 
   errors.value = list;
@@ -163,7 +176,7 @@ function submit() {
   stopAudio();
   emit("submit", {
     language: language.value,
-    wakeupWord: wake.value.trim(),
+    wakeupWord: formattedWake.value,
     speaker: speaker.value,
     welcome: welcome.value.trim(),
     speakerName: selectedSpeaker.value?.name,
@@ -223,12 +236,17 @@ onBeforeUnmount(stopAudio);
           <input
             v-model="wake"
             class="vc-input"
-            :placeholder="language === 'cn' ? '3-6 个汉字，如：你好小美' : '例如：HI MEI'"
+            :placeholder="group?.wakeWords[0] || '请输入唤醒词'"
             @input="errors = []"
           />
-          <p class="vc-hint">
+          <p v-if="language === 'en'" class="vc-hint">
+            建议用 2–4 个常见单词、4–6 个音节，避免拼音、问候语和叠词。
+            {{ isCi ? "CI 系列自动转为全大写，用短横线连接。" : "SU 系列用空格分词。" }}
+            <span v-if="formattedWake !== wake.trim()">将使用 {{ formattedWake }}</span>
+          </p>
+          <p v-else class="vc-hint">
             {{ language === "cn"
-              ? "可直接手动填写；纯汉字、不能含数字和标点。"
+              ? "建议用 4–6 个汉字，不能含数字和标点。"
               : "可直接手动填写；不能含中文和数字。" }}
           </p>
         </section>

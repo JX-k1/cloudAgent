@@ -1,3 +1,4 @@
+import { accepted, snapshotId } from "./requirement/acceptance";
 // KiCad 生成结果的共享落库逻辑：每日额度校验、Token 记账、版本保存与产物归档。
 //
 // 同步接口（POST /api/kicad-preview/auto）和对话内异步任务（hardware_generation_jobs
@@ -8,7 +9,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 
 import { logger } from "../logger";
-import { canArchivePreview } from "./designQuality";
+import { canArchivePreview, validateElectrical } from "./designQuality";
 import { getHardwareSettingsSync } from "../db/hardwareSettings";
 import {
   countHardwareGenerationsToday,
@@ -24,7 +25,7 @@ import { createHardwareArtifact } from "../db/hardwareArtifacts";
 import { HardwareGenerationError } from "./model";
 import {
   kicadPreviewAsset,
-  readKicadPreviewYaml,
+  readKicadPreviewYaml, readPreviewRequirement,
   type KicadPreviewResult,
 } from "./kicadPreview";
 import type { HardwareTokenUsage } from "./modelUsage";
@@ -141,6 +142,13 @@ export async function saveKicadPreviewAsDesign(input: {
 
   const preview = input.preview;
   const yaml = await readKicadPreviewYaml(preview.id);
+  const requirementIR = await readPreviewRequirement(preview.id);
+  const acceptance = preview.quality?.acceptance;
+  if (requirementIR?.version === 2 || acceptance) {
+    if (requirementIR?.version !== 2 || !accepted(acceptance) || acceptance?.snapshot !== snapshotId(requirementIR))
+      throw new HardwareGenerationError(409, "需求验收报告缺失或与当前版本不匹配");
+    validateElectrical(yaml, input.job?.requirement, requirementIR);
+  }
   if (!canArchivePreview(preview, yaml)) {
     throw new HardwareGenerationError(409, "工程尚未通过电气与板图检查，不能保存为已检查版本");
   }
@@ -170,6 +178,7 @@ export async function saveKicadPreviewAsDesign(input: {
       description,
       specJson: {
         kicadPreviewId: preview.id,
+        requirementIR,
         ...(input.job?.requirement ? { requirement: input.job.requirement } : {}),
         metrics: preview.metrics,
         quality: preview.quality,

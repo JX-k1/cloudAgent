@@ -12,7 +12,9 @@ from placement import write_positions
 
 def route(pcb, plane, grid):
     from traceforge.kicad.route import RouteOptions, route_board
-    return route_board(pcb, RouteOptions(time_limit=60, repair_time=60, grid=grid,
+    from antenna import route_constraints
+    with route_constraints(pcb):
+        return route_board(pcb, RouteOptions(time_limit=60, repair_time=60, grid=grid,
                                          plane_nets=[plane] if plane else [])).to_dict()
 
 

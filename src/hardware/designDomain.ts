@@ -16,6 +16,7 @@
 //   - 安规：IEC 62368-1（250V/PD2/材料组 IIIa）加强绝缘爬电 ≥5mm、电气间隙 ≥3mm，
 //     初-次级只允许变压器/光耦跨越（与 kicadElecLint 的 ISOLATION_BRIDGED 同口径）。
 
+import type { BoardKind } from "./requirement/inventory";
 export type DesignDomain = "low-voltage" | "mains";
 
 /** 强特征：出现任意一个就基本可以确定是市电/隔离电源板 */
@@ -48,7 +49,10 @@ const MAINS_WEAK_HINTS: RegExp[] = [
 ];
 
 export function detectDesignDomain(text: unknown): DesignDomain {
-  const raw = String(text ?? "");
+  // 仅消去明确排除的回路和归属外板的安规说明，保留同句中本板的市电证据。
+  const raw = String(text ?? "")
+    .replace(/(?:不(?:需要?|涉及|包含|接入|设计|设置|使用|做)|无)(?:在本板上?)?(?:市电(?:高压)?|交流输入)(?:回路|电路|输入)?(?=$|[，。；、,;\s])/g, "")
+    .replace(/(?:市电(?:高压)?(?:回路|输入)?|安规(?:要求|设计)?)(?:均|都)?(?:在|由)(?:整机|外部|独立)?(?:功率板|电源板)(?:侧|上)?(?:负责|处理|实现|完成)/g, "");
   if (!raw.trim()) return "low-voltage";
   // 强特征命中一个就够：这类词只会出现在市电/隔离电源需求里
   if (MAINS_STRONG_HINTS.some((pattern) => pattern.test(raw))) return "mains";
@@ -176,7 +180,30 @@ const MAINS_BOARD_RULES = [
  * 通用规则放在后面收口：先给本域必须落地的器件/网络，再用 ERC/DRC 的通行约束防止
  * 「器件都对、但网表接不通」的隐性错误（电源没驱动、控制脚悬空、极性写反、板框太挤）。
  */
-export function boardRulesLines(domain: DesignDomain): string[] {
+export const boardKindNames: Record<BoardKind, string> = {
+  digital: "低压数字板", motor: "电机驱动板", battery: "电池供电与充放电板", dc_conversion: "直流电源变换板",
+  mains_switch: "市电开关板", mains_measurement: "市电采集板", mains_control: "市电调功板",
+  mains_conversion: "市电电源变换板", mains_mixed: "市电多功能板", unknown: "待确认",
+};
+
+export function boardRulesLines(domain: DesignDomain, kind?: BoardKind): string[] {
+  if (kind && domain === "mains") {
+    const specialized: Partial<Record<BoardKind,string>> = {
+      mains_switch: "检查开关触点与控制侧的隔离、负载路径及保护。不得自行添加市电变换电源。",
+      mains_measurement: "核对测量前端与采集接口的隔离边界、输入范围和保护。不得自行添加电源变换功能。",
+      mains_control: "核对功率控制器件、驱动隔离、输入保护和负载端子。",
+      mains_conversion: "按实际输入输出、负载及隔离要求选择电源变换拓扑。不得套用预设输出电压。",
+      mains_mixed: "逐个核对市电变换、采集、开关或调功回路及各自的保护和隔离。",
+    };
+    return [boardKindNames[kind], specialized[kind] ?? "",
+      "按需求区分本板输入、外部负载和控制电源。市电端子、输入保护及隔离必须有实际电路连接。禁止跨隔离域并网。", ...COMMON_BOARD_RULES];
+  }
+  if (kind && kind !== "digital") {
+    const rule = kind === "motor" ? "逐路核对驱动接口、负载电源及保护，禁止用 GPIO 直接替代驱动级。"
+      : kind === "battery" ? "区分电芯、充电输入与系统负载的供电路径和保护要求。"
+      : "逐路区分输入、输出和反馈网络，按需求核对输出电压与负载。";
+    return [boardKindNames[kind], rule, ...COMMON_BOARD_RULES];
+  }
   const domainRules = domain === "mains" ? MAINS_BOARD_RULES : LOW_VOLTAGE_BOARD_RULES;
   return [...domainRules, ...COMMON_BOARD_RULES];
 }

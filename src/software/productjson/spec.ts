@@ -1,4 +1,5 @@
 import { jlFeatures, patchJlSpec } from "./jlFeatures";
+import { englishVoiceSpec } from "./englishVoice";
 import { needsToyPeripheralSetup, JL_TOY_SCOPE, softwareIntentText } from "./defaultModule";
 // 需求 → spec（产品版本配置意图）。
 //
@@ -22,7 +23,26 @@ import {
   type ProductJsonModule,
 } from "./lib";
 import { optimizeSpecBroadcast, recommendedVoiceChars } from "./voiceBudget";
-import { applyVoicePreference, type VoicePreference } from "./voiceOptions";
+import { applyVoicePreference, requiredVoiceLanguage, type VoicePreference } from "./voiceOptions";
+
+// CI-03T 的默认模型仅识别普通话。英文使用同级的通用 Pro 模型，给播报留出空间。
+function voiceModule(module: ProductJsonModule, language?: string): ProductJsonModule {
+  if (module.name !== "CI-03T" || language !== "en") return module;
+  const signal = { ...module.defaults.signal, ACmodel: "V01111", dnn_level: 2 };
+  return { ...module, defaults: { ...module.defaults, signal } };
+}
+
+export async function alignVoiceModel(spec: any, module: ProductJsonModule) {
+  const language = spec.product.language;
+  if (module.name !== "CI-03T" || !["cn", "en"].includes(language)) return spec;
+  const signal = spec.signal ?? {};
+  const current = signal.ACmodel && await getAcousticModel(signal.ACmodel);
+  if (current?.lang === language) {
+    return { ...spec, signal: { ...signal, dnn_level: current.level } };
+  }
+  const { ACmodel, dnn_level } = voiceModule(module, language).defaults.signal;
+  return { ...spec, signal: { ...signal, ACmodel, dnn_level } };
+}
 
 export class ProductJsonSpecError extends Error {
   errors: string[];
@@ -123,7 +143,7 @@ export function specSystemPrompt(
     "{",
     '  "product": {"name": "产品名（≤20 字）", "language": "cn", "goods_name": "品类名（≤10 字）"},',
     '  "version": {"mode": 2, "describe": "本版说明（≤40 字）", "date": "YYYYMMDD"},',
-    '  "wakeup": {"sensitive": "low|middle|high", "words": ["3-6 字中文唤醒词，不含数字"], "replies": ["应答语"]},',
+    '  "wakeup": {"sensitive": "low|middle|high", "words": ["目标语言的唤醒词"], "replies": ["应答语"]},',
     '  "voice": {"welcome": {"enable": true, "text": "开机播报"}, "exit": {"time": 15, "cmds": ["退出词"], "replies": ["退出应答"]}},',
     '  "pins": [],',
     '  "behaviors": [',
@@ -146,7 +166,9 @@ export function specSystemPrompt(
     "",
     "硬性规则：",
     "- action 必须匹配 ^[a-zA-Z$_][a-zA-Z\\d_]*$，长度 2–15，全局唯一；",
-    "- 命令词是中文短语，多条写在 words 数组里（生成器自己用竖线连接）；reply 里不要写竖线；",
+    "- 命令词使用产品语言，多条写在 words 数组里；开启自然说时每个行为只写一条命令词。",
+    "- 英文产品的唤醒、命令、防误识别、退出词只用常见英语单词，不用拼音、数字或标点。CI 全大写并用短横线分词，SU 用空格分词。避免 TURN-ON 与 TURN-OFF 这样的相似组合，可用 START-HEATING 和 POWER-DOWN。",
+    "- 英文产品所有应答和播报（含 play.texts、定时器、退出回复）使用普通英文句子，只用英文字母、空格和英文逗号、句号、问号，数字拼写为英文。中文示例仅供参考结构。",
     "- 播报要短：每条播报只播结论、≤12 字，不要「好的，已为您……」这类客套话；命令词 reply 与 play.texts 都适用；",
     "- 状态播报必须用组合播报：串口状态帧、模式/温度/风速这类可枚举组合，**不要**给每种组合写一整句，" +
       "把每种状态做成独立短词条（如「已开机，」「制冷模式，」「二十六度，」「风速低。」），" +
@@ -154,7 +176,7 @@ export function specSystemPrompt(
       "词条要带标点（中间用「，」、最后一条用「。」），同一词条只会合成一次音频；",
     `- 播报文本去重后合计控制在 ${voiceChars ?? (module.flashLimitKb >= 2048 ? 240 : 120)} 字、60 条以内；` +
       "能用一条短词条复用的（比如每条播报都以「已开机」开头），不要另写近义长句；",
-    "- 唤醒词 3–6 个中文字，不能含数字；",
+    "- 中文唤醒词建议 4–6 个汉字。英文建议 2–4 个单词、4–6 个音节，避免 HI、HELLO、叠词和相似音节。唤醒词加免唤醒命令最多十条。",
     '- controls 的 function 必须来自能力字典。需求指定引脚或同一功能有多个可用引脚时，必须在 pins 中显式指定 pin 和 function，优先遵守已确认的接线。唯一且未指定的功能可自动分配。',
     '- 需求指定 PWM 频率或范围时，必须把符合要求的整数 Hz 写到对应 pins[].params.frequency，不能只写在版本描述中。',
     ...(module.name === "CI-03T" ? ['- CI-03T 示例：要求 PWM0 用 16 脚、500 Hz 时写 "pins":[{"pin":"16","function":"PWM0","params":{"frequency":500}}]。'] : []),
@@ -182,9 +204,7 @@ export function specSystemPrompt(
       "停止单个定时器带 data，停止全部定时器写不带 data 的 timer_stop（生成器会自动逐个停止）；" +
       "定时器名 2–15 字符且在 timers 内唯一，timer_start 不写 time 时自动取同名 time；",
     `- 语音指令总数（含唤醒词/命令词/导航/退出等）不超过 ${cmdLimit} 条；`,
-    "- 退出相关的三项有固定默认，用户没明确要求就不要改、也不要自己另编：" +
-      "超时退出时间 15 秒、退出回复「有需要再叫我」、退出词「退下」；" +
-      "不写 voice.exit 就是用这三个默认值；",
+    "- 未指定退出配置时省略 voice.exit。默认超时 15 秒，中文用「退下」「有需要再叫我」，英文用 STOP-LISTENING 和 Goodbye.，超时回复与主动退出回复同语言。",
     "- 用户已确定的唤醒词、音色、开机播报必须原样使用，不要改写；音色只能取能力字典里的 pinyin；",
     ...(isJl
       ? [
@@ -306,7 +326,8 @@ export function normalizeSpec(spec: any, module: ProductJsonModule): any {
   version.date = todayStamp();
   version.describe = String(version.describe ?? "").trim().slice(0, 60) || "AI 生成";
 
-  const words = uniqueStrings(wakeup.words, 8).map((word) => word.replace(/[0-9０-９]/g, "").trim());
+  const words = product.language === "en" ? uniqueStrings(wakeup.words, Infinity)
+    : uniqueStrings(wakeup.words, 8).map((word) => word.replace(/[0-9０-９]/g, "").trim());
   wakeup.words = words.filter(Boolean).slice(0, 3);
   if (Array.isArray(wakeup.replies)) {
     wakeup.replies = uniqueStrings(wakeup.replies, 20).slice(0, 3);
@@ -402,6 +423,10 @@ export async function buildProductJsonSpec(
     }
   };
   const requirement = input.brief.softwareRequirement || input.requirement;
+  const requiredLanguage = requiredVoiceLanguage(requirement);
+  if (requiredLanguage && input.voice && input.voice.language !== requiredLanguage) {
+    throw new ProductJsonSpecError("语音配置与需求指定的语言不一致，请重新选择语音。");
+  }
   const toy = input.module.pSystem === "jl_ac791n" &&
     needsToyPeripheralSetup(softwareIntentText(input.brief));
   const jl = input.module.pSystem === "jl_ac791n" ? jlFeatures(requirement, input.previous?.jl, toy) : undefined;
@@ -424,15 +449,16 @@ export async function buildProductJsonSpec(
   const modelName = specModelName();
   if (!modelName) throw new ProductJsonSpecError("没有可用模型，请先在管理后台启用模型");
 
-  const capabilityText = capabilityPromptText(capability, input.module);
+  const target = voiceModule(input.module, input.voice?.language ?? requiredLanguage ?? input.previous?.product?.language);
+  const capabilityText = capabilityPromptText(capability, target);
   // 播报字数预算按「Flash − 默认声学模型 − 预留」折算，各模组（含 1MB 的 CI-95C1/73T1）口径不同
-  const defaultModel = await getAcousticModel(String(input.module.defaults.signal?.ACmodel ?? ""));
+  const defaultModel = await getAcousticModel(String(target.defaults.signal?.ACmodel ?? ""));
   const voiceChars = recommendedVoiceChars(
     input.module.flashLimitKb,
     Number(defaultModel?.size) > 0 ? Number(defaultModel?.size) : null,
   );
   const messages: BaseMessage[] = [
-    new SystemMessage(specSystemPrompt(input.module, capabilityText, voiceChars)),
+    new SystemMessage(specSystemPrompt(target, capabilityText, voiceChars)),
     new HumanMessage(
       [
         ...(input.previous ? ["这是上一成功版本。保留未要求修改的接线、动作标识、触发词和语音参数，输出完整更新后的 spec。",JSON.stringify(input.previous)] : []),
@@ -504,6 +530,7 @@ export async function buildProductJsonSpec(
       continue;
     }
     const normalized = normalizeSpec(parsed.value, input.module);
+    if (requiredLanguage) normalized.product.language = requiredLanguage;
     delete normalized.jl;
     if (jl) {
       if (toy && !input.previous && normalized.pins.length) {
@@ -535,7 +562,7 @@ export async function buildProductJsonSpec(
     }
     const preferred = input.voice ? applyVoicePreference(normalized, input.voice) : normalized;
     // 组合播报：把重复出现的短片段拆成独立词条，避免「每种状态一整句」把固件音频撑爆。
-    const optimized = optimizeSpecBroadcast(preferred);
+    const optimized = optimizeSpecBroadcast(englishVoiceSpec(await alignVoiceModel(preferred, input.module)));
     const spec = optimized.spec;
     if (optimized.changed > 0) {
       log(

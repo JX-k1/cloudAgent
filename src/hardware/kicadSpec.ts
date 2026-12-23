@@ -1,9 +1,12 @@
+import { repairGeneratedDesign } from "./requirement/repair";
+import { blockers, evaluateAcceptance, type AcceptanceReport } from "./requirement/acceptance";
 import { stringify } from "yaml";
 import { invokeRepair } from "./repairTools";
 import { wireSelectedParts } from "./designStages";
-import { boardRulesLines } from "./designDomain";
+import { checkInterfaceRequirements, checkTargetModule, interfacePrompt, type InterfaceRequirements } from "./interfaceRequirements";
+import { boardKindNames, boardRulesLines } from "./designDomain";
 import { bindAudioBus } from "./audioBus";
-import { applyElectricalPatch, decodeDesign, guardDraftRepair, normalizePowerNetsYaml, validateElectrical } from "./designQuality";
+import { applyConnectorFootprints, applyElectricalPatch, decodeDesign, guardDraftRepair, normalizePowerNetsYaml, validateElectrical } from "./designQuality";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import type { AppConfig } from "../types";
 import { invokeHardwareModel, resolveHardwareModelName } from "./model";
@@ -32,7 +35,6 @@ import { agentEnabled, runPartSelectionAgent } from "./kicadAgentSpec";
 import {
   checkModulePeripheralConflicts,
   dropRedundantAudioParts,
-  micInterfaceFromText,
   module3V3IsWired,
   moduleProvides3V3,
   renderModuleGuidance,
@@ -50,7 +52,8 @@ import {
 import { HardwareSpecValidationError } from "./failedArtifact";
 import { fetchLcscPartTool, importPartTool } from "./kicadPartTools";
 import { getHardwareSettingsSync } from "../db/hardwareSettings";
-import { detectDesignDomain, type DesignDomain } from "./designDomain";
+import { decisionPrompt, type RequirementIR } from "./requirement/ir";
+import { inspectRequirement } from "./requirement/verify";
 import { assertNotCancelled, isHardwareCancelled } from "./cancellation";
 import {
   buildDecouplingPart,
@@ -134,10 +137,12 @@ async function importNetworkCandidates(
  * 「去检索 electret microphone 再 import_part」，模型只能凭空再编一颗（MIC1 加了又删）。
  * 这里把本机真实的 2 脚 ECM 候选（带引脚号）和 2P 咪头座接法直接列出来。
  */
-function renderMicLandingHint(problems: string[], requirement: string): string {
+function renderMicLandingHint(problems: string[], interfaces: InterfaceRequirements): string {
+  if (interfaces.microphone === "external2P")
+    return !problems.some(p => /咪头|麦克风/.test(p)) ? "" : "只补 Connector_Generic:Conn_01x02 咪头座，两脚分别接目标通道正负端现有网络，不可用板载 ECM 代替。";
   // 只处理 ECM 报错：MEMS（I2S 数字麦）缺件时给 ECM 候选是帮倒忙
   if (!problems.some((problem) => /驻极体|ECM/.test(problem))) return "";
-  const allowConnector = micInterfaceFromText(requirement) !== "component";
+  const allowConnector = interfaces.microphone !== "onboardECM";
   const lines: string[] = [];
   for (const candidate of ecmPartCandidates(2)) {
     const pins = candidate.pins
@@ -376,6 +381,7 @@ function specSystemPrompt(
 }
 
 export interface KicadSpecResult {
+  requirementIR?: RequirementIR;
   documents?: import("./qualityTypes").PartDocument[];
   yaml: string;
   model: string;
@@ -434,14 +440,16 @@ async function materializeDesign(
   modelName: string,
   rawContent: string,
   startUsage: NonNullable<KicadSpecResult["usage"]>,
+  ir: RequirementIR,
+  onAcceptance: KicadSpecLogHooks["onAcceptance"],
   blocks: FunctionalBlock[] = [],
   signal?: AbortSignal,
   onNote?: (line: string) => void,
-  domain: DesignDomain = "low-voltage",
   onUsage?: (call: HardwareTokenCall) => void,
   moduleProfile?: ModulePeripheralProfile | null,
   requirement = "",
 ): Promise<KicadSpecResult> {
+  const { interfaces, domain } = ir;
   assertNotCancelled(signal);
   let usage = startUsage;
   // 模组自带 3V3 输出（SU-03T 脚 3）时 +3V3 由模组驱动，不能再自动补 LDO；
@@ -463,7 +471,7 @@ async function materializeDesign(
   };
   /** 模组已内置/需求走端子外接时，多出来的麦克风/功放器件直接删掉，不必再消耗一轮修复 */
   const stripRedundantAudio = (design: DesignJson): DesignJson => {
-    const dropped = dropRedundantAudioParts(design, moduleProfile, requirement);
+    const dropped = dropRedundantAudioParts(design, moduleProfile, requirement, interfaces);
     for (const note of dropped.notes) {
       console.warn(`[kicad-spec] ${note}`);
       try {
@@ -536,12 +544,13 @@ async function materializeDesign(
   // 模型没在选型阶段调 import_part、却把网络候选编号写进 parts：构建前自动补导入
   designJson = await importNetworkCandidates(designJson, notify);
   const wired = await wireSelectedParts(config, designJson, {
-    requirement, model: modelName, onUsage, signal, log: notify,
-    rules: [...boardRulesLines(domain), ...renderModuleGuidance(moduleProfile)].join("\n"),
+    requirement, interfaces, model: modelName, onUsage, signal, log: notify,
+    rules: [decisionPrompt(ir), ...boardRulesLines(domain, ir.inventory?.kind), ...renderModuleGuidance(moduleProfile)].join("\n"),
   });
   usage = addUsage(usage, wired.usage);
   designJson = normalizeDesign(wired.design);
 
+  designJson = repairGeneratedDesign(ir, designJson, notify);
   let built = buildDesignYaml(designJson);
   const notedSubstitutions = new Set<string>();
   /** 覆盖率检查的提示只给用户看一次（collect 会跑多轮） */
@@ -676,7 +685,14 @@ async function materializeDesign(
   const collect = (candidate: typeof built): { problems: string[]; lint: LintIssue[] } => {
     const lint = lintDesign(candidate, { domain, module3V3: module3V3Of(candidate) });
     const problems_ = [...candidate.errors];
-    if (!problems_.length && blocks.length) {
+    if (ir.version === 2) {
+      const report = evaluateAcceptance(ir, candidate);
+      onAcceptance?.(report);
+      problems_.push(...blockers(report));
+    } else if (!candidate.errors.length) {
+      problems_.push(...checkInterfaceRequirements(interfaces, candidate.parts), ...inspectRequirement(ir, candidate));
+    }
+    if (!candidate.errors.length && blocks.length) {
       problems_.push(
         ...checkDesignCoverage(
           candidate.parts,
@@ -686,14 +702,16 @@ async function materializeDesign(
           module3V3Of(candidate),
           {
             // 需求点名「板载咪头」→ 必须真的放 ECM 器件；否则 2P 咪头座（MIC±/GND）也算落地
-            allowMicConnector: micInterfaceFromText(requirement) !== "component",
+            kind: ir.inventory?.kind,
+            externalMicChecked: interfaces.microphone === "external2P",
+            allowMicConnector: interfaces.microphone !== "onboardECM",
           },
         ),
       );
     }
     // 需求里点名但规划器容易漏的通用件（按键等）
     const keyCoverage = checkRequirementCoverage(candidate.parts, requirement, {
-      keyOnExternalMcu: Boolean(moduleProfile),
+      keyOnExternalMcu: Boolean(moduleProfile), button: ir.facts.button,
     });
     problems_.push(...keyCoverage.errors);
     for (const note of keyCoverage.notes) {
@@ -707,14 +725,15 @@ async function materializeDesign(
     }
     // 模组已集成麦克风/音频时，出现 MEMS 麦克风或独立功放属于重复设计（提示词之外的确定性兜底）
     problems_.push(...checkModulePeripheralConflicts(candidate.parts, moduleProfile));
-    problems_.push(...lint.filter((issue) => issue.severity === "error").map((issue) => issue.message));
     // 需求声明的电源域/单点接地/功能引脚必须在真实网表中成立，不能只在文字上满足。
-    problems_.push(
-      ...analyzeDesignRequirementImplementation(candidate, requirement, moduleProfile)
-        .filter((issue) => issue.severity === "error")
-        .map((issue) => issue.message),
-    );
-    return { problems: problems_, lint };
+    const implementation = analyzeDesignRequirementImplementation(candidate, requirement, moduleProfile);
+    // 电源脚的诊断需要保留位号和脚号，避免修复时只凭消息文本放宽修改范围。
+    lint.push(...implementation.filter(issue => issue.severity === "warning" ||
+      /^MODULE_(SUPPLY|OUTPUT)_/.test(issue.code)));
+    problems_.push(...lint.filter(issue => issue.severity === "error").map(issue => issue.message));
+    problems_.push(...implementation.filter(issue => issue.severity === "error" &&
+      !/^MODULE_(SUPPLY|OUTPUT)_/.test(issue.code)).map(issue => issue.message));
+    return { problems: [...new Set(problems_)], lint };
   };
   let { problems, lint } = collect(built);
 
@@ -725,6 +744,8 @@ async function materializeDesign(
     const repairStart = Date.now();
     const repairStates = new Set<string>();
     for (let attempt = 1; attempt <= MAX_VALIDATION_REPAIRS && problems.length; attempt += 1) {
+      // 缺少规格或用途证据时禁止靠改写网表消除不确定性。
+      if (problems.every(message => message.startsWith("UNKNOWN "))) break;
       const designJsonText = repairPromptDesignJson(designJson);
       const fingerprint = JSON.stringify([designJsonText, problems]);
       if (repairStates.has(fingerprint)) break;
@@ -733,7 +754,7 @@ async function materializeDesign(
       // 否则模型只能反复「新增一颗麦 → 还是不合格 → 删掉」原地打转。
       const candidateHints = [
         renderUnknownPartCandidates(problems),
-        renderMicLandingHint(problems, requirement),
+        renderMicLandingHint(problems, interfaces),
       ]
         .filter((text) => Boolean(text && text.trim()))
         .join("\n\n");
@@ -756,6 +777,9 @@ async function materializeDesign(
           ),
           new HumanMessage(
             [
+              interfacePrompt(interfaces), decisionPrompt(ir),
+              "原始需求（仅用于核对约束，不改变修复范围）：",
+              requirement,
               "设计 JSON：",
               designJsonText,
               "",
@@ -815,6 +839,7 @@ async function materializeDesign(
       designJson = await importNetworkCandidates(designJson, notify);
       // 修复轮也要跑一遍确定性纠正：否则第一轮能自动纠好的问题（地脚接错网），
       // 在修复轮重建后会被直接判失败——两轮口径必须一致。
+      designJson = repairGeneratedDesign(ir, designJson, notify);
       const normalizedAfterRepair = normalizePins(designJson);
       if (normalizedAfterRepair.changed) designJson = normalizedAfterRepair.design;
       built = buildDesignYaml(designJson);
@@ -896,11 +921,13 @@ async function materializeDesign(
       }
     }
   }
-  return { yaml: built.yaml, model: modelName, usage, lint, documents: wired.documents };
+  return { yaml: applyConnectorFootprints(built.yaml, interfaces, notify), model: modelName, usage, lint, documents: wired.documents };
 }
 
 /** 生成过程日志：同时给服务端控制台与硬件任务日志（用户可见） */
 export interface KicadSpecLogHooks {
+  onAcceptance?: (report: AcceptanceReport) => void;
+  onRequirement?: (ir: RequirementIR) => void;
   onLog?: (line: string) => void;
   /**
    * 每笔模型调用结束的用量回调。生成链路上任何环节失败（选型超时、校验不过、
@@ -942,13 +969,13 @@ function reportSpecUsage(
 async function generateAutonomousSpec(
   config: AppConfig,
   text: string,
+  plan: Awaited<ReturnType<typeof planFunctionalBlocks>>,
+  moduleProfile: ModulePeripheralProfile | null,
   hooks?: KicadSpecLogHooks,
   preferredModel?: string,
 ): Promise<KicadSpecResult | null> {
   assertNotCancelled(hooks?.signal);
-  // 设计域决定板级规则、覆盖率要求与电源网：市电板不能套低压数字板的规矩
-  const domain = detectDesignDomain(text);
-  specLog(hooks, `设计域：${domain === "mains" ? "市电/安规电源板" : "低压数字板"}`);
+  const { domain, interfaces } = plan.ir;
 
   // 库或工具不可用：交给调用方回退写死目录，不在这里硬失败
   if (!getPartLibrary()) {
@@ -962,8 +989,6 @@ async function generateAutonomousSpec(
 
   // 目标模组的内部集成信息（内置资料 + 器件目录里的「内部已集成/应用说明」）：
   // 语音模组自带音频 Codec/偏置/功放，不能再按「麦克风→I2S MEMS」的默认规则画外围电路。
-  const moduleProfile = resolveModuleProfile(text, getEnabledSpecPartsSync());
-  assertRequirementFeasible(text, moduleProfile);
   if (moduleProfile) {
     specLog(
       hooks,
@@ -973,19 +998,9 @@ async function generateAutonomousSpec(
     );
   }
 
-  // 规划功能块：既是工具循环的「必须覆盖清单」，也用于覆盖率校验；
-  // 规划偶发漏块，用需求关键词补齐（只补类别，不指定器件）
-  const plan = await planFunctionalBlocks(
-    config,
-    text,
-    hooks?.signal,
-    (call) => reportSpecUsage(hooks, call),
-    moduleProfile,
-    preferredModel,
-  );
   const blocks = augmentBlocks(plan.blocks, text, moduleProfile, (line) => {
     specLog(hooks, `功能块收敛：${line}`);
-  });
+  }, interfaces, plan.ir);
   specLog(
     hooks,
     `器件选型：需求拆解为 ${blocks.length} 个功能块：${blocks
@@ -996,7 +1011,7 @@ async function generateAutonomousSpec(
   try {
     specLog(hooks, "开始器件选型：模型可调用检索工具（search_parts / get_part）");
     const run = await runPartSelectionAgent(config, text, {
-      blocks,
+      interfaces, blocks, kind: plan.ir.inventory?.kind, decisions: decisionPrompt(plan.ir),
       domain,
       moduleProfile,
       modelName: preferredModel,
@@ -1032,10 +1047,9 @@ async function generateAutonomousSpec(
         outputTokens: run.usage.outputTokens,
         totalTokens: run.usage.totalTokens,
       }),
-      blocks,
+      plan.ir, hooks?.onAcceptance, blocks,
       hooks?.signal,
       (line) => specLog(hooks, line),
-      domain,
       (call) => reportSpecUsage(hooks, call),
       moduleProfile,
       text,
@@ -1074,10 +1088,22 @@ export async function generateKicadSpec(
   if (!defaultModel) throw new Error("没有可用的硬件模型，请先在管理后台启用模型");
 
   assertNotCancelled(hooks?.signal);
+  const hint = resolveModuleProfile(text, getEnabledSpecPartsSync());
+  specLog(hooks, "规划功能块并独立复核主控、端口数量和供电边界");
+  const plan = await planFunctionalBlocks(config, text, hooks?.signal,
+    call => reportSpecUsage(hooks, call), hint, defaultModel);
+  const ir = plan.ir;
+  hooks?.onRequirement?.(ir);
+  const { interfaces } = ir;
+  const profile = interfaces.controller ? resolveModuleProfile(interfaces.controller, getEnabledSpecPartsSync()) ?? hint : hint;
+  assertRequirementFeasible(text, profile);
+  specLog(hooks, "设计域：" + (ir.inventory ? boardKindNames[ir.inventory.kind] : ir.domain) +
+    "，依据：" + ir.facts.power.evidence.join(" / "));
+  if (interfacePrompt(interfaces)) specLog(hooks, "已解析接口约束 " + JSON.stringify(interfaces));
   const mode = kicadSpecMode();
   if (mode !== "catalog") {
-    const autonomous = await generateAutonomousSpec(config, text, hooks, defaultModel);
-    if (autonomous) return autonomous;
+    const autonomous = await generateAutonomousSpec(config, text, plan, profile, hooks, defaultModel);
+    if (autonomous) return { ...autonomous, requirementIR: ir };
     if (mode === "autonomous") {
       throw new Error(
         "器件选型不可用（KiCad 库未安装或 KICAD_SPEC_AGENT=0），请检查 KiCad 安装 / 打开选型工具，或改用 KICAD_SPEC_MODE=catalog",
@@ -1087,10 +1113,8 @@ export async function generateKicadSpec(
     specLog(hooks, "器件选型不可用，回退到内置通用器件目录");
   }
 
-  const profile = resolveModuleProfile(text, getEnabledSpecPartsSync());
-  assertRequirementFeasible(text, profile);
   const staged = !!getPartLibrary();
-  const catalogPrompt = specSystemPrompt(text, profile);
+  const catalogPrompt = [specSystemPrompt(text, profile), decisionPrompt(ir), interfacePrompt(interfaces), ...boardRulesLines(ir.domain, ir.inventory?.kind)].join("\n");
   const result = await invokeHardwareModel(
     config,
     [
@@ -1114,20 +1138,31 @@ export async function generateKicadSpec(
   }
   if (yaml.length > 200_000) throw new Error("模型返回的 design.yaml 过大");
   if (!staged) {
+    const targetErrors = checkTargetModule(interfaces, decodeDesign(yaml).parts);
+    if (targetErrors.length) throw new Error(targetErrors.join("\n"));
     specLog(hooks, "缺少本地库，仅保留离线目录草稿，预览仍须通过电气检查");
-    return { yaml, model: result.model, usage: result.usage };
+    return { yaml, requirementIR: ir, model: result.model, usage: addUsage(plan.usage, result.usage) };
   }
   const selected = decodeDesign(yaml);
   const wired = await wireSelectedParts(config, selected, {
-    requirement: text, model: result.model, signal: hooks?.signal,
+    requirement: text, interfaces, model: result.model, signal: hooks?.signal,
     onUsage: call => reportSpecUsage(hooks, call), log: line => specLog(hooks, line),
-    rules: [...boardRulesLines(detectDesignDomain(text)), ...renderModuleGuidance(profile)].join("\n"),
+    rules: [decisionPrompt(ir), ...boardRulesLines(ir.domain, ir.inventory?.kind), ...renderModuleGuidance(profile)].join("\n"),
   });
-  const wiredParts = wired.design.parts as DesignPartJson[];
-  yaml = stringify({ ...wired.design, parts: selected.parts.map((p, i) => ({
-    ...p, pins: wiredParts[i].pins, nc: wiredParts[i].nc,
-  })) }, { lineWidth: 0 });
-  return { yaml, model: result.model, usage: addUsage(result.usage, wired.usage), documents: wired.documents };
+  const repaired = repairGeneratedDesign(ir, wired.design, line => specLog(hooks, line));
+  const wiredParts = repaired.parts as DesignPartJson[];
+  const generated = repaired === wired.design ? undefined : buildDesignYaml(repaired);
+  yaml = stringify({ ...repaired, parts: wiredParts.map((p, i) => {
+    if (i >= selected.parts.length) {
+      const added = generated?.parts.find(x => x.ref === p.ref);
+      if (!added?.footprint) throw new Error("无法确定新增接口封装 " + p.ref);
+      return {ref:p.ref, symbol:added.libId, footprint:added.footprint, value:p.value, pins:p.pins};
+    }
+    return {...selected.parts[i], value:p.value ?? selected.parts[i].value, pins:p.pins, nc:p.nc};
+  }) }, { lineWidth: 0 });
+  yaml = applyConnectorFootprints(yaml, interfaces, line => specLog(hooks, line));
+  validateElectrical(yaml, text, ir, hooks?.onAcceptance);
+  return { yaml, requirementIR: ir, model: result.model, usage: addUsage(plan.usage, addUsage(result.usage, wired.usage)), documents: wired.documents };
 }
 
 export async function repairKicadSpec(
@@ -1139,6 +1174,7 @@ export async function repairKicadSpec(
   /** 与首次生成保持同一个用户选择的模型 */
   preferredModel?: string,
   endpoints = new Set<string>(),
+  ir?: RequirementIR,
 ): Promise<KicadSpecResult> {
   assertNotCancelled(hooks?.signal);
   const defaultModel = resolveHardwareModelName(preferredModel);
@@ -1146,6 +1182,7 @@ export async function repairKicadSpec(
   const scope = new Set([...endpoints].map(key => key.split(".")[0]));
   if (!scope.size) throw new Error("没有明确的电气故障位号，禁止重写电路");
   const repairSystemLines = [
+    ir ? decisionPrompt(ir) : "",
     "按电气诊断只修改有明确依据的引脚。仅返回 JSON 补丁，形如 {\"parts\":{\"U5\":{\"3\":\"GND\"}}}。",
     "值为现有网络名，只有 MAX98357A 的 NC 引脚可用 null。不能改动器件、外形、型号、功能或添加 PWR_FLAG。",
     "布局问题由布线器处理。不能确定时返回空 parts。允许引脚：" + [...endpoints].join(","),
@@ -1182,7 +1219,7 @@ export async function repairKicadSpec(
   const powerFlags = normalizePowerNetsYaml(repaired);
   for (const note of powerFlags.notes) specLog(hooks, `提示：${note}`);
   repaired = powerFlags.yaml;
-  validateElectrical(repaired, prompt);
+  validateElectrical(repaired, prompt, ir, hooks?.onAcceptance);
   return {
     yaml: repaired,
     model: result.model,

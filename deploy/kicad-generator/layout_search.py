@@ -6,7 +6,7 @@ import os
 import re
 
 from layout_rules import pair_caps, placement_boxes
-from placement import overlaps, shifted
+from placement import can_relocate, overlaps, shifted
 from quality import matches
 
 
@@ -63,6 +63,7 @@ class Search:
         nets = defaultdict(lambda: defaultdict(list))
         self.related = defaultdict(set)
         self.links = defaultdict(list)
+        self.signals = defaultdict(dict)
         groups = defaultdict(set)
         for ref, f in self.fps.items():
             p = self.parts.get(ref)
@@ -107,6 +108,8 @@ class Search:
                     self.related[ref].update(peers)
                 targets = [(other, x, y) for other in sorted(peers) for x, y in nodes[other]]
                 self.links[ref].append((strength, pads, targets))
+                if not rail and len(nodes) <= 4:
+                    self.signals[ref][net] = (pads, targets)
         self.movable.update(ref for ref in self.headers if len(self.links[ref]) == 2
                             and all(s >= 1 for s, _, _ in self.links[ref])
                             and len({t for _, _, targets in self.links[ref] for t, _, _ in targets}) == 1)
@@ -144,23 +147,42 @@ class Search:
                     angle = step*math.pi/4
                     yield round(x+radius*math.cos(angle), 3), round(y+radius*math.sin(angle), 3)
 
-    def solve(self, weight):
+    def solve(self, weight, targets=None):
         offsets = dict.fromkeys(self.fps, (0, 0))
         boxes = dict(self.boxes)
         left, top, right, bottom = self.areas
         margin = self.margin
         for order in (self.order, reversed(self.order)):
             for ref in order:
+                selected = self.signals[ref].keys() & targets if targets else set()
+                if targets and not selected:
+                    continue
                 best = offsets[ref]
                 best_cost = self.cost(ref, best, offsets, boxes, weight)
+                def spans(delta):
+                    return {net: net_span(link, delta, offsets)
+                            for net, link in self.signals[ref].items()}
+                if selected:
+                    baseline = spans(best)
+                    best_cost += sum(baseline[n] for n in sorted(selected))
                 for move in dict.fromkeys(self.positions(ref, offsets)):
                     area = shifted(self.boxes[ref], *move)
                     if (area[0] < left+margin or area[2] > right-margin or
                             area[1] < top+margin or area[3] > bottom-margin):
                         continue
-                    if any(overlaps(area, b, .8) for r, b in boxes.items() if r != ref):
+                    # 插座外廓不含位号和插拔空间，局部收紧时额外给连接器留出余量。
+                    if any(overlaps(area, b, 3 if selected and r.startswith(("M", "J")) else .8)
+                           for r, b in boxes.items() if r != ref):
                         continue
                     cost = self.cost(ref, move, offsets, boxes, weight)
+                    if selected:
+                        lengths = spans(move)
+                        # 单条断线不能变长，也不能靠把绕行转移到串联电阻另一端获益。
+                        if (any(lengths[n] > baseline[n] + .001 for n in selected)
+                                or sum(lengths.values()) > sum(baseline.values()) + .001
+                                or not any(lengths[n] < baseline[n] - .1 for n in selected)):
+                            continue
+                        cost += sum(lengths[n] for n in sorted(selected))
                     if cost < best_cost - .01:
                         best_cost, best = cost, move
                 offsets[ref] = best
@@ -173,6 +195,37 @@ class Search:
         return score, changes
 
 
+def net_span(link, delta, offsets):
+    """Half-perimeter bounding box of the actual pads, including every branch."""
+    pads, peers = link
+    points = [(x + delta[0], y + delta[1]) for x, y in pads]
+    points.extend((x + offsets[r][0], y + offsets[r][1]) for r, x, y in peers)
+    return sum(max(axis) - min(axis) for axis in zip(*points))
+
+
+def supports_search(board, spec):
+    return spec.board.layers == 2 and len(board.footprints) <= 160 and can_relocate(board, spec)
+
+
+def refine_signals(board, spec, fixed, targets, functions=None):
+    """First pass only follows servo PWM pads. Retries use the DRC net list."""
+    if not supports_search(board, spec) or len(spec.parts) > 120:
+        return {}
+    servos = {p.ref for p in spec.parts if p.symbol == "Motor:Motor_Servo"}
+    pwm = {p.net for f in board.footprints if f.reference in servos and not f.dnp
+           for p in f.pads if p.number == "1" and p.net} if len(servos) >= 4 else set()
+    if targets and set(targets) == pwm:
+        # The same deterministic search already ran on the first attempt.
+        return {}
+    if not targets:
+        targets = pwm
+    if not targets:
+        return {}
+    cfg = Settings(2, 0, 4)
+    search = Search(board, spec, fixed, cfg, functions)
+    return search.solve(cfg.weight, set(targets))[1]
+
+
 def propose(board, spec, fixed, settings, functions=None):
     refs = {p.ref for p in spec.parts if p.group != "__holes__"}
     count = sum(f.reference in refs for f in board.footprints)
@@ -183,9 +236,7 @@ def propose(board, spec, fixed, settings, functions=None):
     if not settings.weight or slack < settings.threshold:
         info["reason"] = "disabled" if not settings.weight else "compact"
         return info, {}
-    if (not board.outline or b.layers != 2 or b.outline or spec.rule_areas or board.rule_areas
-            or board.tracks or board.vias or b.panel or spec.diff_pairs or spec.length_groups
-            or count > 120 or len(board.footprints) > 160):
+    if not supports_search(board, spec) or count > 120:
         info["reason"] = "unsupported"
         return info, {}
     search = Search(board, spec, fixed, settings, functions)

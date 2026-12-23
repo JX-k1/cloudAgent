@@ -1,3 +1,4 @@
+import { readDesignRecords } from "../../hardware/designContext";
 import { Router, type Request, type Response } from "express";
 import { requireAdmin } from "../middleware";
 import zbit from "./zbit";
@@ -22,7 +23,7 @@ import {
   adminSetProductStatus,
   listAdminProductPage,
 } from "../../db/products";
-import { listAllCodingTasks, getTask, getTaskByExternalId, updateTaskStatus } from "../../db/tasks";
+import { listAllCodingTasks, getAdminCodingTask, getTask, getTaskByExternalId, updateTaskStatus } from "../../db/tasks";
 import { getSfTaskLink } from "../../db/sfTaskLinks";
 import {
   listAllHardwareProjects,
@@ -699,7 +700,7 @@ router.get("/coding-tasks/:taskId", async (req, res) => {
   try {
     const taskId = req.params.taskId as string;
     // 交互记录里的 task_id 可能是远端 issue id，按 external_id 兜底再查一次
-    const task = (await getTask(taskId)) ?? (await getTaskByExternalId(taskId));
+    const task = await getAdminCodingTask(taskId);
     if (!task) return res.status(404).json({ error: "任务不存在" });
     // SF 任务带上交付计划 ID：管理台据此提供「终止整条交付计划」（计划级取消）
     const link = task.executor === "sf" ? await getSfTaskLink(task.task_id).catch(() => null) : null;
@@ -1092,8 +1093,10 @@ router.get("/hardware-projects/:id", async (req, res) => {
   try {
     const project = await getAdminHardwareProject(id);
     if (!project) return res.status(404).json({ error: "项目不存在" });
-    const designs = await listAdminHardwareDesigns(id);
-    res.json({ project, designs });
+    const [designs, context] = await Promise.all([
+      listAdminHardwareDesigns(id), readDesignRecords(project),
+    ]);
+    res.json({ project, designs, ...context });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }

@@ -500,7 +500,7 @@ const logTotalPages = computed(() => Math.max(1, Math.ceil(logTotal.value / LOG_
     <header class="hwadmin-head">
       <div>
         <h1>任务与交互</h1>
-        <p>AI 编程任务的状态与执行结果，以及任务在软件工厂（SF）中的请求交互记录。</p>
+        <p>显示最近 7 天创建的 AI 编程任务。交互记录默认保留 1 天、最多 5,000 条，成功的 GET 请求按 10% 采样。</p>
       </div>
       <div class="hwadmin-head-actions">
         <span v-if="updatedAt" class="ti-updated">更新于 {{ updatedAt }}</span>
@@ -573,7 +573,7 @@ const logTotalPages = computed(() => Math.max(1, Math.ceil(logTotal.value / LOG_
               </span>
             </div>
             <strong>{{ (taskStats?.total ?? 0).toLocaleString("zh-CN") }}</strong>
-            <span class="hwadmin-kpi-hint">累计派发的编程任务</span>
+            <span class="hwadmin-kpi-hint">近 7 天派发的编程任务</span>
           </div>
 
           <div class="hwadmin-kpi is-muted">
@@ -859,7 +859,7 @@ const logTotalPages = computed(() => Math.max(1, Math.ceil(logTotal.value / LOG_
               <el-checkbox
                 v-model="logSearchPayload"
                 class="ti-deep-search"
-                title="payload 是 20KB 级的大字段，命中它需要整表扫描，通常要十几秒"
+                title="同时搜索交互摘要，可能需要扫描更多记录"
                 @change="onSearchPayloadChange"
               >
                 含 payload

@@ -1,3 +1,5 @@
+import { snapshotId } from "./requirement/acceptance";
+import type { RequirementIR } from "./requirement/ir";
 import { schematicPreview } from "./schematicPreview";
 import { kicadPool } from "./concurrency";
 import { spawn, spawnSync } from "node:child_process";
@@ -6,7 +8,7 @@ import fs from "node:fs/promises";
 import fsSync from "node:fs";
 import path from "node:path";
 import { collectPartEvidence } from "./partEvidence";
-import { canArchivePreview, decodeDesign, normalizePowerNetsYaml, passesChecks, qualityMatches, validateElectrical, type Quality } from "./designQuality";
+import { antennaEvidence, canArchivePreview, decodeDesign, normalizePowerNetsYaml, passesChecks, qualityMatches, validateElectrical, type Quality } from "./designQuality";
 import JSZip from "jszip";
 import { findExtraLibraryDirs } from "./kicadLibrary";
 import {
@@ -244,6 +246,10 @@ export class CommandTimeoutError extends Error {
   }
 }
 
+/** 只有生成器本身超时才考虑换布线策略，导出超时不应重跑布线。 */
+export class RoutingTimeoutError extends CommandTimeoutError {}
+export class PatchRejectedError extends Error {}
+
 /**
  * 把管理后台「硬件工作台 → 运行配置」里的 PCB 布局分散设置映射成生成器环境变量。
  *
@@ -292,6 +298,8 @@ interface PreviewHooks {
   signal?: AbortSignal;
   timeoutMs?: number;
   requirement?: string;
+  requirementIR?: RequirementIR;
+  onAcceptance?: (report: NonNullable<Quality["acceptance"]>) => void;
   routeRetry?: import("./routeRepair").RouteStrategy;
   repackNets?: string[];
   review?: (yaml: string, quality: Quality) => Promise<NonNullable<Quality["review"]>>;
@@ -330,7 +338,11 @@ async function buildPreview(
   // 只改 power_nets 元数据；不凭网络名猜电源、不改器件与引脚。
   const powerFlagFix = normalizePowerNetsYaml(yaml);
   yaml = powerFlagFix.yaml;
-  const lint = validateElectrical(yaml, hooks?.requirement);
+  let acceptance: Quality["acceptance"];
+  const lint = validateElectrical(yaml, hooks?.requirement, hooks?.requirementIR, report => {
+    acceptance = report;
+    hooks?.onAcceptance?.(report);
+  });
   const shape = readDesignShape(yaml);
   const root = repoRoot();
   const python = pythonPath(root);
@@ -403,7 +415,14 @@ async function buildPreview(
   };
   const buildTimeoutMs = hooks?.timeoutMs ?? compileTimeoutMs(shape.parts, env);
   env.KICAD_LAYOUT_BUDGET_SECONDS = String(buildTimeoutMs / 1000);
-  log("Traceforge 编译 design.yaml（生成原理图与 PCB）…");
+  const started = Date.now();
+  const budget = Math.ceil(buildTimeoutMs / 1000);
+  const strategy = env.KICAD_ROUTE_RETRY || "initial";
+  log(`Traceforge 编译 design.yaml · ${strategy} · ${describeDesign(shape)} · 预算 ${budget}s`);
+  const progress = setInterval(() => {
+    if (!hooks?.signal?.aborted) log(`Traceforge 仍在运行 · ${strategy} · 已用 ${Math.floor((Date.now() - started) / 1000)}s / ${budget}s`);
+  }, 45_000);
+  progress.unref();
   let build: { code: number; stdout: string; stderr: string };
   try {
     build = await run(
@@ -430,13 +449,15 @@ async function buildPreview(
     );
   } catch (err) {
     if (err instanceof CommandTimeoutError) {
-      throw new Error(
+      throw new RoutingTimeoutError(
         `编译超时（>${Math.round(buildTimeoutMs / 1000)}s，${describeDesign(shape)}）：` +
           "这块板子需要更长的编译时间，请减少器件/简化布线，或提高编译超时预算" +
           "（环境变量 KICAD_COMPILE_TIMEOUT，单位秒）",
       );
     }
     throw err;
+  } finally {
+    clearInterval(progress);
   }
   if (build.code !== 0) {
     throw new Error(
@@ -453,6 +474,25 @@ async function buildPreview(
   const schematic = report?.files?.schematic;
   const pcb = report?.files?.pcb;
   if (!schematic || !pcb) throw new Error("KiCad 生成完成但缺少原理图/PCB");
+
+  // 先验收补线结果。失败候选不会保留，跳过两次 CLI 渲染。
+  const quality: Quality = report?.quality;
+  if (!qualityMatches(quality, yaml, report?.checks)) {
+    throw new Error("检查报告不完整，或未匹配当前规格和检查结果");
+  }
+  if (!antennaEvidence(quality,decodeDesign(yaml).parts) && !quality.issues.some(i=>i.code==="ANTENNA_KEEPOUT"))
+    quality.issues.push({code:"ANTENNA_KEEPOUT",target:"PCB",detail:"未核实模组天线禁布区，请核对封装与生成器版本"});
+  if (acceptance) quality.acceptance = acceptance;
+  if (patchBase && (quality.issues.length || quality.conflictPads.length || quality.checks.erc_errors ||
+      quality.drcTypes.some(type => type !== "unconnected_items") ||
+      quality.checks.unconnected_pads >= patchBase.checks.unconnected_pads)) {
+    const before = patchBase.checks, after = quality.checks;
+    throw new PatchRejectedError(
+      `局部补线未通过，保留原候选（未连接 ${before.unconnected_pads}→${after.unconnected_pads}，` +
+      `ERC ${before.erc_errors}→${after.erc_errors}，DRC ${before.drc_errors}→${after.drc_errors}，` +
+      `工程问题 ${quality.issues.length}，冲突焊盘 ${quality.conflictPads.length}）`,
+    );
+  }
 
   const svgDir = path.join(work, "svg");
   await fs.mkdir(svgDir, { recursive: true });
@@ -486,15 +526,6 @@ async function buildPreview(
   });
   if (pngRun.code !== 0) throw new Error(`PCB 渲染失败：${pngRun.stderr.slice(-800)}`);
 
-  const quality: Quality = report?.quality;
-  if (!qualityMatches(quality, yaml, report?.checks)) {
-    throw new Error("检查报告不完整，或未匹配当前规格和检查结果");
-  }
-  if (patchBase && (quality.issues.length || quality.conflictPads.length || quality.checks.erc_errors ||
-      quality.drcTypes.some(type => type !== "unconnected_items") ||
-      quality.checks.unconnected_pads >= patchBase.checks.unconnected_pads)) {
-    throw new Error("局部补线未减少断线或引入新问题，保留原候选");
-  }
   // Re-read final parts after any repair. Never issue network requests for a supplied YAML preview.
   const evidence = await collectPartEvidence(decodeDesign(yaml).parts, hooks?.signal, { lookup: async () => undefined });
   quality.evidence = evidence.map(row => ({
@@ -658,6 +689,10 @@ async function buildPreview(
       ...lint.map(i => i.message),
     ],
   };
+  // 原文依据只供归档，不能写入公开的预览结果或制造包。
+  if (hooks?.requirementIR) {
+    await fs.writeFile(path.join(dir, "requirement.json"), JSON.stringify(hooks.requirementIR), "utf8");
+  }
   await fs.writeFile(path.join(dir, "result.json"), JSON.stringify(result, null, 2), "utf-8");
   await fs.rm(work, { recursive: true, force: true }).catch(() => {});
   return result;
@@ -669,7 +704,11 @@ export async function getKicadPreview(id: string): Promise<KicadPreviewResult> {
   const item = JSON.parse(text) as KicadPreviewResult;
   if (item.id !== id) throw new Error("预览编号不匹配");
   const yaml = item.quality?.build ? await readKicadPreviewYaml(id) : "";
-  if (!canArchivePreview(item, yaml)) {
+  const ir = await readPreviewRequirement(id);
+  const matches = ir?.version === 2
+    ? item.quality?.acceptance?.snapshot === snapshotId(ir)
+    : !item.quality?.acceptance;
+  if (!matches || !canArchivePreview(item, yaml)) {
     item.ok = false;
     item.files.gerber = "";
     if (!item.quality?.build || item.quality.status === "review") {
@@ -709,6 +748,15 @@ export async function readKicadPreviewReport(
 ): Promise<string> {
   const file = path.join(previewDir(id), `${kind}.rpt`);
   return fs.readFile(file, "utf8");
+}
+
+export async function readPreviewRequirement(id: string): Promise<RequirementIR | undefined> {
+  try {
+    return JSON.parse(await fs.readFile(path.join(previewDir(id), "requirement.json"), "utf8"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    return undefined;
+  }
 }
 
 export async function readKicadPreviewYaml(id: string): Promise<string> {

@@ -82,7 +82,7 @@ export interface AdminRequirementBriefStats {
 }
 
 const BRIEF_COLUMNS = `b.id, b.conversation_id, b.product_id, b.user_id, b.message_id,
-  b.status, b.version, b.summary, b.hardware_requirement, b.software_requirement, b.goals_json, b.constraints_json,
+  b.status, b.version, b.summary, b.hardware_requirement, b.software_requirement, b.voice_mode, b.goals_json, b.constraints_json,
   b.assumptions_json, b.questions_json, b.plan_json, b.deliverables_json,
   b.acceptance_json, b.recommendations_json, b.gaps_json, b.task_name,
   b.task_description, b.user_message, b.confirmed_at, b.task_id,
@@ -120,6 +120,7 @@ function rowToRecord(row: RowDataPacket): RequirementBriefRecord {
     summary: row.summary,
     hardwareRequirement: row.hardware_requirement,
     softwareRequirement: row.software_requirement,
+    voiceMode: row.voice_mode,
     goals: parseJsonArray(row.goals_json),
     constraints: parseJsonArray(row.constraints_json),
     assumptions: parseJsonArray(row.assumptions_json),
@@ -175,10 +176,10 @@ export async function createRequirementBrief(
   await getPool().execute(
     `INSERT INTO requirement_briefs
       (id, conversation_id, product_id, user_id, message_id, status, version,
-       summary, hardware_requirement, software_requirement, goals_json, constraints_json, assumptions_json, questions_json,
+       summary, hardware_requirement, software_requirement, voice_mode, goals_json, constraints_json, assumptions_json, questions_json,
        plan_json, deliverables_json, acceptance_json, recommendations_json, gaps_json,
        task_name, task_description, user_message, confirmed_at)
-     VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       brief.id,
       input.conversationId,
@@ -189,6 +190,7 @@ export async function createRequirementBrief(
       brief.summary,
       brief.hardwareRequirement ?? "",
       brief.softwareRequirement ?? "",
+      brief.voiceMode ?? null,
       JSON.stringify(brief.goals),
       JSON.stringify(brief.constraints),
       JSON.stringify(brief.assumptions),
@@ -234,7 +236,7 @@ export async function updateRequirementBrief(
   await getPool().execute(
     `UPDATE requirement_briefs SET
        status = ?, version = ?, summary = ?, hardware_requirement = ?,
-       software_requirement = ?, goals_json = ?, constraints_json = ?,
+       software_requirement = ?, voice_mode = ?, goals_json = ?, constraints_json = ?,
        assumptions_json = ?, questions_json = ?, plan_json = ?, deliverables_json = ?,
        acceptance_json = ?, recommendations_json = ?, gaps_json = ?, task_name = ?,
        task_description = ?, user_message = ?, confirmed_at = ?
@@ -245,6 +247,7 @@ export async function updateRequirementBrief(
       brief.summary,
       brief.hardwareRequirement ?? "",
       brief.softwareRequirement ?? "",
+      brief.voiceMode ?? null,
       JSON.stringify(brief.goals),
       JSON.stringify(brief.constraints),
       JSON.stringify(brief.assumptions),
@@ -655,10 +658,10 @@ export async function backfillRequirementBriefsFromMessages(): Promise<number> {
       await getPool().execute(
         `INSERT INTO requirement_briefs
           (id, conversation_id, product_id, user_id, message_id, status, version,
-           summary, hardware_requirement, software_requirement, goals_json, constraints_json, assumptions_json, questions_json,
+           summary, hardware_requirement, software_requirement, voice_mode, goals_json, constraints_json, assumptions_json, questions_json,
            plan_json, deliverables_json, acceptance_json, task_name, task_description,
            user_message, confirmed_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           brief.id,
           Number(row.conversation_id),
@@ -669,6 +672,7 @@ export async function backfillRequirementBriefsFromMessages(): Promise<number> {
           brief.summary,
           brief.hardwareRequirement ?? "",
           brief.softwareRequirement ?? "",
+          brief.voiceMode ?? null,
           JSON.stringify(brief.goals),
           JSON.stringify(brief.constraints),
           JSON.stringify(brief.assumptions),

@@ -387,7 +387,7 @@ const MIGRATIONS = [
     INDEX idx_il_conv (conversation_id),
     INDEX idx_il_created (created_at),
     INDEX idx_il_task (task_id),
-    INDEX idx_il_kw (event_type, path)
+    INDEX idx_il_kw_time (event_type, path, created_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS version_updates (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -462,6 +462,7 @@ const MIGRATIONS = [
     summary TEXT NULL,
     hardware_requirement TEXT NULL,
     software_requirement TEXT NULL,
+    voice_mode VARCHAR(16) NULL,
     goals_json LONGTEXT NULL,
     constraints_json LONGTEXT NULL,
     assumptions_json LONGTEXT NULL,
@@ -551,6 +552,7 @@ const MIGRATIONS = [
   `ALTER TABLE requirement_briefs ADD COLUMN gaps_json LONGTEXT NULL AFTER recommendations_json`,
   `ALTER TABLE requirement_briefs ADD COLUMN hardware_requirement TEXT NULL AFTER summary`,
   `ALTER TABLE requirement_briefs ADD COLUMN software_requirement TEXT NULL AFTER hardware_requirement`,
+  `ALTER TABLE requirement_briefs ADD COLUMN voice_mode VARCHAR(16) NULL AFTER software_requirement`,
   `ALTER TABLE requirement_briefs ADD INDEX idx_requirement_briefs_task (task_id)`,
   `ALTER TABLE model_configs ALTER COLUMN max_history_tokens SET DEFAULT 64000`,
   `ALTER TABLE model_configs ADD COLUMN max_output_tokens INT NOT NULL DEFAULT 0 COMMENT '最大输出 tokens（含推理），0=自动' AFTER max_history_tokens`,
@@ -766,7 +768,7 @@ const MIGRATIONS = [
   `ALTER TABLE tasks MODIFY COLUMN executor VARCHAR(16) NOT NULL DEFAULT 'sf' COMMENT '执行后端：sf/productjson'`,
   // 关键词检索覆盖索引：没有它 MySQL 会为 LIKE 扫整个聚簇索引（含 20KB payload），
   // 2 万行要十几秒；有它后 event_type/path 的 LIKE 能走覆盖索引，20~60ms。
-  `ALTER TABLE interaction_logs ADD INDEX idx_il_kw (event_type, path)`,
+  `ALTER TABLE interaction_logs ADD INDEX idx_il_kw_time (event_type, path, created_at)`,
   `ALTER TABLE executor_backends MODIFY COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'sf' COMMENT '后端类型：sf=Software Factory'`,
   // 模块/芯片目录与「默认执行环境」已下线：推荐芯片改由文档站知识（MCP）提供，
   // 后台不再维护芯片目录，远端执行也不再用环境标识选执行器。
@@ -1193,6 +1195,8 @@ const COLUMN_COMMENTS: Record<string, Record<string, string>> = {
     summary: "需求摘要",
     hardware_requirement: "硬件范围需求（供硬件设计卡片作为需求输入）",
     software_requirement: "软件范围需求（供对话里的软件任务作为输入）",
+    voice_mode:
+      "语音需求连接形态（软件生成分支的结构化依据）：offline=离线语音，online=在线语音，hybrid=离在线混合，not_voice=不涉及语音",
     goals_json: "目标列表（JSON 字符串数组）",
     constraints_json: "约束列表（JSON 字符串数组）",
     assumptions_json: "假设列表（JSON 字符串数组）",

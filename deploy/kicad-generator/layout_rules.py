@@ -3,7 +3,7 @@ import math
 import re
 
 from traceforge.kicad.pcb import read_board, _rotate
-from placement import bounds, shifted, overlaps, write_positions
+from placement import bounds, can_relocate, shifted, overlaps, write_positions
 
 from quality import ROLES
 
@@ -118,7 +118,7 @@ def place_bypass(pcb, spec, fixed, functions=None):
     if b.outline or spec.rule_areas or b.layers != 2:
         return {}
     board = read_board(pcb)
-    if board.tracks or not board.outline:
+    if not can_relocate(board, spec):
         return {}
     left, top, right, bottom = board.outline
     boxes = placement_boxes(board)

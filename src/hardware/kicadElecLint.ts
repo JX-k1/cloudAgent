@@ -1,4 +1,4 @@
-import { analyzeElectricalGraph, parseResistance, CHARGE_LIMITS } from "./electricalGraph";
+import { regulatorDrives, analyzeElectricalGraph, parseResistance, CHARGE_LIMITS } from "./electricalGraph";
 // P3：确定性电气 lint。
 // 这些规则不靠模型自觉，也不依赖 KiCad 跑完 ERC：在生成阶段就用结构化网表检查
 // 「电源有没有被驱动、压差够不够、上拉/去耦/舵机储能有没有、充电电流设得对不对」。
@@ -289,9 +289,7 @@ function partitions(net: string, entries: BuiltDesign["nets"][string]): boolean 
 }
 /** 某网络上是否有稳压器的输出脚（不是「有稳压器」就算，要看它喂的是哪个网） */
 export function hasRegulatorOnNet(built: BuiltDesign, net: string): boolean {
-  return built.parts.some(
-    (part) => /^Regulator_/.test(part.libId) && part.pins.some((pin) => pin.net === net),
-  );
+  return regulatorDrives(built.parts, net);
 }
 
 /**

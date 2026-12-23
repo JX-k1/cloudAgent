@@ -2,6 +2,9 @@ import type { BuiltDesign } from "./kicadDesignBuild";
 import type { LintIssue } from "./kicadElecLint";
 
 export function parseResistance(value: string): number | null {
+  // RKM 标注使用倍率字母替代小数点，例如 2k2、4R7。
+  const rkm = /^(\d+)([RrKkMm])(\d+)(?:Ω|ohms?)?$/.exec(String(value ?? "").trim());
+  if (rkm) return parseResistance(rkm[1] + "." + rkm[3] + rkm[2]);
   const m = /^(\d+(?:[.,]\d+)?)\s*([kKmM]?)(?:[RrΩω]|[oO]hm[s]?)?$/.exec(String(value ?? "").trim());
   if (!m) return null;
   const ohms = Number(m[1].replace(",", ".")) * ({ k: 1e3, K: 1e3, M: 1e6, m: 1e-3 }[m[2]] ?? 1);
@@ -27,9 +30,52 @@ export interface GraphFinding extends LintIssue {
   repair: "pin" | "review";
 }
 
+type RailPart = {
+  libId: string;
+  value?: string;
+  pins?: Array<{ number?: string; net: string; type?: string; name?: string }>;
+};
+
+/** 无方向、可视作直流短接的两端器件。保留原网名供诊断，避免跨过稳压器或二极管。 */
+export function dcRails(parts: readonly RailPart[], includeInductors = false) {
+  const groups = new Map<string, Set<string>>();
+  const group = (net: string) => groups.get(net) ?? new Set([net]);
+  for (const part of parts) {
+    if (part.pins?.length !== 2) continue;
+    const value = part.value ?? "";
+    const jumper = part.libId === "Device:R" &&
+      (parseResistance(value) === 0 || /^0R0+$/i.test(value.trim()));
+    if (!jumper && !/^Device:(?:Polyfuse|Fuse|FerriteBead)$/.test(part.libId) &&
+        !(includeInductors && part.libId === "Device:L")) continue;
+    const a = part.pins.find(pin => pin.number === "1")?.net;
+    const b = part.pins.find(pin => pin.number === "2")?.net;
+    if (!a || !b || a === b) continue;
+    const left = group(a), right = group(b);
+    if (left === right) continue;
+    const [large, small] = left.size >= right.size ? [left, right] : [right, left];
+    for (const net of small) {
+      large.add(net);
+      groups.set(net, large);
+    }
+    groups.set(a, large);
+    groups.set(b, large);
+  }
+  return (net: string): ReadonlySet<string> => group(net);
+}
+
+/** 输入、使能、反馈接在某条电源网上，不代表稳压器在驱动该网络。 */
+export function regulatorDrives(parts: readonly RailPart[], net: string): boolean {
+  const domain = dcRails(parts)(net);
+  return parts.some(part => /^Regulator_/.test(part.libId) && part.pins?.some(pin =>
+    domain.has(pin.net) && (pin.type === "power_out" ||
+      /^(?:V?OUT|VREG|VO|OUTPUT)\d*$/i.test(pin.name?.trim() ?? "") ||
+      (part.libId === "Regulator_Linear:AP2112K-3.3" && pin.number === "5"))));
+}
+
 export function analyzeElectricalGraph(design: Pick<BuiltDesign, "parts">): GraphFinding[] {
   const nodes = design.parts.map(p => ({ ...p, net: new Map(p.pins.map(pin => [pin.number, pin.net])) }));
-  const edges = new Map<string, Set<string>>();
+  const dc = dcRails(design.parts, true);
+  const shorts = dcRails(design.parts);
   const usb = new Set<string>(), cells = new Set<string>(), inputs = new Set<string>();
   const supplies = new Set<string>(), sense = new Set<string>();
   const diodes: typeof nodes = [];
@@ -39,16 +85,8 @@ export function analyzeElectricalGraph(design: Pick<BuiltDesign, "parts">): Grap
     issues.push({ code, target, expected, observed, repair, severity, source,
       message: target + " [" + code + "] " + observed + "，" + expected });
   }
-  function link(a: string, b: string) {
-    if (!edges.has(a)) edges.set(a, new Set());
-    edges.get(a)!.add(b);
-  }
   for (const p of nodes) {
     const a = p.net.get("1"), b = p.net.get("2"), v = p.net.get("5");
-    if (a && b && /^Device:(Polyfuse|Fuse|FerriteBead|L)$/.test(p.libId)) {
-      link(a, b);
-      link(b, a);
-    }
     if (p.libId.startsWith("Connector:USB_C_Receptacle")) {
       for (const pin of p.pins) if (/^[AB][49]$/.test(pin.number)) usb.add(pin.net);
     }
@@ -64,8 +102,9 @@ export function analyzeElectricalGraph(design: Pick<BuiltDesign, "parts">): Grap
   for (const part of nodes) for (const pin of part.pins) {
     // Bidirectional, tri-state and open-drain outputs may share a net.
     if (pin.type !== "output" && pin.type !== "power_out") continue;
-    if (!drivers.has(pin.net)) drivers.set(pin.net, new Map());
-    drivers.get(pin.net)!.set(part.ref, part.ref + "." + pin.number);
+    const [rail] = shorts(pin.net);
+    if (!drivers.has(rail)) drivers.set(rail, new Map());
+    drivers.get(rail)!.set(part.ref, part.ref + "." + pin.number);
   }
   for (const [net, endpoints] of drivers) {
     if (endpoints.size > 1) report("DRIVER_CONFLICT", [...endpoints.values()][0],
@@ -73,7 +112,7 @@ export function analyzeElectricalGraph(design: Pick<BuiltDesign, "parts">): Grap
   }
   // Only traverse DC series elements. Never collapse a diode, MOSFET or regulator into a wire.
   function expand(nets: Set<string>) {
-    for (const net of nets) for (const peer of edges.get(net) ?? []) nets.add(peer);
+    for (const net of [...nets]) for (const peer of dc(net)) nets.add(peer);
   }
   [usb, cells, supplies, inputs].forEach(expand);
   for (const port of nodes.filter(p => p.libId.startsWith("Connector:USB_C_Receptacle"))) {
@@ -85,6 +124,9 @@ export function analyzeElectricalGraph(design: Pick<BuiltDesign, "parts">): Grap
     if (!sink) continue;
     const vbus = new Set(port.pins.filter(pin => /^[AB][49]$/.test(pin.number)).map(pin => pin.net));
     expand(vbus);
+    const short = [...vbus].find(net => cells.has(net));
+    if (short) report("USB_BACKFEED", port.ref + ".A4", "复核受电端反向隔离",
+      "电池与 " + port.ref + " VBUS 经 " + short + " 直接连通", "review");
     for (const d of diodes) {
       if (cells.has(d.net.get("2")!) && vbus.has(d.net.get("1")!))
         report("USB_BACKFEED", d.ref + ".1", "复核受电端反向隔离",

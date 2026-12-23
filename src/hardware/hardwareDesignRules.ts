@@ -1,3 +1,5 @@
+import { controllerCapability } from "./requirement/capabilities";
+import { isBoardConnector } from "./connectors";
 import { requiresI2sAudioAmplifier } from "./audioRequirements";
 // 需求约束在原理图层的确定性核对。
 //
@@ -12,12 +14,11 @@ import { nextPartRef, type LintIssue } from "./kicadElecLint";
 import type { ModulePeripheralProfile } from "./moduleProfiles";
 import { findRequirementConflicts } from "./requirementFeasibility";
 import { readCandidate } from "./kicadPartSearch";
-import { analyzeElectricalGraph } from "./electricalGraph";
+import { analyzeElectricalGraph, dcRails, parseResistance } from "./electricalGraph";
 import { isGroundNet } from "./designDomain";
 
 const SERVO_PWM_NET = /SERVO[A-Z0-9_]*PWM|PWM[A-Z0-9_]*SERVO/i;
-const SERIES_LINK = /^Device:(?:Fuse|Polyfuse|FerriteBead|L|D|D_Schottky|D_Zener)(?:_|$)/;
-const CONNECTOR_LIKE = /^(?:Connector(?:_Generic)?:|TerminalBlock|Connector_Hirose:|Connector_JST:)|(?:^|:)huaqiu_DC|(?:^|:)DC[-_]0\d|BarrelJack|PowerJack/i;
+const POWER_JACK = /(?:^|:)huaqiu_DC|(?:^|:)DC[-_]0\d|BarrelJack|PowerJack/i;
 const NON_SOURCE_CONNECTOR = /Motor:|Audio:|Speaker|Microphone|Sensor|Relay|Motor_Servo/i;
 
 /** 需求是否明确要求主控/模组尽量靠板边（这是布局约束，不是强制器件贴边封装）。 */
@@ -60,10 +61,13 @@ function modulePart(
     .map(canonical)
     .filter((token) => token.length >= 4);
   if (!tokens.length) return undefined;
-  return built.parts.find((part) => {
-    const lib = canonical(part.libId);
-    return tokens.some((token) => lib.includes(token));
-  });
+  return built.parts.find(part => tokens.includes(canonical(part.libId.split(":").pop() ?? "")));
+}
+
+function fixedSourceVoltage(part: BuiltDesignPart, pin: BuiltDesignPart["pins"][number]): number | null {
+  if (part.libId === "Regulator_Linear:AP2112K-3.3" && pin.number === "5") return 3.3;
+  if (pin.type === "power_out" && /^(?:3V3|3\.3V)$/.test(pin.name)) return 3.3;
+  return null;
 }
 
 function moduleSupplyIssues(
@@ -72,18 +76,80 @@ function moduleSupplyIssues(
 ): LintIssue[] {
   const module = modulePart(built, profile);
   if (!module) return [];
+  const rails = dcRails(built.parts);
   const issues: LintIssue[] = [];
   for (const supply of profile.powerInputs ?? []) {
     const pin = module.pins.find((candidate) => candidate.number === supply.pin);
-    if (!pin || !pin.net) continue;
-    const voltage = inferVoltageFromNetName(pin.net);
-    if (voltage === null || (voltage >= supply.minV - 0.001 && voltage <= supply.maxV + 0.001)) continue;
+    if (!pin?.net) {
+      issues.push({ severity: "error", code: "MODULE_SUPPLY_MISSING", target: module.ref + "." + supply.pin,
+        message: module.ref + "." + supply.pin + "（" + supply.name + "）未接电源" });
+      continue;
+    }
+    const domain = rails(pin.net);
+    const invalid = [...domain].find(net => {
+      const v = inferVoltageFromNetName(net);
+      return isGroundName(net) || (v !== null && (v < supply.minV - 0.001 || v > supply.maxV + 0.001));
+    });
+    // 固定输出器件的真实引脚优先于网名，例如稳压器输出经磁珠改名为 VCC。
+    const source = built.parts.flatMap(part => part.pins.map(p => ({ part, p }))).find(({ part, p }) => {
+      if (!domain.has(p.net)) return false;
+      const v = fixedSourceVoltage(part, p);
+      return v !== null && (v < supply.minV - 0.001 || v > supply.maxV + 0.001);
+    });
+    if (!invalid && !source) continue;
+    const origin = source ? source.part.ref + "." + source.p.number : invalid!;
+    const voltage = source ? fixedSourceVoltage(source.part, source.p)
+      : isGroundName(invalid!) ? 0 : inferVoltageFromNetName(invalid!);
     issues.push({
       severity: "error",
       code: "MODULE_SUPPLY_VOLTAGE",
       target: `${module.ref}.${supply.pin}`,
-      message: `${module.ref}.${supply.pin}（${supply.name}）接在 ${pin.net}（约 ${voltage}V），超出 ${profile.name} 的允许范围 ${supply.minV}–${supply.maxV}V`,
+      message: `${module.ref}.${supply.pin}（${supply.name}）接在 ${[...domain].join(" ↔ ")}（${origin} 约 ${voltage}V），超出 ${profile.name} 的允许范围 ${supply.minV}–${supply.maxV}V`,
     });
+  }
+  const limit = profile.output3V3;
+  const output = limit && module.pins.find(pin => pin.number === limit.pin);
+  if (limit && output) {
+    const target = module.ref + "." + output.number;
+    const domain = rails(output.net);
+    const inputShort = profile.powerInputs?.some(input =>
+      module.pins.some(p => p.number === input.pin && domain.has(p.net)));
+    const external = built.parts.find(part => part.ref !== module.ref &&
+      part.pins.some(p => domain.has(p.net) && (p.type === "power_out" ||
+        (/^Connector:USB/.test(part.libId) && /^VBUS$/i.test(p.name)))));
+    const wrongRail = [...domain].find(net => {
+      const v = inferVoltageFromNetName(net);
+      return isGroundName(net) || (v !== null && v !== 3.3);
+    });
+    if (inputShort || external || wrongRail) {
+      const reason = inputShort ? "模组供电输入" : external ? external.ref + " 的电源输出" : wrongRail;
+      issues.push({ severity: "error", code: "MODULE_OUTPUT_CONFLICT", target,
+        message: target + " 3V3 输出经 " + [...domain].join(" ↔ ") + " 连到 " + reason + "，请核对电源隔离" });
+    }
+    // 只累加可由阻值确定的直流负载，未标定的外设不按零电流处理。
+    let knownMa = 0;
+    const loads: string[] = [];
+    const unknown: string[] = [];
+    for (const part of built.parts) {
+      if (part.ref === module.ref || !part.pins.some(p => domain.has(p.net))) continue;
+      const ohms = part.libId === "Device:R" ? parseResistance(part.value) : null;
+      if (ohms && part.pins.length === 2 && part.pins.some(p => isGroundName(p.net))) {
+        knownMa += 3300 / ohms;
+        loads.push(part.ref);
+      } else if (!isPassiveConsumer(part) && !part.pins.some(p => p.type === "power_out" && domain.has(p.net))) {
+        unknown.push(part.ref);
+      }
+    }
+    const budget = (limit.exclusive ? "<" : "≤") + limit.maxMa + "mA";
+    if (knownMa > limit.maxMa || (limit.exclusive && knownMa >= limit.maxMa)) {
+      issues.push({ severity: "error", code: "MODULE_OUTPUT_OVERLOAD", target,
+        message: target + " 3V3 输出仅 " + loads.join("、") + " 的标称负载已达 " +
+          knownMa.toFixed(2) + "mA，不满足 " + budget + "（" + limit.source + "）" });
+    } else if (unknown.length) {
+      issues.push({ severity: "warning", code: "MODULE_OUTPUT_UNVERIFIED", target,
+        message: target + " 3V3 总负载要求 " + budget + "，已知电阻负载 " + knownMa.toFixed(2) +
+          "mA，仍需核实 " + unknown.join("、") + " 的峰值电流" });
+    }
   }
   return issues;
 }
@@ -123,34 +189,14 @@ function regulatorOutputs(built: BuiltDesign): LintIssue[] {
   return issues;
 }
 
-/** 通过保险丝/磁珠/电感/二极管等串联件把电源网归为同一供电源域。调整器是有源件，不合并两侧。 */
+/** 同一输入经保护件、跳线拆出多个网名时仍然只有一个电源域。 */
 function powerDomainGroups(built: BuiltDesign, powerNets: Set<string>): Map<string, string> {
-  const parent = new Map<string, string>();
-  const find = (net: string): string => {
-    if (!parent.has(net)) parent.set(net, net);
-    let root = net;
-    while (parent.get(root) !== root) root = parent.get(root)!;
-    let cursor = net;
-    while (parent.get(cursor) !== root) {
-      const next = parent.get(cursor)!;
-      parent.set(cursor, root);
-      cursor = next;
-    }
-    return root;
-  };
-  const union = (a: string, b: string) => {
-    const ra = find(a), rb = find(b);
-    if (ra !== rb) parent.set(ra, rb);
-  };
-  for (const net of powerNets) find(net);
-  for (const part of built.parts) {
-    if (!SERIES_LINK.test(part.libId) && !/^Device:R$/.test(part.libId)) continue;
-    if (/^Device:R$/.test(part.libId) && !/^(?:0(?:\.0+)?[RΩ]?|0R0?)$/i.test(part.value.trim())) continue;
-    const nets = [...new Set(part.pins.map((pin) => pin.net).filter((net) => powerNets.has(net)))];
-    if (nets.length === 2) union(nets[0], nets[1]);
-  }
+  const rails = dcRails(built.parts, true);
   const groups = new Map<string, string>();
-  for (const net of powerNets) groups.set(net, find(net));
+  for (const net of powerNets) {
+    const [root] = rails(net);
+    groups.set(net, root);
+  }
   return groups;
 }
 
@@ -172,16 +218,16 @@ function independentPowerInputIssues(
     if (/^Connector/.test(part.libId)) continue;
     for (const pin of part.pins) {
       if (pin.net && (pin.type === "power_out" || /^Regulator_/.test(part.libId) && /^(?:V?OUT|VREG|VO|OUTPUT)$/i.test(pin.name.trim()))) {
-        drivenByRegulator.add(pin.net);
+        drivenByRegulator.add(groups.get(pin.net) ?? pin.net);
       }
     }
   }
   const sourceRefs = new Map<string, string>();
   for (const part of built.parts) {
-    if (!CONNECTOR_LIKE.test(part.libId) || NON_SOURCE_CONNECTOR.test(part.libId) || NON_SOURCE_CONNECTOR.test(part.value)) continue;
+    if ((!isBoardConnector(part) && !POWER_JACK.test(part.libId)) || NON_SOURCE_CONNECTOR.test(part.libId) || NON_SOURCE_CONNECTOR.test(part.value)) continue;
     const powerPins = part.pins.filter((pin) => powerNets.has(pin.net));
     if (!powerPins.length) continue;
-    if (powerPins.every((pin) => drivenByRegulator.has(pin.net))) continue;
+    if (powerPins.every((pin) => drivenByRegulator.has(groups.get(pin.net) ?? pin.net))) continue;
     const domain = groups.get(powerPins[0].net) ?? powerPins[0].net;
     sourceRefs.set(domain, [...(sourceRefs.get(domain) ? [sourceRefs.get(domain)!] : []), part.ref].join(","));
   }
@@ -276,14 +322,7 @@ function wantsPluggableTerminals(requirement: string): boolean {
 }
 
 function isConnectorLike(part: BuiltDesignPart): boolean {
-  const libId = String(part.libId ?? "");
-  const footprint = String(part.footprint ?? "");
-  if (/TestPoint|MountingHole|Fiducial/i.test(`${libId} ${footprint}`)) return false;
-  return (
-    /^(?:Connector(?:_[A-Za-z0-9]+)*|TerminalBlock[A-Za-z0-9_]*):/.test(libId) ||
-    /^Motor:Motor_Servo$/i.test(libId) ||
-    /^(?:Connector|TerminalBlock)[_:]/i.test(footprint)
-  );
+  return isBoardConnector(part) || /^Motor:Motor_Servo$/i.test(part.libId);
 }
 
 /** USB Type-C 是需求单列的烧录/供电口，不属于「可插拔接线端子」的检查范围 */
@@ -520,22 +559,27 @@ export function fixModulePwmAssignments(
   if (!profile || !pins.length) return { design, changes: [] };
   const module = modulePart(built, profile);
   if (!module) return { design, changes: [] };
-  const raw = rawModulePart(design, module.ref);
+  const copy = { ...design, parts: clonedRawParts(design) };
+  const raw = rawModulePart(copy, module.ref);
   if (!raw) return { design, changes: [] };
   const allowed = new Set(pins);
   const wrong = module.pins.filter((pin) => SERVO_PWM_NET.test(pin.net) && !allowed.has(pin.number));
   if (!wrong.length) return { design, changes: [] };
+  const routes = controllerCapability(module.libId)?.routes.filter(p=>p.type==="PWM");
+  const channel = (n:string) => routes?.find(r=>r.pins[0]===n)?.channel ?? n;
+  const occupiedChannels = new Set(module.pins.filter(p=>allowed.has(p.number)).map(p=>channel(p.number)));
   const occupied = new Set(module.pins.map((pin) => pin.number));
   const nc = new Set(module.nc.map(String));
   const changes: string[] = [];
   const rawPins = (raw.pins && typeof raw.pins === "object" ? raw.pins : {}) as Record<string, unknown>;
   for (const pin of wrong) {
-    const replacement = pins.find((candidate) => candidate !== pin.number && !occupied.has(candidate) && nc.has(candidate));
+    const replacement = pins.find((candidate) => candidate !== pin.number && !occupied.has(candidate) && nc.has(candidate) && !occupiedChannels.has(channel(candidate)));
     if (!replacement) continue;
     rawPins[replacement] = pin.net;
     delete rawPins[pin.number];
     nc.delete(replacement);
     nc.add(pin.number);
+    occupiedChannels.add(channel(replacement));
     occupied.add(replacement);
     occupied.delete(pin.number);
     changes.push(`${module.ref}.${pin.number}→${module.ref}.${replacement}：${pin.net} 改接已核实的 PWM 引脚`);
@@ -543,7 +587,7 @@ export function fixModulePwmAssignments(
   if (!changes.length) return { design, changes: [] };
   raw.pins = rawPins;
   raw.nc = [...nc];
-  return { design: { ...design }, changes };
+  return { design: copy, changes };
 }
 
 function clonedRawParts(design: DesignJson): Array<Record<string, any>> {

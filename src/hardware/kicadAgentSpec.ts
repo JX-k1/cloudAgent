@@ -1,5 +1,6 @@
 import { parseDesignJson, type DesignPartJson } from "./kicadDesignBuild";
 import { readCandidate } from "./kicadPartSearch";
+import { checkTargetModule, interfacePrompt, parseInterfaceRequirements, type InterfaceRequirements } from "./interfaceRequirements";
 import { SELECTION_ONLY } from "./designStages";
 // 器件选型：让模型自己调工具（search_parts / get_part）——这是唯一的选型路径。
 //
@@ -59,8 +60,9 @@ export function agentEnabled(): boolean {
   return raw !== "0" && raw !== "false" && raw !== "off";
 }
 
-function agentPromptLines(domain: DesignDomain): string[] {
-  const mains = domain === "mains";
+import type { BoardKind } from "./requirement/inventory";
+function agentPromptLines(domain: DesignDomain, kind?: BoardKind): string[] {
+  const mains = domain === "mains" && !kind;
   return [
     "你是资深硬件工程师，要为需求设计一块能编译、能过 ERC/DRC 的 KiCad 板子。",
     "",
@@ -101,7 +103,7 @@ function agentPromptLines(domain: DesignDomain): string[] {
       : "- 用户指定板框优先，未指定时器件 ≥28 个用 100x80，否则 80x60；最多 48 个器件；",
     "- 安装孔不要放进 parts：四角孔写 board.mounting_holes（M2=2.2、M2.5=2.7、M3=3.2，单位 mm，不是孔数量；固定四角各 1 个）；Mechanical:MountingHole 是 0 脚符号，MountingHole:* 是封装不是 symbol，也不要用 Connector_Generic:Conn_01x01 / MK1..MK4 冒充定位孔。",
     "- 咪头/喇叭/串口按需求走端子、排针、插座外接时（含「预留…连接通路」「引出」「接口」这类写法，例如「咪头接口使用 PH2.0/2P 端子」），只用 Connector_Generic:Conn_01x02 等通用连接器引出，不要为它们再放麦克风/功放器件；目标模组需要模拟 ECM 时（见末尾模组资料）：板载就在 MIC±/M± 上放一颗带封装的 2 脚 ECM，不板载就用 2P 咪头座（Conn_01x02 接 MIC±/M± 与 GND）引出，两种都算落地；麦克风只有在需求明确写 I2S/MEMS/数字麦克风时才用 Sensor_Audio:*（本机库里的真实符号有 Sensor_Audio:ICS-43434、SPH0645LM4H，libId 必须是 search_parts / get_part 实际返回过的）；凭记忆写的料号本机多数不存在，写错会让整轮选型失败；",
-    ...(mains
+    ...(kind && kind !== "digital" ? [] : mains
       ? [
           "- 市电板禁止出现 USB-C / 锂电 / ESP32 等无关器件；",
           "- 隔离变压器用 Device:Transformer_1P_SS（定制件，服务端补占位封装），反馈用 Isolator:PC817 + Reference_Voltage:TL431DBZ；",
@@ -114,7 +116,7 @@ function agentPromptLines(domain: DesignDomain): string[] {
     "",
     `通用件（无需检索；封装由服务端回填，引脚号必须按下面「通用件引脚约定」写，记不准先 get_part）：${genericPartLibIds(domain).join("、")}`,
     "",
-    ...boardRulesLines(domain),
+    ...boardRulesLines(domain, kind),
   ];
 }
 
@@ -122,6 +124,7 @@ function agentPromptLines(domain: DesignDomain): string[] {
 export function buildAgentSystemPrompt(
   domain: DesignDomain = "low-voltage",
   options: {
+    kind?: BoardKind;
     huaqiuSearch?: boolean;
     /** 目标模组内部已集成的功能：放在提示词末尾，覆盖「麦克风→I2S MEMS」等默认规则 */
     moduleProfile?: ModulePeripheralProfile | null;
@@ -129,7 +132,7 @@ export function buildAgentSystemPrompt(
     blocks?: FunctionalBlock[];
   } = {},
 ): string {
-  const lines = agentPromptLines(domain);
+  const lines = agentPromptLines(domain, options.kind);
   if (options.huaqiuSearch) {
     // 插在「硬性规则」之前：先讲清网络候选的用法，再给板级规则
     const anchor = lines.findIndex((line) => line.startsWith("硬性规则"));
@@ -302,6 +305,9 @@ async function runTool(
 }
 
 export interface AgentOptions {
+  kind?: BoardKind;
+  decisions?: string;
+  interfaces?: InterfaceRequirements;
   /** 整个工具循环的墙钟上限，超时抛错（不再回退一次性检索，默认 5 分钟） */
   deadlineMs?: number;
   onTool?: (record: ToolCallRecord) => void;
@@ -426,13 +432,15 @@ export async function runPartSelectionAgent(
     tool_choice: { type: "function", function: { name: "search_parts" } },
   } as never);
 
+  const interfaces = options.interfaces ?? parseInterfaceRequirements(requirement);
   const messages: BaseMessage[] = [
     new SystemMessage(
       buildAgentSystemPrompt(options.domain ?? "low-voltage", {
+        kind: options.kind,
         huaqiuSearch: settings.huaqiuSearchEnabled && settings.partDownloadQuota > 0,
         moduleProfile: options.moduleProfile,
         blocks: options.blocks,
-      }),
+      }) + "\n" + interfacePrompt(interfaces) + "\n" + (options.decisions ?? ""),
     ),
     new HumanMessage(`用户需求：\n${requirement}`),
   ];
@@ -444,6 +452,7 @@ export async function runPartSelectionAgent(
   let nudges = 0;
   let jsonNudges = 0;
   let missingNudges = 0;
+  let retriedTarget = false;
   let forceNext = true;
   // 不同检索词常返回相同候选。完整引脚表和封装只发送一次，后续保留可引用的 ID。
   const seenCandidates = new Set<string>();
@@ -526,6 +535,14 @@ export async function runPartSelectionAgent(
       // Resolve the actual selection against the library before leaving the search loop.
       const selection = parseDesignJson(textOf(response)).design;
       if (selection && Array.isArray(selection.parts)) {
+        const mismatch = checkTargetModule(interfaces, selection.parts as DesignPartJson[]);
+        if (mismatch.length) {
+          if (retriedTarget) throw new Error(mismatch[0]);
+          retriedTarget = true;
+          emitLog(mismatch[0], "warn");
+          messages.push(new HumanMessage(mismatch[0] + " 请重新精确检索并提交完整选型。"));
+          continue;
+        }
         const missing = (selection.parts as DesignPartJson[]).flatMap(p => {
           const id = String(p?.libId ?? p?.symbol ?? "");
           const entry = readCandidate(id);

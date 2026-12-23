@@ -1,8 +1,36 @@
 import type { BriefRecommendation, RequirementBrief } from "./requirementBrief";
+import { resolveModuleProfile } from "../../hardware/moduleProfiles";
 
 export interface ResolvedTargetChip {
   name: string;
   type: "chip" | "module";
+}
+
+function normalizedModel(value: unknown): string {
+  return String(value ?? "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "");
+}
+
+/**
+ * 器件目录里的主控模组可能被模型按目录规则标成 kind:"component"
+ * （catalogId 形如 part:<lib>:<symbol>）。只有能在已核实的模组画像里找到、
+ * 且目录 symbol 正好是该模组的型号别名时才认作主控，避免把普通物料当芯片。
+ */
+function catalogComponentChip(item: BriefRecommendation): ResolvedTargetChip | null {
+  if (item.kind !== "component" && item.kind !== "other") return null;
+  const catalogId = String(item.catalogId ?? "").trim();
+  if (!catalogId.startsWith("part:")) return null;
+  const symbol = catalogId.split(":").slice(2).join(":").trim();
+  if (!symbol) return null;
+  const profile = resolveModuleProfile(`${item.name} ${symbol}`);
+  if (!profile) return null;
+  // JL-17T 目录件是 JL-17T1，而固件分支使用模组名 JL-17T：只沿用上面的显式映射。
+  if (/^JL-17T/i.test(profile.name)) return null;
+  const alias = (profile.aliases ?? []).find(
+    (name) => normalizedModel(name) === normalizedModel(symbol),
+  );
+  return alias ? { name: alias, type: "module" } : null;
 }
 
 export function recommendedChip(item: BriefRecommendation): ResolvedTargetChip | null {
@@ -10,7 +38,9 @@ export function recommendedChip(item: BriefRecommendation): ResolvedTargetChip |
   if (item.required && item.catalogId === "part:jl17t:JL-17T1") {
     return { name: "JL-17T", type: "module" };
   }
-  if (item.kind !== "chip" && item.kind !== "module") return null;
+  if (item.kind !== "chip" && item.kind !== "module") {
+    return catalogComponentChip(item);
+  }
   const name = String(item.name ?? "").trim();
   return name ? { name, type: item.kind } : null;
 }

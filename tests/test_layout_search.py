@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy/kicad-generator"))
 from traceforge.kicad.pcb import Footprint, Pad
-from layout_search import Settings, Search, congestion, propose
+from layout_search import Settings, Search, congestion, propose, refine_signals, net_span
 from layout_trials import choose, route_trial
 from layout_labels import improves
 from placement import bounds, overlaps, shifted
@@ -47,6 +47,69 @@ CFG = Settings(20, 175, 9)
 
 
 class LayoutTests(unittest.TestCase):
+    def test_local_signal_repair_respects_targets_and_anchors(self):
+        board, spec = example()
+        moves = refine_signals(board, spec, {"J1"}, ["CLK"])
+        self.assertEqual(set(moves), {"R1"})
+        x, y = moves["R1"]
+        self.assertLess(abs(x-63)+abs(y-15), 52)
+        area = shifted(bounds(board.footprints[1]), x-11, y-15)
+        self.assertFalse(any(overlaps(area, bounds(fp), .8) for fp in board.footprints
+                             if fp.reference != "R1"))
+        self.assertEqual(moves, refine_signals(board, spec, {"J1"}, ["CLK"]))
+        self.assertEqual({}, refine_signals(board, spec, {"R1"}, ["CLK"]))
+        self.assertEqual({}, refine_signals(board, spec, set(), ["GND", "+3V3"]))
+        self.assertEqual({}, refine_signals(board, spec, set(), []))
+        board.footprints[1].locked = True
+        self.assertEqual({}, refine_signals(board, spec, set(), ["CLK"]))
+
+    def test_local_signal_repair_skips_constrained_boards(self):
+        from placement import local_repair
+        from layout_rules import place_bypass
+        board, spec = example()
+        for owner, attr in [(board, "tracks"), (board, "vias"), (board, "rule_areas"),
+                            (spec, "diff_pairs"), (spec, "length_groups"), (spec.board, "outline")]:
+            with self.subTest(attr=attr), patch.object(owner, attr, [1]):
+                self.assertEqual({}, refine_signals(board, spec, set(), ["CLK"]))
+                with patch("placement.read_board", return_value=board), \
+                        patch("layout_rules.read_board", return_value=board):
+                    self.assertEqual(local_repair(None, spec, set(), rebuild=True), [])
+                    self.assertEqual(place_bypass(None, spec, set()), {})
+
+    def test_span_includes_all_pads_and_peer_offsets(self):
+        link = ([(0, 0), (2, 2)], [("R1", 3, 4), ("R2", 5, 1)])
+        self.assertEqual(net_span(link, (1, 0), {"R1": (0, 1), "R2": (1, 0)}), 10)
+
+    def test_servo_signal_uses_pin_one_and_does_not_repeat_same_retry(self):
+        board, spec = example()
+        for i in range(4):
+            ref = f"M{i+1}"
+            board.footprints.append(footprint(ref, 72, 10+i*12, ["CLK" if not i else "", "+5V", "GND"]))
+            spec.parts.append(NS(ref=ref, symbol="Motor:Motor_Servo", pins={}, side="top",
+                                 group=None, at=None))
+        self.assertEqual(set(refine_signals(board, spec, {"J1"}, [])), {"R1"})
+        self.assertEqual(refine_signals(board, spec, {"J1"}, ["CLK"]), {})
+
+    @patch.dict(os.environ, KICAD_ROUTE_RETRY="repack", KICAD_ANCHOR_LAYOUT="1")
+    def test_servo_row_only_when_it_fits_and_is_free(self):
+        from generate import anchor_layout
+        from traceforge.design.spec import load_spec
+        path = Path(__file__).parent / "fixtures/ci03t-four-servo-layout.yaml"
+        for height, reserved, expected in [(60, False, 4), (50, False, 3), (60, True, 3)]:
+            spec = load_spec(path)
+            spec.board.height = height
+            motors = [p for p in spec.parts if p.symbol == "Motor:Motor_Servo"]
+            if reserved:
+                motors[-1].at = (15, 20)
+            anchor_layout(spec)
+            ys = sorted(p.at[1] for p in motors if p.at and p.at[0] == 72)
+            self.assertEqual(len(ys), expected)
+            if expected == 4:
+                self.assertTrue(all(b-a >= 10 for a, b in zip(ys, ys[1:])))
+                self.assertLess(ys[-1]+5.08, height-spec.board.margin)
+            if reserved:
+                self.assertEqual(motors[-1].at, (15, 20))
+
     def test_usb_bridge_only_joins_same_net_vbus_pairs(self):
         from generate import usb_power_bridge
         fp = footprint("J1", 10, 10, ["+5V"]*4, "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12")

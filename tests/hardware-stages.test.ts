@@ -187,4 +187,8 @@ test("双 Rd 的 USB 受电端需隔离电池，主动开关与未判定角色�
   assert.deepEqual(analyzeElectricalGraph({parts:parts.slice(1)}), []);
   parts[6] = part("U9","Test:Switch",{1:"load",2:"post"});
   assert.deepEqual(analyzeElectricalGraph({parts}), []);
+  parts[6] = part("R10","Device:R",{1:"cell",2:"post"},"0R");
+  assert.equal(analyzeElectricalGraph({parts}).some(f=>f.code==="USB_BACKFEED"),true);
+  parts[6].value = "10k";
+  assert.deepEqual(analyzeElectricalGraph({parts}), []);
 });

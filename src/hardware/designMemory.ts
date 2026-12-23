@@ -23,6 +23,7 @@ export function assembleDesignContext(
   const source = design?.kicad_yaml || JSON.stringify(spec ?? {});
   return {
     requirement,
+    ...(spec && typeof spec === "object" && "requirementIR" in spec ? { requirementIR: spec.requirementIR } : {}),
     revision: design?.revision,
     engineering: source.length > 30000 ? source.slice(0, 30000) + "（工程内容已截断）" : source,
     discussion: questions.slice(0, 6).reverse().map(q => ({

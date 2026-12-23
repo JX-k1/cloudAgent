@@ -11,6 +11,7 @@
 // 语言后缀：cn 不带，en=_en、jp=_jp、kr=_kr（平台前端只写了 _en，这里补全）。
 
 import { PRODUCTJSON_PLATFORM_URL } from "./config";
+import { englishPhrase } from "./englishVoice";
 import type { ProductJsonModule } from "./lib";
 
 export interface VoiceSpeakerOption {
@@ -58,7 +59,7 @@ export interface VoiceOptionsPayload {
 
 const WAKE_PRESETS: Record<string, string[]> = {
   cn: ["你好小美", "你好小智", "你好小云"],
-  en: ["HI XIAOMEI", "HELLO MEI", "HEY MEI"],
+  en: ["smart assistant", "magic speaker", "silver planet"],
   jp: ["ねえサクラ", "ハローサクラ", "おいでサクラ"],
   kr: ["안녕하세요", "헤이", "자기야"],
 };
@@ -72,7 +73,7 @@ const WELCOME_PRESETS: Record<string, string[]> = {
   en: [
     "Device ready. How can I help you?",
     "Hello, I am ready.",
-    "Welcome! Please say a command.",
+    "Welcome. Please say a command.",
   ],
   jp: ["準備ができました", "こんにちは、ご用件をどうぞ", "ようこそ、ご指令ください"],
   kr: ["준비가 완료되었습니다", "안녕하세요, 무엇을 도와드릴까요?", "환영합니다, 명령을 말씀해 주세요"],
@@ -112,15 +113,26 @@ function speakersFor(capability: any, language: string): VoiceSpeakerOption[] {
     }));
 }
 
-/**
- * 组装语音配置选项。`capability` 必须是生成器能力字典里的原始对象
- * （含 speakers / default_voice / languages），音色绝不自行补充。
- */
+// 只约束明确的单语识别需求，双语和翻译场景仍由用户选择。
+export function requiredVoiceLanguage(text = ""): "cn" | "en" | undefined {
+  if (/双语|多语|翻译|中英|英中/.test(text)) return;
+  text = text.replace(/(?:不(?:需要?|支持|使用|采用|要求|用|要|做)|无需)\s*(?:中文|普通话|英文|英语)/g, "");
+  const cn = /中文|普通话/.test(text);
+  const en = /英文|英语/.test(text);
+  if (cn === en) return;
+  if (!/(?:中文|普通话|英文|英语)\s*(?:单语|语音(?:控制|识别|交互)|离线识别|命令词|唤醒词)|(?:仅支持|只支持|识别语言[为：:])\s*(?:中文|普通话|英文|英语)/.test(text)) return;
+  return cn ? "cn" : "en";
+}
+
+/** 语音选项仅使用模组能力字典中实际支持的音色。 */
 export function buildVoiceOptions(
   module: ProductJsonModule,
   capability: any,
+  requirement = "",
 ): VoiceOptionsPayload {
-  const languages = module.languages.length ? module.languages : ["cn"];
+  const supported = module.languages.length ? module.languages : ["cn"];
+  const required = requiredVoiceLanguage(requirement);
+  const languages = required && supported.includes(required) ? [required] : supported;
   const defaultLanguage =
     String(capability?.language_default ?? "") && languages.includes(String(capability.language_default))
       ? String(capability.language_default)
@@ -130,7 +142,8 @@ export function buildVoiceOptions(
   for (const language of languages) {
     groups[language] = {
       language,
-      wakeWords: presetsFor(WAKE_PRESETS, language),
+      wakeWords: presetsFor(WAKE_PRESETS, language).map(word =>
+        language === "en" ? englishPhrase(word, module.family === "qytl") : word),
       welcomes: presetsFor(WELCOME_PRESETS, language),
       speakers: speakersFor(capability, language),
     };
@@ -174,10 +187,15 @@ export function validateVoicePreference(
   module: ProductJsonModule,
   capability: any,
   voice: VoicePreference,
+  requirement = "",
 ): string[] {
   const errors: string[] = [];
   const languages = module.languages.length ? module.languages : ["cn"];
   const language = String(voice?.language ?? "").trim();
+  const required = requiredVoiceLanguage(requirement);
+  if (required && language !== required) {
+    return ["需求指定" + (required === "cn" ? "中文" : "英文") + "语音，请重新选择匹配的语音配置或修改需求。"];
+  }
   if (!languages.includes(language)) {
     errors.push(`语言 ${language || "(空)"} 不在 ${module.name} 的支持范围内（${languages.join("/")}）`);
     return errors;
@@ -194,6 +212,8 @@ export function validateVoicePreference(
     else if (wake.length < 2 || wake.length > 10) errors.push("唤醒词长度请在 2-10 个字之间");
   } else {
     if (/[\u4e00-\u9fff]/.test(wake)) errors.push(`${language} 唤醒词不能含中文`);
+    else if (language === "en" && !/^[A-Za-z]+(?:[ -]+[A-Za-z]+)*$/.test(wake))
+      errors.push("英文唤醒词只能用英文字母、空格和短横线");
     else if (wake.length > 20) errors.push("唤醒词不要超过 20 个字符");
   }
 
@@ -219,6 +239,8 @@ export function validateVoicePreference(
     errors.push("开机播报不要超过 60 个字符");
   } else if (language === "en" && /[\u4e00-\u9fff]/.test(welcome)) {
     errors.push("英文产品的开机播报不能含中文");
+  } else if (language === "en" && !/^[A-Za-z ,.?]+$/.test(welcome)) {
+    errors.push("英文开机播报仅支持英文字母、空格和英文逗号、句号、问号");
   }
 
   return errors;

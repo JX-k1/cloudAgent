@@ -1,3 +1,4 @@
+import { decisionPrompt, type RequirementIR } from "./requirement/ir";
 import { disconnectedNets, betterRepairBase, footprintFailure, nextRouteStrategy, patchTargets, type RouteStrategy } from "./routeRepair";
 import { reviewEngineering } from "./engineeringReview";
 import { createHash } from "node:crypto";
@@ -5,6 +6,7 @@ import { betterCandidate, normalizePowerNetsYaml, repairEndpoints, ElectricalVal
 import type { AppConfig } from "../types";
 import {
   generateKicadPreview,
+  RoutingTimeoutError, CommandTimeoutError, PatchRejectedError,
   readKicadPreviewReport,
   type KicadPreviewResult,
 } from "./kicadPreview";
@@ -14,6 +16,7 @@ import {
   repairKicadSpec,
   type KicadSpecResult,
 } from "./kicadSpec";
+import { planFunctionalBlocks } from "./kicadSpecPlan";
 import { HARDWARE_SCOPE_NOTE } from "./requirementScope";
 import type { HardwareTokenCall } from "./modelUsage";
 import {
@@ -23,6 +26,9 @@ import {
 
 export interface KicadAttempt {
   round: number;
+  strategy?: RouteStrategy | "initial";
+  durationMs?: number;
+  failure?: "patch-rejected" | "routing-timeout" | "command-timeout" | "electrical" | "compile";
   previewId?: string;
   score?: number;
   inputSha256?: string;
@@ -163,10 +169,12 @@ export function buildDegradedResult(
 }
 
 export interface KicadAutoHooks {
+  onAcceptance?: (report: import("./requirement/acceptance").AcceptanceReport) => void;
+  onRequirement?: (ir: RequirementIR) => void;
   /** 阶段回调：spec / compile / repair / done，供对话任务展示进度 */
   onPhase?: (phase: string) => void | Promise<void>;
   /** 每轮结束回调，供任务表记录尝试轨迹 */
-  onAttempt?: (attempt: KicadAttempt) => void | Promise<void>;
+  onAttempt?: (attempt: KicadAttempt, diagnosticPreviewId?: string) => void | Promise<void>;
   /** 生成过程日志（给用户看的流水）：Traceforge / kicad-cli 输出与关键步骤 */
   onLog?: (line: string) => void;
   /**
@@ -213,9 +221,10 @@ function reportTokenUsage(
 async function reportAttempt(
   hooks: KicadAutoHooks | undefined,
   attempt: KicadAttempt,
+  diagnosticPreviewId?: string,
 ): Promise<void> {
   try {
-    await hooks?.onAttempt?.(attempt);
+    await hooks?.onAttempt?.(attempt, diagnosticPreviewId);
   } catch {
     // 忽略
   }
@@ -244,9 +253,11 @@ export async function autoGenerateKicad(
   prompt: string,
   providedYaml?: string,
   hooks?: KicadAutoHooks,
+  deps = { generateKicadPreview, readKicadPreviewReport },
 ): Promise<KicadAutoResult> {
   let yaml = String(providedYaml ?? "").trim();
   let model = "provided";
+  let requirementIR: RequirementIR | undefined;
   let documents: KicadSpecResult["documents"];
   let usage = addUsage(null, null);
   // 需求文本可能仍带软件描述（历史项目、用户手改）：统一补一条范围说明，
@@ -261,11 +272,13 @@ export async function autoGenerateKicad(
       requirement,
       {
         onLog: (line) => reportLog(hooks, line),
+        onRequirement: hooks?.onRequirement, onAcceptance: hooks?.onAcceptance,
         onTokenUsage: (call) => reportTokenUsage(hooks, call),
         signal: hooks?.signal,
       },
       hooks?.modelName,
     );
+    requirementIR = spec.requirementIR;
     yaml = spec.yaml;
     documents = spec.documents;
     model = spec.model;
@@ -274,6 +287,14 @@ export async function autoGenerateKicad(
       hooks,
       `design.yaml 已生成：${yaml.split("\n").length} 行，模型 ${model}`,
     );
+  } else if (prompt.trim()) {
+    // Only the requirement is sent for review. A plain YAML preview stays offline.
+    await reportPhase(hooks, "spec");
+    const plan = await planFunctionalBlocks(config, requirement, hooks?.signal,
+      call => reportTokenUsage(hooks, call), undefined, hooks?.modelName);
+    requirementIR = plan.ir;
+    hooks?.onRequirement?.(plan.ir);
+    usage = addUsage(plan.usage, null);
   }
   const attempts: KicadAttempt[] = [];
   const attempted = new Set<string>();
@@ -284,6 +305,7 @@ export async function autoGenerateKicad(
   let retry: RouteStrategy | undefined;
   let repackNets: string[] = [];
   const tried = new Set<string>();
+  let timeoutFallbackUsed = false;
   let error = "工程检查未通过";
   for (let round = 1; round <= maxRounds; round++) {
     assertNotCancelled(hooks?.signal);
@@ -303,8 +325,9 @@ export async function autoGenerateKicad(
     attempted.add(fingerprint);
     await reportPhase(hooks, "compile");
     reportLog(hooks, `第 ${round}/${maxRounds} 轮：编译并核对电气规则、网络一致性和铺铜`);
+    const startedAt = Date.now();
     const attempt: KicadAttempt = {
-      round, action: retry === "patch" || retry === "fine" ? "reroute" : retry ? "reposition" :
+      round, strategy: retry ?? "initial", action: retry === "patch" || retry === "fine" ? "reroute" : retry ? "reposition" :
         round === 1 ? "initial" : "ai-repair",
     };
     attempts.push(attempt);
@@ -313,12 +336,12 @@ export async function autoGenerateKicad(
     let drc = "";
     let repairRegressed = false;
     try {
-      const preview = await generateKicadPreview(yaml, {
+      const preview = await deps.generateKicadPreview(yaml, {
         onLog: line => reportLog(hooks, line), signal: hooks?.signal,
-        requirement, routeRetry: retry, documents, patch, repackNets,
+        requirement, requirementIR, onAcceptance: hooks?.onAcceptance, routeRetry: retry, documents, patch, repackNets,
         keepSpacing: retry === "fine" && repairBase?.preview.quality?.build.retry === "space",
         review: providedYaml?.trim() ? undefined : (input, quality) =>
-          reviewEngineering(config, model, requirement, input, quality, call => {
+          reviewEngineering(config, model, requirementIR ? requirement + "\n" + decisionPrompt(requirementIR) : requirement, input, quality, call => {
             usage = addUsage(usage, call);
             reportTokenUsage(hooks, call);
           }, hooks?.signal),
@@ -331,30 +354,31 @@ export async function autoGenerateKicad(
       });
       const summary = `ERC ${m.ercErrors} / DRC ${m.drcErrors} / 未连接 ${m.unconnected} / 工程问题 ${preview.quality?.issues.length}`;
       reportLog(hooks, summary);
-      const improved = !best || betterCandidate(preview, best.preview);
+      const issues = preview.quality?.issues.filter(i => [
+        "SPEC_NET", "NC_CONNECTED", "SUPPLY_SIGNAL", "GROUND_SIGNAL", "PIN_ROLE", "PIN_ALIAS",
+        "BATTERY_DOMAIN", "SPLIT_SUPPLY", "SINGLE_PIN",
+      ].includes(i.code)) ?? [];
+      const electricalRegression = !!(retry && repairBase && (m.ercErrors || issues.length));
+      const improved = !electricalRegression && (!best || betterCandidate(preview, best.preview));
       if (improved) {
         best = { preview, yaml, model };
         error = summary + " " + preview.warnings.slice(1, 4).join("；");
       }
       if (preview.ok) {
-        await reportAttempt(hooks, attempt);
         await reportPhase(hooks, "done");
         return { ok: true, preview, yaml, model, usage, attempts };
       }
       // AI 修复后比已有最佳候选更差（典型：ERC 1 → 3 且没有减少工程问题），
       // 不允许继续拿更差的 YAML 连烧数轮模型调用；保留最佳一版并停止。
       if (attempt.action === "ai-repair" && best && !improved) repairRegressed = true;
-      const q = preview.quality!;
-      // Only electrical findings can authorize pin changes. Mechanical and missing evidence
-      // must never leak into the repair scope (including future unrecognized findings).
-      const issues = q.issues.filter(i => [
-        "SPEC_NET", "NC_CONNECTED", "SUPPLY_SIGNAL", "GROUND_SIGNAL", "PIN_ROLE", "PIN_ALIAS",
-        "BATTERY_DOMAIN", "SPLIT_SUPPLY", "SINGLE_PIN",
-      ].includes(i.code));
-      if (!m.ercErrors && !issues.length) {
+      // 纯布线重试引入 ERC 时，继续从已通过电气检查的原候选布局，禁止据此改线。
+      if (electricalRegression) {
+        reportLog(hooks, "布线候选出现新的电气问题，回退到原候选，不修改电路");
+      }
+      if ((!m.ercErrors && !issues.length) || (retry && repairBase)) {
         // PCB-only failures never go to the language model. Keep BOM, pinout and board dimensions fixed.
-        if (!repairBase || betterRepairBase(preview, repairBase.preview)) repairBase = { preview, yaml, model };
-        await reportAttempt(hooks, attempt);
+        if (!repairBase || (!m.ercErrors && !issues.length && betterRepairBase(preview, repairBase.preview)))
+          repairBase = { preview, yaml, model };
         const base = repairBase.preview;
         const types = base.quality!.drcTypes;
         const failure = footprintFailure(types);
@@ -363,8 +387,8 @@ export async function autoGenerateKicad(
           reportLog(hooks, failure);
           break;
         }
-        if (!m.drcErrors && !m.unconnected || round === maxRounds) break;
-        const report = base.metrics.unconnected ? await readKicadPreviewReport(base.id, "drc") : "";
+        if ((!m.drcErrors && !m.unconnected && !electricalRegression) || round === maxRounds || timeoutFallbackUsed) break;
+        const report = base.metrics.unconnected ? await deps.readKicadPreviewReport(base.id, "drc") : "";
         const patchable = patchTargets(base, report);
         const nets = patchable.length ? patchable : disconnectedNets(base, report);
         retry = nextRouteStrategy(types, tried, nets, patchable.length > 0);
@@ -380,36 +404,52 @@ export async function autoGenerateKicad(
           retry === "space" ? "按原板框恢复器件间距后重布" : "固定电路，细化布线网格后重试");
         continue;
       }
-      const erc = await readKicadPreviewReport(preview.id, "erc");
-      drc = await readKicadPreviewReport(preview.id, "drc");
+      const erc = await deps.readKicadPreviewReport(preview.id, "erc");
+      drc = await deps.readKicadPreviewReport(preview.id, "drc");
       endpoints = repairEndpoints(issues, erc);
       electrical = issues.map(i => i.target + " " + i.detail).join("\n") + "\n" +
         erc.split(/(?=^\[)/m).filter(block => /;\s*error\b/i.test(block)).join("\n");
     } catch (err) {
       if (isHardwareCancelled(err)) throw err;
       const message = err instanceof Error ? err.message : String(err);
+      assertNotCancelled(hooks?.signal);
+      attempt.failure = err instanceof PatchRejectedError ? "patch-rejected" :
+        err instanceof RoutingTimeoutError ? "routing-timeout" :
+        err instanceof CommandTimeoutError ? "command-timeout" :
+        err instanceof ElectricalValidationError ? "electrical" : "compile";
       Object.assign(attempt, { action: "compile-error", error: message.slice(-1200), ok: false });
-      if (patch) {
-        reportLog(hooks, message.slice(-300));
-        const next = nextRouteStrategy(repairBase?.preview.quality?.drcTypes ?? [], tried, patch.nets);
-        if (round < maxRounds && next) {
-          await reportAttempt(hooks, attempt);
+      reportLog(hooks, message.slice(-400));
+      // 仅对明确的局部补线退化或布线超时切换策略。工具缺失、校验报告损坏等错误直接停止。
+      if (repairBase && round < maxRounds) {
+        let next: RouteStrategy | undefined;
+        if (patch && err instanceof PatchRejectedError) {
+          next = nextRouteStrategy(repairBase.preview.quality?.drcTypes ?? [], tried, patch.nets, false);
+        } else if (retry && err instanceof RoutingTimeoutError && !timeoutFallbackUsed) {
+          // fine 和 targeted 都使用细网格。超时后最多补一次常规网格尝试。
+          next = (["space", "repack"] as const).find(strategy => !tried.has(strategy));
+          timeoutFallbackUsed = true;
+        }
+        if (next) {
           tried.add(next);
-          repackNets = next === "targeted" ? patch.nets : [];
+          repackNets = next === "targeted" ? patch?.nets ?? [] : [];
           patch = undefined;
           retry = next;
-          reportLog(hooks, "局部补线无改善，切换布线策略 " + next);
+          yaml = repairBase.yaml;
+          model = repairBase.model;
+          reportLog(hooks, "保留候选 " + repairBase.preview.id + "，切换布线策略 " + next);
           continue;
         }
       }
-      if (!best) error = message;
+      error = best ? error + "；后续尝试中断：" + message.slice(-400) : message;
       // A timeout, unavailable CLI or malformed report is not evidence of a circuit error.
-      if (err instanceof ElectricalValidationError) {
+      if (!retry && err instanceof ElectricalValidationError) {
         electrical = message;
         endpoints = err.endpoints;
       }
+    } finally {
+      attempt.durationMs = Date.now() - startedAt;
+      if (!hooks?.signal?.aborted) await reportAttempt(hooks, attempt, best && !best.preview.ok ? best.preview.id : undefined);
     }
-    await reportAttempt(hooks, attempt);
     if (repairRegressed) {
       reportLog(hooks, "AI 修复后工程检查未改善，停止继续修复并保留最佳一版");
       break;
@@ -419,7 +459,7 @@ export async function autoGenerateKicad(
     try {
       const repaired = await repairKicadSpec(config, requirement, yaml,
         electrical.slice(0, 8000) + "\n--- PCB ---\n" + drc.slice(0, 4000),
-        { signal: hooks?.signal, onTokenUsage: call => reportTokenUsage(hooks, call) }, hooks?.modelName, endpoints);
+        { signal: hooks?.signal, onAcceptance: hooks?.onAcceptance, onTokenUsage: call => reportTokenUsage(hooks, call) }, hooks?.modelName, endpoints, requirementIR);
       yaml = repaired.yaml;
       model = repaired.model;
       usage = addUsage(usage, repaired.usage);

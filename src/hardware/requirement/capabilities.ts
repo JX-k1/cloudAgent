@@ -1,0 +1,128 @@
+import type { Inventory } from "./inventory";
+import type { BuiltDesignPart } from "../kicadDesignBuild";
+
+type Signal = Exclude<Inventory["interfaces"][number]["type"],"PWM_OR_GPIO">;
+export type Route = Readonly<{
+  type: Signal;
+  channel: string;
+  // Role order: TX/RX, SDA/SCL, SCK/MOSI/MISO, or one scalar pin.
+  pins: string[];
+}>;
+type Controller = {
+  symbol: string;
+  models: string[];
+  source: string;
+  supply: string[];
+  ground: string[];
+  forbidden?: string[];
+  output?: string;
+  logic?: number;
+  routes: Route[];
+};
+
+const pair = (type: Signal, channel: string, ...pins:string[]):Route => ({type,channel,pins});
+const individual = (type:Signal, ...pins:string[]) => pins.map(p => pair(type,p,p));
+const pwm = (channel:string, pin:string) => pair("PWM",channel,pin);
+const controllers: Controller[] = [
+  {
+    symbol:"ci03t:CI-03T",models:["CI-03T"],source:"docs/ci03t-module.md",
+    supply:["1"],ground:["2","20"],output:"3",logic:3.3,
+    routes:[
+      pair("UART","1","14","15"),pair("UART","0","18","19"),
+      pair("I2C","0","14","15"),pair("I2C","0","18","19"),
+      pwm("3","16"),pwm("1","15"),pwm("0","14"),pwm("5","6"),pwm("0","7"),pwm("2","17"),
+      ...individual("GPIO","5","6","7","14","15","16","17","18","19"), ...individual("ADC","7"),
+    ],
+  },
+  {
+    symbol:"su03t:SU-03T",models:["SU-03T"],source:"docs/su03t-module.md",
+    supply:["1"],ground:["2","16"],output:"3",logic:3.3,
+    routes:[
+      ...[["5","6"],["7","10"],["14","15"]].flatMap(([a,b]) =>
+        [pair("UART","1",a,b),pair("I2C","0",b,a)]),
+      pair("SPI","0","12","11","13"),
+      pwm("3","7"),pwm("3","11"),pwm("3","14"),pwm("4","10"),pwm("4","15"),
+      ...individual("GPIO","5","6","7","10","11","12","13","14","15"),
+      ...individual("ADC","5","6","11","12","13"),
+    ],
+  },
+  {
+    symbol:"jl17t:JL-17T1",models:["JL-17T1","JL-17T"],source:"docs/jl17t-module.md",
+    supply:["2"],ground:["1","36"],forbidden:["3","17","18","19","31","32","33"],output:"35",
+    routes:[
+      pair("UART","0","30","29"),pair("UART","1","22","21"),pair("UART","2","5","4"),
+      pair("SPI","1","5","4","6"),
+      pair("I2C","0","9","10"),pair("I2C","0","21","22"),pair("I2C","0","27","28"),
+      pwm("3","4"),pwm("2","6"),pwm("2","7"),pwm("5","8"),pwm("4","9"),
+      pwm("1","10"),pwm("4","11"),pwm("1","27"),pwm("1","28"),pwm("2","34"),
+      ...individual("ADC","4","5","10","11","12","21","22","25","27","28"),
+      ...individual("GPIO","4","5","6","7","8","9","10","11","12","25","26","27","28","29","30","34"),
+    ],
+  },
+  {
+    symbol:"RF_Module:ESP32-S3-WROOM-1",models:["ESP32-S3-WROOM-1"],
+    source:"KiCad RF_Module:ESP32-S3-WROOM-1",supply:["2"],ground:["1","40","41"],
+    routes:[pair("UART","0","37","36"),...individual("GPIO","4","5","6","7","8","9","10","11","12",
+      "15","17","18","19","20","21","22","23","24","25","26","27","31","32","33","34","35","38","39")],
+  },
+  {
+    // DS5319 table 5. Default AF assignments only, no implied remap.
+    symbol:"MCU_ST_STM32F1:STM32F103C8Tx",models:["STM32F103C8T6"],
+    source:"https://www.st.com/resource/en/datasheet/stm32f103c8.pdf#page=28",
+    supply:["9","24","36","48"],ground:["8","23","35","47"],
+    routes:[
+      pair("UART","1","30","31"),pair("UART","2","12","13"),pair("UART","3","21","22"),
+      pair("I2C","1","43","42"),pair("I2C","2","22","21"),
+      pair("SPI","1","15","17","16"),pair("SPI","2","26","28","27"),pair("CAN","1","33","32"),
+      ...[["29","30","31","32"],["10","11","12","13"],["16","17","18","19"],["42","43","45","46"]]
+        .flatMap((pins,timer)=>pins.map((n,ch)=>pwm("TIM"+(timer+1)+"_CH"+(ch+1),n))),
+      ...individual("ADC","10","11","12","13","14","15","16","17","18","19"),
+      ...individual("GPIO","2","3","4","10","11","12","13","14","15","16","17","18","19","20","21","22",
+        "25","26","27","28","29","30","31","32","33","41","42","43","45","46"),
+    ],
+  },
+];
+
+const normalize = (s:string) => s.toUpperCase().replace(/[-_ ]/g,"");
+const bySymbol = new Map(controllers.map(c => [c.symbol, c]));
+const byModel = new Map(controllers.flatMap(c => c.models.map(m => [normalize(m),c] as const)));
+export const controllerCapability = (symbol:string) => bySymbol.get(symbol);
+export const modelCapability = (model:string) => byModel.get(normalize(model));
+
+// A shared KiCad symbol identifies a package, not an ordering code. Require the
+// exact part number in the BOM as well, never trust an arbitrary value alone.
+export function documentedMatch(symbol:string, value:unknown, model:string) {
+  const cap = modelCapability(model);
+  return !!cap && cap.symbol === symbol &&
+    (cap.models.some(m => normalize(m) === normalize(symbol.split(":")[1])) ||
+      normalize(String(value ?? "")) === normalize(model));
+}
+
+export function capabilityPrompt(inv:Inventory):string {
+  const entries = inv.controllers.flatMap(c => {
+    const cap = modelCapability(c.model);
+    if (!cap) return [];
+    return [{symbol:cap.symbol,value:c.model,supply:cap.supply,ground:cap.ground,NC:cap.forbidden,
+      output3V3:cap.output, routes:cap.routes.filter(r=>inv.interfaces.some(i=>
+        i.type === r.type || (i.type === "PWM_OR_GPIO" && (r.type === "PWM" || r.type === "GPIO"))))}];
+  });
+  return entries.length ? "已核对的主控引脚。使用所列符号，value 保留完整型号。每项 pins 顺序为 TX/RX、SDA/SCL、SCK/MOSI/MISO 或单脚，复用脚及同类型同 channel 不可重复分配。"+JSON.stringify(entries)+"\n" : "";
+}
+
+export type PowerDevice = { input:string; output:string; ground?:string; enable?:string; voltage?:number;
+  kind:"regulator"|"charger"|"diode"; source:string };
+const devices = new Map<string,PowerDevice>([
+  ["Battery_Management:MCP73831-2-OT",{input:"4",output:"3",ground:"2",kind:"charger",source:"MCP73831 DS20001984H"}],
+  ["Regulator_Linear:AP2112K-3.3",{input:"1",output:"5",enable:"3",ground:"2",voltage:3.3,kind:"regulator",source:"KiCad Regulator_Linear:AP2112K-3.3"}],
+  ...["Device:D","Device:D_Schottky"].map(id => [id,{input:"2",output:"1",kind:"diode",source:"KiCad "+id}] as [string,PowerDevice]),
+]);
+export function powerDevice(part:BuiltDesignPart):PowerDevice | undefined {
+  const exact = devices.get(part.libId);
+  if (exact) return exact;
+  if (!part.libId.startsWith("Regulator_")) return;
+  const inputs = part.pins.filter(p => ["VIN","IN","VI"].includes(p.name));
+  const outputs = part.pins.filter(p => ["OUT","VO","VOUT"].includes(p.name));
+  const grounds = part.pins.filter(p=>p.name==="GND");
+  if (inputs.length === 1 && outputs.length === 1 && grounds.length === 1)
+    return {input:inputs[0].number,output:outputs[0].number,ground:grounds[0].number,kind:"regulator",source:part.libId};
+}

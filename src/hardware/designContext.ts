@@ -22,6 +22,25 @@ export async function readDesignContext(project: HardwareProjectRow, expectedId:
     questions.map(q => ({ question: q.question, answer: q.answer })));
 }
 
+export async function readDesignRecords(project: HardwareProjectRow) {
+  const [records, context] = await Promise.all([
+    getPool().execute<RowDataPacket[]>(
+        `SELECT d.id AS designId, d.revision, d.created_at AS createdAt,
+                COALESCE(j.instruction,d.description,'保存设计') AS title, NULL AS answer
+           FROM hardware_designs d LEFT JOIN hardware_generation_jobs j
+             ON j.project_id=d.project_id AND j.design_id=d.id AND j.status='succeeded'
+          WHERE d.project_id=?
+          UNION ALL
+         SELECT d.id, d.revision, q.created_at, q.question, q.answer
+           FROM hardware_design_questions q JOIN hardware_designs d
+             ON d.id=q.design_id AND d.project_id=q.project_id
+          WHERE q.project_id=?
+          ORDER BY createdAt DESC, revision DESC LIMIT 100`, [project.id, project.id]),
+    readDesignContext(project, project.current_design_id),
+  ]);
+  return { records: records[0], requirement: context.requirement };
+}
+
 export async function publishDesignUpdate(project: HardwareProjectRow, text: string) {
   const id = project.source_conversation_id;
   if (!id) return;

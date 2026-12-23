@@ -10,7 +10,7 @@ import { getPool } from "../../db/connection";
 import { invokeHardwareModel, resolveHardwareModelName } from "../../hardware/model";
 import { createTokenUsageMeter } from "../../hardware/modelUsage";
 import { logKicadGeneration } from "../../hardware/kicadDesign";
-import { publishDesignUpdate, readDesignContext } from "../../hardware/designContext";
+import { publishDesignUpdate, readDesignContext, readDesignRecords } from "../../hardware/designContext";
 import { reserveHardwareSlot, withHardwareSlot } from "../../db/hardwareJobs";
 import { Router } from "express";
 import { requireAuth, type Session } from "../middleware";
@@ -165,20 +165,8 @@ export function createHardwareJobsRouter(getConfig: () => AppConfig): Router {
     try {
       const project = await getHardwareProject(userId, Number(req.params.id));
       if (!project) return res.status(404).json({ error: "项目不存在" });
-      const [records] = await getPool().execute(
-        `SELECT d.id AS designId, d.revision, d.created_at AS createdAt,
-                COALESCE(j.instruction,d.description,'保存设计') AS title, NULL AS answer
-           FROM hardware_designs d LEFT JOIN hardware_generation_jobs j
-             ON j.project_id=d.project_id AND j.design_id=d.id AND j.status='succeeded'
-          WHERE d.project_id=?
-          UNION ALL
-         SELECT d.id, d.revision, q.created_at, q.question, q.answer
-           FROM hardware_design_questions q JOIN hardware_designs d
-             ON d.id=q.design_id AND d.project_id=q.project_id
-          WHERE q.project_id=?
-          ORDER BY createdAt DESC, revision DESC LIMIT 100`, [project.id, project.id]);
-      const context = await readDesignContext(project, project.current_design_id);
-      res.json({ records, requirement: context.requirement, designId: project.current_design_id });
+      const { records, requirement } = await readDesignRecords(project);
+      res.json({ records, requirement, designId: project.current_design_id });
     } catch (err) {
       res.status(errorStatus(err)).json({ error: "读取记录失败，请刷新后重试" });
     }

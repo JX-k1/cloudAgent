@@ -1,7 +1,7 @@
 """Independent checks against the design, exported schematic netlist and saved PCB."""
 from collections import defaultdict
 import re
-from topology import shared_clocks, topology_issues
+from topology import shared_clocks, topology_issues, supply_reachability
 from traceforge import sexpr
 from traceforge.sexpr import find, find_all, value
 from traceforge.kicad.pcb import read_board
@@ -43,6 +43,15 @@ def pin_issues(spec):
     def issue(code, target, detail):
         issues.append(dict(code=code, target=target, detail=detail))
     clocks = shared_clocks(spec.parts)
+    sources = set()
+    for part in spec.parts:
+        if part.symbol.startswith("Connector:USB_C_Receptacle"):
+            sources.update(part.pins[k] for k in ("A4", "A9", "B4", "B9") if part.pins.get(k))
+        elif part.symbol.startswith(("Connector_Generic:", "Connector_Pluggable:", "Connector:Screw_Terminal")):
+            if any(matches("GND", n) for n in part.pins.values()):
+                sources.update(n for n in part.pins.values() if n in getattr(spec, "power_nets", [])
+                               and matches("VDD", n) and not matches("GND", n))
+    supplied = supply_reachability(spec.parts, sources)
     nets = spec.all_nets()
     resistors = [set(p.pins.values()) for p in spec.parts if p.symbol == "Device:R"]
     for p in spec.parts:
@@ -61,6 +70,9 @@ def pin_issues(spec):
                     valid = not any(matches(key, net) for key in ("WS", "BCLK", "DIN"))
                 elif role in PATTERNS:
                     valid = matches(role, net)
+                    if role == "VDD" and net in supplied and not any(
+                            matches(other, net) for other in ("GND", "CELL-", "BCLK", "WS", "SD", "DIN")):
+                        valid = True
                     if not valid and (role, net) in clocks:
                         valid = not any(matches(other, net) for other in ("GND", "VDD", "WS", "BCLK", "SD", "CELL-"))
                 elif role == "EN":
@@ -88,6 +100,11 @@ def audit(spec, pcb, netlist, drc):
     def issue(code, target, detail):
         issues.append(dict(code=code, target=target, detail=detail))
 
+    from antenna import missing, regions
+    absent = missing(board)
+    antenna_zones = sorted(set(regions(board)) - set(absent))
+    for name in absent:
+        issue("ANTENNA_KEEPOUT", name, "天线禁布区缺失、错位或未覆盖所有铜层")
     # KiCad can report a net conflict as a warning. Severity alone isn't a release gate.
     parity = drc.get("schematic_parity")
     if not isinstance(parity, list):
@@ -168,4 +185,4 @@ def audit(spec, pcb, netlist, drc):
     physical = layout_audit(resolved, board, functions)
     issues.extend(physical.pop("issues"))
     from quality_score import review_traces
-    return dict(issues=issues, powerTraces=review_traces(spec, board), planes=board.zones, parity=parity or [], conflictPads=conflicts, **physical)
+    return dict(issues=issues, antennaZones=antenna_zones, powerTraces=review_traces(spec, board), planes=board.zones, parity=parity or [], conflictPads=conflicts, **physical)

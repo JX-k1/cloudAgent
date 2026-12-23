@@ -169,7 +169,6 @@ async function submit() {
     <dialog ref="dialog" aria-label="JL-17T 云端智能体" @close="reset">
       <header>
         <div>
-          <small>JL-17T · {{ demo ? "测试环境" : "正式环境" }}</small>
           <h2>配置云端智能体</h2>
         </div>
         <button aria-label="关闭" type="button" class="close" @click="dialog?.close()">×</button>

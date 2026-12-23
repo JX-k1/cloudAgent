@@ -444,6 +444,23 @@ def anchor_layout(spec) -> int:
     bottom = height - margin - 5.0
 
     servo_slots = [(right, height * 0.28), (right, height * 0.55), (right, height * 0.78)]
+    # 单排 3P 的坐标原点在第一脚。四路及以上按真实排针长度留出插拔间隔，
+    # 不把第四路挤到最后一个槽位，也不覆盖用户指定的位置。
+    motors = [p for p in spec.parts if str(getattr(p, "symbol", "")).startswith("Motor:")]
+    servos = [p for p in motors if p.symbol == "Motor:Motor_Servo"]
+    # 仅作为整板重排时的替代布局，正常布局仍按实际 PWM 引脚分布放置其余端子。
+    if (len(servos) >= 4 and os.environ.get("KICAD_ROUTE_RETRY") == "repack"
+            and len(motors) == len(servos)):
+        first, last = margin + 7, height - margin - 7 - 2 * 2.54
+        pitch = (last - first) / (len(servos) - 1)
+        if (pitch >= 10 and not board.outline and not spec.rule_areas
+                and all(p.at is None and not p.rotation and p.side == "top"
+                        and p.footprint == "Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical"
+                        for p in servos)):
+            slots = [(right, first + i * pitch) for i in range(len(servos))]
+            if all(abs(p.at[0] - x) >= 6 or abs(p.at[1] - y) >= 10
+                   for p in spec.parts if p.at is not None for x, y in slots):
+                servo_slots = slots
     servo_index = 0
     j2_index = 0
     anchored = 0
@@ -724,7 +741,7 @@ def build_direct(design: Path, out: Path, *, route: bool, kicad_version: int, la
     from traceforge.design.generate import Generator
     from traceforge.design.spec import load_spec
     from traceforge.kicad.pcb import read_board
-    from layout_search import propose
+    from layout_search import propose, refine_signals, supports_search
     from layout_trials import route as route_board
 
     started = time.time()
@@ -745,7 +762,9 @@ def build_direct(design: Path, out: Path, *, route: bool, kicad_version: int, la
             return dict(kind="direct", schematic=str(sch), pcb=str(pcb), stats=stats, route={"bridge": True})
         options = RouteOptions(nets=targets, plane_assign={}, escape=False,
                                grid=0.15, time_limit=60, repair_time=60)
-        routed = patch_board(pcb, options)
+        from antenna import route_constraints
+        with route_constraints(pcb):
+            routed = patch_board(pcb, options)
         return dict(kind="direct", schematic=str(sch), pcb=str(pcb), stats=stats, route=routed.to_dict())
     fixed = {p.ref for p in spec.parts if p.at is not None}
     from layout_rules import anchor_groups, place_bypass
@@ -855,9 +874,23 @@ def build_direct(design: Path, out: Path, *, route: bool, kicad_version: int, la
     retry = os.environ.get("KICAD_ROUTE_RETRY")
     targets = json.loads(os.environ.get("KICAD_REPACK_NETS", "[]")) if retry == "targeted" else []
     overflow = outside(read_board(pcb))
-    moved = local_repair(pcb, spec, anchors, rebuild=retry in ("repack", "targeted"), targets=targets)
+    moved = local_repair(pcb, spec, anchors, rebuild=retry == "repack")
     relocated = place_bypass(result.pcb, spec, fixed, functions)
     board = read_board(pcb)
+    auto_layout = all(os.environ.get(key, "1") not in {"0", "false", "off"}
+                      for key in ("KICAD_ANCHOR_LAYOUT", "KICAD_SPREAD_LAYOUT"))
+    if targets or (not retry and auto_layout):
+        from placement import write_positions
+        changes = refine_signals(board, spec, anchors, targets, functions)
+        if changes:
+            write_positions(pcb, changes)
+            print(f"[layout] 完成信号局部布局：{', '.join(changes)}", file=sys.stderr)
+            board = read_board(pcb)
+        elif targets and not overflow and supports_search(board, spec):
+            # 没有可改进的局部位置时，仍可使用原来的按网络整板重排。
+            moved = local_repair(pcb, spec, anchors, rebuild=True, targets=targets)
+            relocated = place_bypass(result.pcb, spec, fixed, functions)
+            board = read_board(pcb)
     check_outline(board)
     check_drills(board, Path(result.project))
     if overflow:
@@ -1087,6 +1120,8 @@ def main() -> int:
 
     report["files"]["schematic"] = str(sch)
     report["files"]["pcb"] = str(pcb)
+    from antenna import install
+    install(pcb)
     if build.get("kind") != "direct":
         from traceforge.kicad.pcb import read_board
         check_outline(read_board(pcb))

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RequirementChecks from "./RequirementChecks.vue";
 import type { Quality } from "../../../../src/hardware/qualityTypes";
 
 defineProps<{ quality: Quality; href?: string }>();
@@ -41,6 +42,7 @@ const reasons: Record<string, string> = {
           <span>{{ d.evidence }}</span>
         </div>
       </div>
+      <RequirementChecks v-if="quality.acceptance" :report="quality.acceptance" />
       <details v-if="quality.review" :open="quality.review.status !== 'reviewed' || quality.review.findings.length > 0">
         <summary>独立复核 · {{ quality.review.status === 'reviewed' ? quality.review.findings.length + ' 条建议' : '待人工复核' }}</summary>
         <div v-if="quality.review.status !== 'reviewed'">

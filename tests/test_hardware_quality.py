@@ -118,6 +118,24 @@ class PlacementRegression(unittest.TestCase):
 
 
 class DeviceRules(unittest.TestCase):
+    def test_vdd_uses_reachable_input_not_arbitrary_net_label(self):
+        jack = NS(symbol="Connector_Generic:Conn_01x02", ref="J1", pins={"1":"+5V", "2":"GND"})
+        fuse = NS(symbol="Device:Fuse", ref="F1", pins={"1":"+5V", "2":"MID"})
+        diode = NS(symbol="Device:D_Schottky", ref="D1", pins={"2":"MID", "1":"FUSED"})
+        ldo = NS(symbol="Regulator_Linear:AP2112K-3.3", ref="U1",
+                 pins={"1":"FUSED", "2":"GND", "3":"FUSED", "5":"+3V3"})
+        parts = [jack, fuse, diode, ldo]
+        spec = NS(parts=parts, power_nets=["+5V", "GND"],
+                  all_nets=lambda: {n:["x","y"] for p in parts for n in p.pins.values()})
+        def errors():
+            return [i["target"] for i in pin_issues(spec) if i["code"] == "PIN_ROLE"]
+        self.assertEqual(errors(), [])
+        diode.pins = {"1":"MID", "2":"FUSED"}
+        self.assertEqual(errors(), ["U1.1"])
+        diode.pins = {"2":"MID", "1":"FUSED"}
+        parts.remove(fuse)
+        self.assertEqual(errors(), ["U1.1"])
+
     def test_document_identity_and_pages(self):
         self.assertIsNone(extract("ICS-43434", ["ICS-434340 supply voltage"]))
         self.assertIsNone(extract("ICS-43434", ["Other sensor", "VDD", "index", "ICS-43434 pin name"]))

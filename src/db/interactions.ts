@@ -1,4 +1,5 @@
 import { getPool } from "./connection";
+import { ADMIN_HISTORY_START } from "./adminHistory";
 
 export type InteractionChannel = "sf";
 export type InteractionDirection = "out" | "in";
@@ -33,16 +34,15 @@ export interface InteractionLogRow {
   created_at: string;
 }
 
-const PAYLOAD_MAX = 20000;
-
-function serializePayload(payload: unknown): string | null {
-  if (payload === undefined || payload === null) return null;
+export function serializePayload(payload: unknown): string | null {
+  if (payload == null) return null;
   try {
-    const s = typeof payload === "string" ? payload : JSON.stringify(payload);
-    if (s === undefined) return null;
-    return s.length > PAYLOAD_MAX ? `${s.slice(0, PAYLOAD_MAX)}…(truncated, total ${s.length})` : s;
+    const json = JSON.stringify(payload);
+    if (!json) return null;
+    const bytes = Buffer.byteLength(json);
+    return bytes <= 2048 ? json : JSON.stringify({ truncated: true, bytes });
   } catch {
-    return String(payload);
+    return null;
   }
 }
 
@@ -100,14 +100,14 @@ export interface InteractionLogQuery {
  *   1. `payload` 是 MEDIUMTEXT，`payload LIKE '%…%'` 会让 MySQL 扫完整张表
  *      （10s+），所以只有显式 includePayload 才匹配 payload；
  *   2. 关键词只匹配 `event_type` / `path` 两列，且**不要**在同一条件里 OR 上
- *      `task_id = ?`：有了 idx_il_kw(event_type, path) 时这两列的 LIKE 能走
+ *      `task_id = ?`：有了 idx_il_kw_time(event_type, path, created_at) 时这两列的 LIKE 能走
  *      覆盖索引扫描（10~30ms），一旦 OR 进主键等值条件，优化器会退回全表扫描（3~10s）。
  *      任务 ID 检索请用 taskIds（精确、走 idx_il_task）。
  */
 export function buildInteractionLogFilter(
   opts: InteractionLogQuery = {}
 ): { where: string; params: any[] } {
-  const conditions: string[] = [];
+  const conditions = [`created_at >= ${ADMIN_HISTORY_START}`];
   const params: any[] = [];
 
   if (opts.conversationId !== undefined) {
@@ -147,7 +147,7 @@ export function buildInteractionLogFilter(
     conditions.push(`(${clauses.join(" OR ")})`);
   }
 
-  return { where: conditions.length ? `WHERE ${conditions.join(" AND ")}` : "", params };
+  return { where: `WHERE ${conditions.join(" AND ")}`, params };
 }
 
 /**
@@ -156,7 +156,7 @@ export function buildInteractionLogFilter(
  * 直接 `... WHERE (event_type LIKE ? OR path LIKE ?) ORDER BY id DESC LIMIT 20`
  * 会让优化器为了免掉排序而倒序扫主键（= 扫整张聚簇索引，含 20KB payload）：
  * 命中多时很快，一个都命中不了时要扫到表尾，实测 18s+，前端 30s 就超时了。
- * 改成先从 idx_il_kw 覆盖索引里拿 20 个 id（10~60ms）再回表取整行。
+ * 改成先从 idx_il_kw_time 覆盖索引里拿 20 个 id（10~60ms）再回表取整行。
  */
 export function usesKeywordPageLookup(opts: InteractionLogQuery = {}): boolean {
   if (!(opts.keyword || "").trim()) return false;
@@ -210,12 +210,12 @@ export async function listInteractionLogs(
         ORDER BY l.id DESC`;
     try {
       const [found] = await pool.query(
-        buildKeywordPageSql(" FORCE INDEX (idx_il_kw)"),
+        buildKeywordPageSql(" FORCE INDEX (idx_il_kw_time)"),
         [...params, pageSize, offset]
       );
       rows = found as unknown[];
     } catch (err: any) {
-      // 老库还没迁出 idx_il_kw（迁移失败/未执行）时退回无 hint 的查询，别让接口 500
+      // 老库还没迁出 idx_il_kw_time（迁移失败/未执行）时退回无 hint 的查询，别让接口 500
       if (err?.code !== "ER_KEY_DOES_NOT_EXIST") throw err;
       const [found] = await pool.query(buildKeywordPageSql(""), [...params, pageSize, offset]);
       rows = found as unknown[];
@@ -256,26 +256,33 @@ export async function listRecentInboxNotifications(limit = 8): Promise<Interacti
  */
 export async function pruneInteractionLogs(
   retentionDays: number,
-  maxRows: number
+  maxRows: number,
+  pool = getPool()
 ): Promise<number> {
-  const pool = getPool();
+  const batchSize = 500;
   let deleted = 0;
+  async function drain(condition: string, order: string, value: number | string) {
+    while (true) {
+      const [result] = await pool.query(
+        `DELETE FROM interaction_logs WHERE ${condition} ORDER BY ${order} LIMIT ${batchSize}`,
+        [value]
+      );
+      const count = (result as { affectedRows: number }).affectedRows;
+      deleted += count;
+      if (count < batchSize) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
   if (retentionDays > 0) {
-    const [r] = await pool.query(
-      "DELETE FROM interaction_logs WHERE created_at < DATE_SUB(NOW(), INTERVAL ? DAY)",
-      [retentionDays]
-    );
-    deleted += (r as any).affectedRows || 0;
+    await drain("created_at < DATE_SUB(NOW(), INTERVAL ? DAY)", "created_at", retentionDays);
   }
   if (maxRows > 0) {
-    const [rows] = (await pool.query(
-      "SELECT id FROM interaction_logs ORDER BY id DESC LIMIT 1 OFFSET ?",
+    const [rows] = await pool.query(
+      "SELECT CAST(id AS CHAR) AS id FROM interaction_logs ORDER BY id DESC LIMIT 1 OFFSET ?",
       [maxRows - 1]
-    )) as any;
-    if (rows.length) {
-      const [r] = await pool.execute("DELETE FROM interaction_logs WHERE id < ?", [rows[0].id]);
-      deleted += (r as any).affectedRows || 0;
-    }
+    );
+    const cutoff = (rows as { id: string }[])[0]?.id;
+    if (cutoff) await drain("id < CAST(? AS UNSIGNED)", "id", cutoff);
   }
   return deleted;
 }

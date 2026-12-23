@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HardwareContextPanel from "./HardwareContextPanel.vue";
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
@@ -24,6 +25,8 @@ const compact = ref(false);
 let compactQuery: MediaQueryList | null = null;
 
 const detailVisible = ref(false);
+const requirement = ref("");
+const records = ref<import("@/api/hardware").DesignRecord[]>();
 const projectDetail = ref<AdminHardwareProject | null>(null);
 const designs = ref<AdminHardwareDesignSummary[]>([]);
 const detailLoading = ref(false);
@@ -129,20 +132,48 @@ function statusLabel(value: string) {
   return labels[value] || value || "-";
 }
 
+function versionRequirement(design: AdminHardwareDesign): string {
+  const raw = design.spec_json;
+  try {
+    const spec = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return typeof spec?.requirement === "string" ? spec.requirement.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+// 兼容仅返回 project、designs 的后台接口，按当前版本 ID 获取保存时的快照。
+let detailRequest = 0;
 async function openDetail(project: AdminHardwareProject) {
+  const request = ++detailRequest;
   detailVisible.value = true;
   projectDetail.value = null;
   designs.value = [];
   detailLoading.value = true;
   try {
     const data = await adminApi.hardwareProject(project.id);
+    if (request !== detailRequest) return;
+    const designId = data.project.current_design_id;
+    let text = data.requirement?.trim();
+    if (!text && designId) {
+      try {
+        const design = await adminApi.hardwareDesign(designId);
+        text = versionRequirement(design) || "此版本未保存需求快照，可切换到原始需求查看项目原文。";
+      } catch {
+        text = "版本需求读取失败，请重新打开项目详情。";
+      }
+    }
+    if (request !== detailRequest) return;
     projectDetail.value = data.project;
     designs.value = data.designs;
+    requirement.value = text || data.project.source_prompt || data.project.description || "";
+    records.value = data.records;
   } catch (e) {
+    if (request !== detailRequest) return;
     ElMessage.error(errMsg(e));
     detailVisible.value = false;
   } finally {
-    detailLoading.value = false;
+    if (request === detailRequest) detailLoading.value = false;
   }
 }
 
@@ -483,10 +514,6 @@ defineExpose({ refresh });
             </div>
           </div>
 
-          <div class="hwadmin-detail-block">
-            <h4>需求描述</h4>
-            <p class="hwadmin-prompt">{{ projectDetail.source_prompt || projectDetail.description || "暂无需求描述" }}</p>
-          </div>
 
           <div class="hwadmin-detail-block">
             <h4>版本 <span>{{ designs.length }} 个</span></h4>
@@ -524,6 +551,13 @@ defineExpose({ refresh });
           </div>
         </template>
       </div>
+      <template #footer>
+        <HardwareContextPanel v-if="projectDetail" :key="projectDetail.id"
+          :sections="[
+            { label: projectDetail.current_revision ? '设计需求 · v' + projectDetail.current_revision : '设计需求', text: requirement },
+            { label: '原始需求', text: projectDetail.source_prompt || projectDetail.description || '' },
+          ]" :records="records" />
+      </template>
     </el-drawer>
 
     <el-dialog v-model="designVisible" title="版本详情" width="min(860px, 94vw)">
@@ -537,6 +571,11 @@ defineExpose({ refresh });
             <span class="hwadmin-status" :class="statusClass(designDetail.status)">
               <i></i>{{ statusLabel(designDetail.status) }}
             </span>
+          </div>
+
+          <div v-if="versionRequirement(designDetail)" class="hwadmin-detail-block">
+            <h4>设计需求 · v{{ designDetail.revision }}</h4>
+            <p class="hwadmin-prompt">{{ versionRequirement(designDetail) }}</p>
           </div>
 
           <div class="hwadmin-detail-block">

@@ -94,8 +94,8 @@ export function loadConfig(): AppConfig {
     },
     connectorWsPort: parseInt(process.env.CONNECTOR_WS_PORT || "3012", 10),
     taskTimeoutMs: parseInt(process.env.TASK_TIMEOUT_SECONDS || "3600", 10) * 1000,
-    interactionLogRetentionDays: parseInt(process.env.INTERACTION_LOG_RETENTION_DAYS || "7", 10),
-    interactionLogMaxRows: parseInt(process.env.INTERACTION_LOG_MAX_ROWS || "20000", 10),
+    interactionLogRetentionDays: parseInt(process.env.INTERACTION_LOG_RETENTION_DAYS || "1", 10),
+    interactionLogMaxRows: parseInt(process.env.INTERACTION_LOG_MAX_ROWS || "5000", 10),
     sf: loadSfConfig(),
   };
 }

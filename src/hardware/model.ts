@@ -204,6 +204,7 @@ export async function invokeHardwareModel(
   config: AppConfig,
   messages: BaseMessage[],
   options: HardwareModelOptions = {},
+  factory: typeof createModel = createModel,
 ): Promise<{ content: string; model: string; usage: HardwareTokenCall }> {
   const preferred = options.preferredModel?.trim();
   const candidates = (
@@ -232,10 +233,11 @@ export async function invokeHardwareModel(
       configuredMaxOutput > 0 ? configuredMaxOutput : MAX_RETRY_MAX_TOKENS;
     let transportRetries = 0;
     let budgetRetries = 0;
+    let retriedEmptyStop = false;
 
     for (;;) {
       try {
-        const model = createModel(config, modelName, { ...options, maxTokens });
+        const model = factory(config, modelName, { ...options, maxTokens });
         const response = await modelPool.run(() => model.invoke(messages, { signal: options.signal }), options.signal);
         const call = readTokenCall(response, options.modelLabel || "model", modelName);
         // 先记账再看内容：内容为空 / 被截断后重试的调用同样烧了 token，
@@ -285,6 +287,10 @@ export async function invokeHardwareModel(
           "硬件模型返回空内容",
         );
 
+        if (finishReason === "stop" && !retriedEmptyStop && !options.signal?.aborted) {
+          retriedEmptyStop = true;
+          continue;
+        }
         const truncated =
           finishReason === "length" ||
           (outputTokens !== null && outputTokens >= maxTokens - 64);

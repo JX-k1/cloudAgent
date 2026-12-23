@@ -1,5 +1,6 @@
 import mysql from "mysql2/promise";
 import { getPool } from "./connection";
+import { ADMIN_HISTORY_START } from "./adminHistory";
 import type { TaskRow } from "../types";
 
 export async function createTask(params: {
@@ -209,6 +210,17 @@ export async function getTasksByConversation(conversationId: number): Promise<Ta
   return list;
 }
 
+export async function getAdminCodingTask(id: string): Promise<TaskRow | null> {
+  const [rows] = await getPool().execute(
+    `SELECT * FROM tasks
+     WHERE (task_id = ? OR external_id = ?) AND created_at >= ${ADMIN_HISTORY_START}
+     ORDER BY (task_id = ?) DESC, created_at DESC LIMIT 1`,
+    [id, id, id]
+  );
+  const task = (rows as TaskRow[])[0];
+  return task ? normalizeTaskRow(task) : null;
+}
+
 export async function listAllCodingTasks(
   page: number,
   pageSize: number,
@@ -217,7 +229,7 @@ export async function listAllCodingTasks(
   conversationId?: number
 ): Promise<{ list: TaskRow[]; total: number }> {
   const pool = getPool();
-  const conditions: string[] = [];
+  const conditions = [`t.created_at >= ${ADMIN_HISTORY_START}`];
   const params: any[] = [];
 
   if (keyword) {
@@ -235,7 +247,7 @@ export async function listAllCodingTasks(
     params.push(conversationId);
   }
 
-  const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+  const where = `WHERE ${conditions.join(" AND ")}`;
 
   const [countRows] = await pool.execute(
     `SELECT COUNT(*) as cnt FROM tasks t ${where}`,

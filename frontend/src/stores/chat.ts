@@ -313,6 +313,19 @@ export const useChatStore = defineStore("chat", () => {
     }
     entries.sort((a, b) => a.position - b.position || a.rawIndex - b.rawIndex);
 
+    // 软硬同时生成时，后端先落软件任务占位、再落硬件卡片消息，所以历史顺序是
+    // task → hardware → assistant；但界面上硬件设计面板应始终在软件「正在思考」上方。
+    // 这两条消息紧邻且 order 相反，正是同一轮并行生成留下的顺序（软件失败后再补
+    // 硬件时，中间会隔着软件结果说明），这里交换它们，刷新后也与实时顺序一致。
+    for (let i = 1; i < entries.length; i += 1) {
+      const previous = entries[i - 1];
+      const current = entries[i];
+      if (previous.item.kind === "task" && current.item.kind === "hardware") {
+        entries[i - 1] = current;
+        entries[i] = previous;
+      }
+    }
+
     items.value = entries.map((entry) => entry.item);
 
     const mids = items.value
@@ -336,8 +349,17 @@ export const useChatStore = defineStore("chat", () => {
       .map((t) => t.taskId);
   }
 
-  /** 插入或更新对话内的硬件设计卡片（以 projectId 为唯一键） */
-  function upsertHardware(projectId: number, name?: string, jobId?: number): ChatHardwareItem {
+  /**
+   * 插入或更新对话内的硬件设计卡片（以 projectId 为唯一键）。
+   * `before` 是发起并行的本轮助手占位消息：卡片需要落在它及其前方紧邻的
+   * 软件任务卡（正在思考）之前，而不是排在整轮对话最下面。
+   */
+  function upsertHardware(
+    projectId: number,
+    name?: string,
+    jobId?: number,
+    options?: { before?: ChatMessageItem | null },
+  ): ChatHardwareItem {
     const existing = items.value.find(
       (item): item is ChatHardwareItem => item.kind === "hardware" && item.projectId === projectId,
     );
@@ -352,6 +374,16 @@ export const useChatStore = defineStore("chat", () => {
       name: name || "硬件设计",
       jobId,
     };
+    const anchor = options?.before;
+    const anchorIndex = anchor ? items.value.indexOf(anchor) : -1;
+    if (anchorIndex >= 0) {
+      let insertAt = anchorIndex;
+      // 任务帧可能先于硬件启动请求返回，此时软件任务卡已经插在助手占位之前；
+      // 一并越过它，保证实时界面也是「硬件设计面板 → 思考内容 → 助手回复」。
+      while (insertAt > 0 && items.value[insertAt - 1].kind === "task") insertAt -= 1;
+      items.value.splice(insertAt, 0, item);
+      return item;
+    }
     items.value.push(item);
     return item;
   }

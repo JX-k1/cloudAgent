@@ -1,3 +1,4 @@
+import { isBoardConnector } from "./connectors";
 // 把模型产出的「设计 JSON」变成可编译的 design.yaml：
 //   - symbol / footprint / 引脚 全部从 KiCad 库回填，模型只选 libId、只写「哪个脚接哪个网」
 //   - 引脚必须真实存在，未连接的脚自动补进 nc，多余的 nc 丢弃
@@ -840,10 +841,7 @@ export function normalizePowerNets(
         link(railLinks, endpoints[1], endpoints[0]);
       }
     }
-    if (
-      /^(?:Connector(?:_Generic)?:|TerminalBlock:|Connector_Hirose:|Connector_JST:|Connector_PinHeader|Connector_PinSocket)/.test(libId) &&
-      !/TestPoint/i.test(libId)
-    ) {
+    if (isBoardConnector({ libId, footprint: candidate.footprint ?? undefined })) {
       for (const net of endpoints) terminalNets.add(net);
     }
     for (const [number, rawNet] of Object.entries(pins)) {

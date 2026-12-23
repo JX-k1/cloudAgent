@@ -1,3 +1,5 @@
+import { dcRails } from "./electricalGraph";
+import type { InterfaceRequirements } from "./interfaceRequirements";
 import { requestedAudioPhrases, requiresI2sAudioAmplifier, wantsDigitalMic } from "./audioRequirements";
 export { wantsDigitalMic } from "./audioRequirements";
 // 目标模组的「内部已集成外设」知识：硬件生成时用它避免重复设计。
@@ -51,6 +53,8 @@ export interface ModulePeripheralProfile {
   rules: string[];
   /** 模组供电脚的允许电压范围；未核实电压范围的模组不要填写 */
   powerInputs?: ModulePowerInput[];
+  /** 只记录资料明确给出引脚和电流上限的输出，不能从同系列型号推断。 */
+  output3V3?: { pin: string; maxMa: number; exclusive?: boolean; source: string };
   /** 可用硬件 PWM 的模组引脚号，按推荐优先级排列 */
   pwmPins?: string[];
   /** 知识来源：内置资料 / 器件目录 / 两者合并 */
@@ -91,6 +95,7 @@ export const BUILTIN_MODULE_PROFILES: ModulePeripheralProfile[] = [
   {
     name: "CI-03T 离线语音模组",
     aliases: ["CI-03T", "CI03T", "CI1302"],
+    output3V3: { pin: "3", maxMa: 20, exclusive: true, source: "docs/ci03t-module.md" },
     integrated: [
       "音频 Codec：双路 ADC + 单路 DAC",
       "1W Class-AB 功放（SPK± 直推 4/8Ω 喇叭）",
@@ -115,6 +120,8 @@ export const BUILTIN_MODULE_PROFILES: ModulePeripheralProfile[] = [
   {
     name: "SU-03T 离线语音模组",
     aliases: ["SU-03T", "SU03T", "SU-03T1"],
+    powerInputs: [{ pin: "1", name: "VCC", minV: 3.6, maxV: 5.5 }],
+    output3V3: { pin: "3", maxMa: 150, source: "docs/su03t-module.md" },
     integrated: [
       "音频 Codec：模拟 MIC 输入 + Mono 输出",
       "1.6W@8Ω / 2W@4Ω 功放",
@@ -210,6 +217,8 @@ export const BUILTIN_MODULE_PROFILES: ModulePeripheralProfile[] = [
   {
     name: "JL-17T1 离线语音 + 大模型模组",
     aliases: ["JL-17T1", "JL-17T", "JL17T1", "JL17T"],
+    powerInputs: [{ pin: "2", name: "VCC", minV: 2.5, maxV: 5.5 }],
+    output3V3: { pin: "35", maxMa: 200, source: "docs/jl17t-module.md" },
     integrated: [
       "音频 Codec：16bit ADC + 双路 MIC 放大",
       "1.1W@8Ω / 1.6W@4Ω 功放",
@@ -307,6 +316,8 @@ export function micModeFromText(text: string): ModuleMicMode {
  * 喇叭单独判断：喇叭走端子不应该连带把咪头也改成端子。
  */
 export function micInterfaceFromText(text: string): MicInterface {
+  // 「ECM 咪头（或 2P 咪头座）」允许两种实现，不施加单一落地方式。
+  if (/(?:ECM|驻极体)[^，,。；;\n]{0,12}或\s*(?:2P\s*)?(?:咪头|麦克风)(?:座|端子|插座)/i.test(text)) return "unknown";
   return audioInterfaceOf(text, MIC_WORD_SOURCE);
 }
 
@@ -323,11 +334,16 @@ function audioInterfaceOf(text: string, wordSource: string): MicInterface {
   if (!value.trim()) return "unknown";
   // 只放「明确是外接落地」的名词：连接/接口 这类泛词会把「麦克风连接到 MIC±」误判成端子
   const connector =
-    "端子|排针|排母|插座|接线座|连接器|连接座|连接口|连接通路|引出|接头|插头|插孔|connector|terminal|header";
+    "端子|排针|排母|插座|接线座|座子|连接器|连接座|连接口|连接通路|引出|接头|插头|插孔|connector|terminal|header";
+  const socket = new RegExp(`(?:${wordSource})\\s*(?:母座|座)`, "i");
+  if (requestedAudioPhrases(value).some(phrase => socket.test(phrase))) return "connector";
+  // 仅在明确限定音频端子的句子中允许跨逗号，避免把电源端子算成咪头座。
+  const audioPorts = /音频(?:部分|接口)?[：:]\s*只放\s*2P\s*端子[^。；;\n]*/i.exec(value);
+  if (audioPorts && new RegExp(wordSource, "i").test(audioPorts[0])) return "connector";
   const forward = new RegExp(`(?:${wordSource})[^。；;，,\\n]{0,16}(?:${connector})`, "i");
   const backward = new RegExp(`(?:${connector})[^。；;，,\\n]{0,16}(?:${wordSource})`, "i");
   if (forward.test(value) || backward.test(value)) return "connector";
-  if (/(ECM|驻极体|电容咪|condenser|electret)/i.test(value)) return "component";
+  if (wordSource === MIC_WORD_SOURCE && /(ECM|驻极体|电容咪|condenser|electret)/i.test(value)) return "component";
   return "unknown";
 }
 
@@ -396,6 +412,7 @@ function mergeProfiles(
     mic: extra.mic !== "unknown" ? extra.mic : base.mic,
     rules: union(base.rules, extra.rules),
     powerInputs: extra.powerInputs?.length ? extra.powerInputs : base.powerInputs,
+    output3V3: base.output3V3,
     pwmPins: extra.pwmPins?.length ? extra.pwmPins : base.pwmPins,
     source: "builtin+catalog",
   };
@@ -464,6 +481,7 @@ export function resolveModuleProfile(
 /** 模组自带 3V3 输出脚（SU-03T 的脚 3）：+3V3 由模组驱动，不需要再补 LDO */
 export function moduleProvides3V3(profile: ModulePeripheralProfile | null | undefined): boolean {
   if (!profile) return false;
+  if (profile.output3V3) return true;
   return profile.integrated.some((item) => {
     if (!/3V3|3\.3\s*V/i.test(item)) return false;
     // 「没有 3V3 输出脚」「3V3 是输入」这类否定/输入语义不算输出
@@ -478,7 +496,7 @@ export function moduleProvides3V3(profile: ModulePeripheralProfile | null | unde
  * 这时 +3V3 仍然需要稳压器/别的驱动源，不能把检查关掉。
  */
 export function module3V3IsWired(
-  built: { nets?: Record<string, Array<{ libId?: string; pinName?: string }>> },
+  built: { parts?: Parameters<typeof dcRails>[0]; nets?: Record<string, Array<{ libId?: string; pinName?: string; pin?: string }>> },
   profile: ModulePeripheralProfile | null | undefined,
 ): boolean {
   if (!moduleProvides3V3(profile)) return false;
@@ -486,12 +504,14 @@ export function module3V3IsWired(
     .map(normalizeToken)
     .filter((alias) => alias.length >= 4);
   if (!aliases.length) return false;
-  const entries = built.nets?.["+3V3"] ?? [];
+  const rails = dcRails(built.parts ?? []);
+  const entries = [...rails("+3V3")].flatMap(net => built.nets?.[net] ?? []);
   return entries.some((entry) => {
     const pinName = String(entry.pinName ?? "").trim();
     if (!/^(3V3|3\.3V|VDD3V3|VOUT3V3|DVDD3V3)$/i.test(pinName)) return false;
-    const libKey = normalizeToken(entry.libId);
-    return aliases.some((alias) => libKey.includes(alias));
+    if (profile?.output3V3 && entry.pin && entry.pin !== profile.output3V3.pin) return false;
+    const symbol = normalizeToken(entry.libId?.split(":").pop());
+    return aliases.includes(symbol);
   });
 }
 
@@ -526,6 +546,10 @@ export function renderModuleElectricalFacts(
       `${supply.note ? `，${supply.note}` : ""}。超出该范围的供电方案不可行，需求冲突时必须先向用户澄清。`,
     );
   }
+  if (profile.output3V3) {
+    const { pin, maxMa, exclusive } = profile.output3V3;
+    facts.push("- 脚 " + pin + " 为 3V3 输出，总负载 " + (exclusive ? "<" : "≤") + maxMa + "mA，不得外灌或并接稳压器输出。");
+  }
   if (profile.pwmPins?.length) {
     facts.push(`- 硬件 PWM 可用引脚：${profile.pwmPins.join("、")}（按推荐优先级排列）。`);
   }
@@ -543,13 +567,12 @@ export function adaptBlocksForModule(
   blocks: FunctionalBlock[],
   profile: ModulePeripheralProfile | null | undefined,
   requirement = "",
+  locked?: InterfaceRequirements,
 ): { blocks: FunctionalBlock[]; changes: string[] } {
-  const micInterface = micInterfaceFromText(requirement);
-  const spkInterface = speakerInterfaceFromText(requirement);
   // 需求明确要数字麦克风（I2S/MEMS）时，即使句子里出现端子也不能把麦克风块换成端子
-  const digitalMic = wantsDigitalMic(requirement);
-  const micTerminal = micInterface === "connector" && !digitalMic;
-  const spkTerminal = spkInterface === "connector";
+  const digitalMic = locked ? locked.microphone === "digital" : wantsDigitalMic(requirement);
+  const micTerminal = locked ? locked.microphone === "external2P" : micInterfaceFromText(requirement) === "connector" && !digitalMic;
+  const spkTerminal = locked ? locked.speaker2P : speakerInterfaceFromText(requirement) === "connector";
   const changes: string[] = [];
   const asTerminal = (block: FunctionalBlock, need: string, label: string): FunctionalBlock => ({
     ...block,
@@ -668,7 +691,7 @@ export function checkModulePeripheralConflicts(
   return errors;
 }
 
-const MIC_PART_RE = /^(Sensor_Audio|Microphone):|^Audio:(?!MAX98357|Speaker)|^Device:Microphone/i;
+const MIC_PART_RE = /^(Sensor_Audio|Microphone):|^Audio:(?!MAX98357|Speaker)|^Device:Microphone|^huaqiu_.*(?:GMI\d|electret|microphone|ECM\d)/i;
 const AMP_PART_RE = /^(?:Amplifier_Audio:|Audio:MAX98357)/i;
 const SPK_PART_RE = /^(Device:Speaker|Speaker:|Audio:Speaker)/i;
 /** 需求明确要求独立功放（"必须用 8002A"）时不删功放芯片 */
@@ -687,13 +710,14 @@ export function dropRedundantAudioParts<T extends { parts?: unknown }>(
   design: T,
   profile: ModulePeripheralProfile | null | undefined,
   requirement = "",
+  locked?: InterfaceRequirements,
 ): { design: T; notes: string[] } {
   const rawParts = Array.isArray(design.parts) ? (design.parts as unknown[]) : [];
   if (!rawParts.length) return { design, notes: [] };
   const notes: string[] = [];
-  const digitalMic = wantsDigitalMic(requirement);
-  const micViaTerminal = micInterfaceFromText(requirement) === "connector" && !digitalMic;
-  const spkViaTerminal = speakerInterfaceFromText(requirement) === "connector";
+  const digitalMic = locked ? locked.microphone === "digital" : wantsDigitalMic(requirement);
+  const micViaTerminal = locked ? locked.microphone === "external2P" : micInterfaceFromText(requirement) === "connector" && !digitalMic;
+  const spkViaTerminal = locked ? locked.speaker2P : speakerInterfaceFromText(requirement) === "connector";
   const micIntegrated = profile?.mic === "integrated" || profile?.mic === "socket";
   const micAnalogOnModule = profile?.mic === "external-element";
   const ampIntegrated = Boolean(profile?.integrated.some((item) => /功放/i.test(item)));

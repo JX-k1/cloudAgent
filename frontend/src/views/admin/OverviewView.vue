@@ -259,7 +259,7 @@ onMounted(load);
           <header class="hwadmin-panel-head">
             <div class="hwadmin-panel-title">
               <h2>AI 编程任务</h2>
-              <span>累计 {{ fmt(taskStats?.total) }} 个</span>
+              <span>近 7 天共 {{ fmt(taskStats?.total) }} 个</span>
             </div>
             <div class="hwadmin-panel-tools">
               <el-button link type="primary" @click="go('tasks')">查看全部 →</el-button>

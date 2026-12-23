@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   findBuiltinModuleProfile,
+  module3V3IsWired,
   wantsDigitalMic,
   dropRedundantAudioParts,
   renderModuleElectricalFacts,
@@ -15,7 +16,7 @@ import {
   inferVoltageFromNetName,
   wantsPrimaryEdgePlacement,
 } from "../src/hardware/hardwareDesignRules";
-import { lintDesign } from "../src/hardware/kicadElecLint";
+import { hasRegulatorOnNet, lintDesign, needsRegulatorInjection } from "../src/hardware/kicadElecLint";
 import type { BuiltDesign, BuiltDesignPart } from "../src/hardware/kicadDesignBuild";
 import { buildBomCsv, validateManufacturingPackage } from "../src/hardware/manufacturingFiles";
 import { resolveFootprint } from "../src/hardware/kicadPartSearch";
@@ -90,6 +91,77 @@ function built(parts: BuiltDesignPart[], yaml = "ground_plane: GND\n"): BuiltDes
   }
   return { yaml, errors: [], warnings: [], substitutions: [], parts, nets, powerNets: ["+5V", "VCC", "+3V3", "GND"], board: { width: 80, height: 60, layers: 2 } };
 }
+
+test("模组输入端穿过保险丝、磁珠和零欧跳线检查电压，不能穿过稳压器或二极管", () => {
+  const wiring = [
+    part("U1","su23t:SU-23T", {1:["VCC","power_in","3V3"]}),
+    part("F1","Device:Fuse", {1:["+5V"],2:["PROTECTED"]}),
+    part("FB1","Device:FerriteBead", {1:["PROTECTED"],2:["FILTERED"]}),
+  ];
+  const check = (id:string, value:string) => analyzeDesignRequirementImplementation(built([
+    ...wiring, part("X1",id,{1:["FILTERED"],2:["VCC"]},value),
+  ]),"",SU23).find(i => i.code === "MODULE_SUPPLY_VOLTAGE");
+  assert.match(check("Device:R","0R0")!.message,/\+5V/);
+  assert.equal(check("Device:R","10k"),undefined);
+  assert.equal(check("Device:D_Schottky",""),undefined);
+  assert.equal(check("Regulator_Linear:AP2112K-3.3",""),undefined);
+});
+
+test("VCC 网名不应掩盖 CI-03T 接到了固定 3.3V 稳压器", () => {
+  const issues = analyzeDesignRequirementImplementation(built([
+    part("U1","ci03t:CI-03T",{1:["VCC","power_in","VCC"]}),
+    part("U2","Regulator_Linear:AP2112K-3.3",{1:["+5V"],5:["OUT","power_out","VOUT"]}),
+    part("R1","Device:R",{1:["OUT"],2:["VCC"]},"0Ω"),
+  ]),"",CI);
+  assert.match(issues.find(i=>i.code==="MODULE_SUPPLY_VOLTAGE")!.message,/U2\.5/);
+});
+
+test("JL-17T1 电源输入不能缺失，3V3 输出不能与输入或另一路主动输出短接", () => {
+  const jl = findBuiltinModuleProfile("JL-17T1");
+  const controller = part("U1","jl17t:JL-17T1",{2:["BAT"],35:["AUX","power_out","3V3"]});
+  const codes = (...parts:BuiltDesignPart[]) =>
+    analyzeDesignRequirementImplementation(built(parts),"",jl).map(i=>i.code);
+  assert.ok(codes(part("U1","jl17t:JL-17T1",{35:["AUX"]})).includes("MODULE_SUPPLY_MISSING"));
+  assert.ok(codes(controller,part("FB1","Device:FerriteBead",{1:["BAT"],2:["AUX"]})).includes("MODULE_OUTPUT_CONFLICT"));
+  const driver = part("U2","Test:Source",{1:["LOGIC","power_out","VOUT"]});
+  const link = part("R1","Device:R",{1:["AUX"],2:["LOGIC"]},"0");
+  assert.ok(codes(controller,driver,link).includes("MODULE_OUTPUT_CONFLICT"));
+  assert.ok(lintDesign(built([controller,driver,link])).some(i=>i.code==="DRIVER_CONFLICT"));
+  assert.ok(!codes(controller,driver,{...link,value:"1k"}).includes("MODULE_OUTPUT_CONFLICT"));
+});
+
+test("3V3 负载预算区分严格上限、可取等号和缺少外设电流资料", () => {
+  const ci = part("U1","ci03t:CI-03T",{1:["+5V"],3:["AUX","power_out","3V3"]});
+  const jl = part("U2","jl17t:JL-17T1",{2:["BAT"],35:["AUX","power_out","3V3"]});
+  const check = (chip:BuiltDesignPart,...loads:BuiltDesignPart[]) =>
+    analyzeDesignRequirementImplementation(built([chip,...loads]),"",findBuiltinModuleProfile(chip.libId))
+      .filter(i=>i.code.startsWith("MODULE_OUTPUT"));
+  const r = part("R1","Device:R",{1:["AUX"],2:["GND"]},"330");
+  assert.deepEqual(check(ci,r),[]);
+  assert.equal(check(ci,r,{...r,ref:"R2"})[0].code,"MODULE_OUTPUT_OVERLOAD");
+  assert.deepEqual(check(jl,{...r,value:"16.5"}),[]);
+  assert.equal(check(jl,{...r,value:"16"})[0].severity,"error");
+  const unknown = check(jl,part("J2","Connector_Generic:Conn_01x08",{1:["AUX"],2:["GND"]}));
+  assert.equal(unknown[0].severity,"warning");
+  assert.match(unknown[0].message,/200mA.*J2/);
+});
+
+test("校验与自动补 LDO 共用实际输出路径，不把 VIN 或 EN 当作稳压器输出", () => {
+  const filter = part("FB1","Device:FerriteBead",{1:["AUX"],2:["+3V3"]});
+  const ci = part("U1","ci03t:CI-03T",{1:["+5V"],3:["AUX","power_out","3V3"]});
+  const board = built([ci,filter]);
+  const module3V3 = module3V3IsWired(board,CI);
+  assert.equal(module3V3,true);
+  assert.equal(needsRegulatorInjection(board,{module3V3}),false);
+  assert.equal(module3V3IsWired(built([{...ci, libId:"ci03t:CI-03T2"},filter]),CI),false);
+  const ldo = part("U2","Regulator_Linear:AP2112K-3.3",{
+    1:["+5V","power_in","VIN"],3:["+5V","input","EN"],5:["AUX","power_out","VOUT"],
+  });
+  const regulated = built([ldo,filter]);
+  assert.equal(hasRegulatorOnNet(regulated,"+5V"),false);
+  assert.equal(hasRegulatorOnNet(regulated,"+3V3"),true);
+  assert.equal(needsRegulatorInjection(regulated),false);
+});
 
 test("需求简报系统提示词要求先核对硬件可行性并以选择题澄清冲突", () => {
   assert.match(BRIEF_SYSTEM_PROMPT, /硬件可行性复核/);

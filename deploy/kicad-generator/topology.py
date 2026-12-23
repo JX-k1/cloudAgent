@@ -10,6 +10,28 @@ def resistance(value):
     return float(match[1].replace(",", ".")) * {"": 1, "k": 1e3, "K": 1e3, "M": 1e6, "m": 1e-3}[match[2]]
 
 
+def supply_reachability(parts, seeds):
+    """Trace externally identified power nets. Never follow a charger or a load."""
+    edges = defaultdict(set)
+    for part in parts:
+        a, b = part.pins.get("1"), part.pins.get("2")
+        if not a or not b:
+            continue
+        if part.symbol in ("Device:Fuse", "Device:Polyfuse", "Device:FerriteBead", "Device:L") or (
+                part.symbol == "Device:R" and resistance(part.value) == 0):
+            edges[a].add(b)
+            edges[b].add(a)
+        if part.symbol in ("Device:D", "Device:D_Schottky"):
+            edges[b].add(a)
+    seen = set(seeds)
+    pending = list(seen)
+    while pending:
+        for net in edges[pending.pop()] - seen:
+            seen.add(net)
+            pending.append(net)
+    return seen
+
+
 def topology_issues(parts):
     links = defaultdict(set)
     sources, cells, loads = set(), set(), set()

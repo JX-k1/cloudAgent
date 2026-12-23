@@ -37,6 +37,13 @@ const statusLabel = computed(() => {
   return "待澄清";
 });
 
+const voiceModeLabel = computed(() => {
+  if (props.brief.voiceMode === "offline") return "离线语音";
+  if (props.brief.voiceMode === "online") return "在线语音";
+  if (props.brief.voiceMode === "hybrid") return "离在线混合";
+  return "";
+});
+
 const isCancelled = computed(() => props.brief.status === "cancelled");
 
 const feasibility = computed(() => props.brief.feasibility);
@@ -169,6 +176,7 @@ function submitRecommended() {
         <strong>{{ brief.summary || "待梳理的产品需求" }}</strong>
       </div>
       <div class="brief-head-actions">
+        <span v-if="voiceModeLabel" class="brief-voice-mode">{{ voiceModeLabel }}</span>
         <span class="brief-status">{{ statusLabel }}</span>
         <button
           v-if="isCancelled"
@@ -605,6 +613,16 @@ function submitRecommended() {
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 600;
+}
+
+.brief-voice-mode {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .is-awaiting_confirmation .brief-status {

@@ -937,6 +937,8 @@ export const adminApi = {
       .get<{
         project: AdminHardwareProject;
         designs: AdminHardwareDesignSummary[];
+        requirement?: string;
+        records?: import("./hardware").DesignRecord[];
       }>(`/admin/hardware-projects/${id}`)
       .then((r) => r.data),
   hardwareDesign: (id: number) =>
@@ -1101,6 +1103,8 @@ export interface AdminHardwareDesignSummary {
 }
 
 export interface AdminHardwareJobSummary {
+  baseRevision: number | null;
+  revision: number | null;
   id: number;
   userId: number;
   username: string | null;
@@ -1125,6 +1129,9 @@ export interface AdminHardwareJobLog {
 }
 
 export interface AdminHardwareJobDetail extends AdminHardwareJobSummary {
+  instruction: string | null;
+  baseRequirement: string | null;
+  requirement: string | null;
   prompt: string;
   resultJson: string | null;
   logs: AdminHardwareJobLog[];

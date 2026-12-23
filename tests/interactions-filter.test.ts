@@ -5,14 +5,16 @@ import { buildInteractionLogFilter, usesKeywordPageLookup } from "../src/db/inte
 
 // 背景（实测 2 万行 / 280MB 的 interaction_logs）：
 //   - payload 是 MEDIUMTEXT，`payload LIKE '%…%'` 要整表扫描，10s+；
-//   - 关键词条件里一旦 OR 上 `task_id = ?`，MySQL 就放弃 idx_il_kw 覆盖索引，退回全表扫描
+//   - 关键词条件里一旦 OR 上 `task_id = ?`，MySQL 就放弃 idx_il_kw_time 覆盖索引，退回全表扫描
 //     （3~10s）；只留 event_type/path 的 LIKE 才能走覆盖索引（10~30ms）。
 // 任务 ID 检索统一走 taskIds（精确、走 idx_il_task）。这里把这些约定锁进单测。
 
-test("buildInteractionLogFilter 空条件不加 WHERE", () => {
-  assert.deepEqual(buildInteractionLogFilter(), { where: "", params: [] });
-  assert.deepEqual(buildInteractionLogFilter({ keyword: "   " }), { where: "", params: [] });
-  assert.deepEqual(buildInteractionLogFilter({ taskIds: [] }), { where: "", params: [] });
+const recent = "WHERE created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)";
+
+test("buildInteractionLogFilter 空条件也只显示最近 7 天", () => {
+  assert.deepEqual(buildInteractionLogFilter(), { where: recent, params: [] });
+  assert.deepEqual(buildInteractionLogFilter({ keyword: "   " }), { where: recent, params: [] });
+  assert.deepEqual(buildInteractionLogFilter({ taskIds: [] }), { where: recent, params: [] });
 });
 
 test("buildInteractionLogFilter 会话/用户/渠道走等值条件", () => {
@@ -21,7 +23,7 @@ test("buildInteractionLogFilter 会话/用户/渠道走等值条件", () => {
     userId: 1,
     channel: "sf",
   });
-  assert.equal(where, "WHERE conversation_id = ? AND user_id = ? AND channel = ?");
+  assert.equal(where, recent + " AND conversation_id = ? AND user_id = ? AND channel = ?");
   assert.deepEqual(params, [196, 1, "sf"]);
 });
 
@@ -29,7 +31,7 @@ test("buildInteractionLogFilter 任务筛选走 IN 并去重", () => {
   const { where, params } = buildInteractionLogFilter({
     taskIds: ["sfd4bf0a029f994eaa875943291d518d2d", " e43331f2-f6df-46c9-b154-1808e7035c17 ", "", null, undefined],
   });
-  assert.equal(where, "WHERE task_id IN (?, ?)");
+  assert.equal(where, recent + " AND task_id IN (?, ?)");
   assert.deepEqual(params, [
     "sfd4bf0a029f994eaa875943291d518d2d",
     "e43331f2-f6df-46c9-b154-1808e7035c17",
@@ -38,7 +40,7 @@ test("buildInteractionLogFilter 任务筛选走 IN 并去重", () => {
 
 test("buildInteractionLogFilter 关键词只匹配 event_type/path（可走覆盖索引）", () => {
   const { where, params } = buildInteractionLogFilter({ keyword: "delivery" });
-  assert.equal(where, "WHERE (event_type LIKE ? OR path LIKE ?)");
+  assert.equal(where, recent + " AND (event_type LIKE ? OR path LIKE ?)");
   assert.deepEqual(params, ["%delivery%", "%delivery%"]);
   assert.ok(!where.includes("payload"), "默认条件里不能出现 payload LIKE");
   assert.ok(!where.includes("task_id ="), "关键词条件里不能 OR 主键等值，否则会退化成全表扫描");
@@ -46,13 +48,13 @@ test("buildInteractionLogFilter 关键词只匹配 event_type/path（可走覆�
 
 test("buildInteractionLogFilter 关键词首尾空格会被裁掉", () => {
   const { where, params } = buildInteractionLogFilter({ keyword: "  GET /web  " });
-  assert.equal(where, "WHERE (event_type LIKE ? OR path LIKE ?)");
+  assert.equal(where, recent + " AND (event_type LIKE ? OR path LIKE ?)");
   assert.deepEqual(params, ["%GET /web%", "%GET /web%"]);
 });
 
 test("buildInteractionLogFilter 只有 includePayload 才带上 payload LIKE", () => {
   const { where, params } = buildInteractionLogFilter({ keyword: "sf8bcd", includePayload: true });
-  assert.equal(where, "WHERE (event_type LIKE ? OR path LIKE ? OR payload LIKE ?)");
+  assert.equal(where, recent + " AND (event_type LIKE ? OR path LIKE ? OR payload LIKE ?)");
   assert.deepEqual(params, ["%sf8bcd%", "%sf8bcd%", "%sf8bcd%"]);
 });
 
@@ -61,7 +63,7 @@ test("buildInteractionLogFilter 任务筛选与关键词是 AND 关系", () => {
     taskIds: ["sfd4bf0a029f994eaa875943291d518d2d"],
     keyword: "GET",
   });
-  assert.equal(where, "WHERE task_id IN (?) AND (event_type LIKE ? OR path LIKE ?)");
+  assert.equal(where, recent + " AND task_id IN (?) AND (event_type LIKE ? OR path LIKE ?)");
   assert.deepEqual(params, ["sfd4bf0a029f994eaa875943291d518d2d", "%GET%", "%GET%"]);
 });
 

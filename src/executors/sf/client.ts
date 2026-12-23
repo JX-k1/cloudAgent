@@ -136,7 +136,26 @@ function messageOf(data: unknown, status: number): string {
   return `HTTP ${status}`;
 }
 
+export function summarizeSfResponse(method: SfHttpMethod, status: number, data: unknown, sample = Math.random()) {
+  const rpc = data as { error?: unknown; result?: { isError?: boolean; content?: { text?: unknown }[] } } | null;
+  const ok = status >= 200 && status < 300 && !rpc?.error && !rpc?.result?.isError;
+  // 只采样成功的 GET，变更操作和失败请求全部留痕。
+  if (ok && method === "GET" && sample >= 0.1) return null;
+  if (ok) return { ok, statusCode: status };
+  const detail = rpc?.result?.isError && rpc.result.content?.[0]?.text;
+  const error = typeof detail === "string" ? detail : messageOf(data, status);
+  return { ok, statusCode: status, error: error.slice(0, 300) };
+}
+
 function logCall(input: SfRequestInput, payload: Record<string, unknown>): void {
+  const { statusCode, ok, ...summary } = payload;
+  if (typeof summary.error === "string") {
+    summary.error = summary.error.replace(/\bsf(?:p|u|a|w|pa)_[\w-]+/g, "***");
+  }
+  if (input.path === "/web/mcp") {
+    const tool = (input.body as { params?: { name?: unknown } } | undefined)?.params?.name;
+    if (typeof tool === "string") summary.tool = tool.slice(0, 100);
+  }
   void insertInteractionLog({
     conversationId: input.trace?.conversationId ?? null,
     userId: input.trace?.userId ?? null,
@@ -147,9 +166,9 @@ function logCall(input: SfRequestInput, payload: Record<string, unknown>): void 
     eventType: `${input.method || "GET"} ${input.path}`,
     method: input.method || "GET",
     path: input.path,
-    statusCode: typeof payload.statusCode === "number" ? payload.statusCode : null,
-    ok: payload.ok === true,
-    payload: redactSecrets(payload),
+    statusCode: typeof statusCode === "number" ? statusCode : null,
+    ok: ok === true,
+    payload: redactSecrets(summary),
   }).catch(() => {});
 }
 
@@ -195,8 +214,7 @@ export async function sfRequest<T = any>(input: SfRequestInput): Promise<T> {
       if (!input.skipLog) {
         logCall(input, {
           attempt,
-          error: lastError.message,
-          requestBody: input.body ?? null,
+          error: lastError.message.slice(0, 300),
         });
       }
       if (!retryable || attempt === maxRetries) throw lastError;
@@ -208,14 +226,8 @@ export async function sfRequest<T = any>(input: SfRequestInput): Promise<T> {
     const data = await readBody(resp);
 
     if (!input.skipLog) {
-      logCall(input, {
-        statusCode: resp.status,
-        ok: resp.ok,
-        elapsed,
-        attempt,
-        requestBody: input.body ?? null,
-        responseBody: data,
-      });
+      const summary = summarizeSfResponse(method, resp.status, data);
+      if (summary) logCall(input, { ...summary, elapsed, attempt });
     }
 
     if (resp.ok) return data as T;

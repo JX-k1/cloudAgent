@@ -420,7 +420,6 @@ onUnmounted(() => {
                         </span>
                       </div>
                       <SmartPiAgent v-if="batch.artifacts.some(a => a.kind === 'product_json')" :task-id="batch.key" />
-                      <span v-if="batch.key === latestKey" class="fw-latest">最新</span>
                     </header>
 
                     <ul class="fw-files">

@@ -52,10 +52,6 @@ export function jlFeatures(text: string, previous: JlFeatures = {}, toy = isHybr
     }
     if (!off && !optional && !(toy && /双眼|左右眼|双屏|两块|独立片选/.test(text)) &&
         /屏幕|显示屏|LVGL|表情显示|ST7789|GC9D01/i.test(clause)) {
-      if (/双屏|双眼|两块|左右眼|独立片选/.test(text) || (/ST7789/i.test(text) && /GC9D01/i.test(text)))
-        throw Error("JL-17T 通用 LVGL 版本页仅配置一个屏幕，双眼独立片选需玩具专用方案");
-      if (/表情|动画|自定义界面/.test(text))
-        throw Error("当前 LVGL 模板仅支持语音字幕，缺少所需的自定义页面");
       if (
         ((/ST7789/i.test(text) && /320\s*[xX×*]\s*240/.test(text)) ||
          (/GC9D01/i.test(text) && /160\s*[xX×*]\s*160/.test(text))) &&
@@ -77,7 +73,6 @@ export function jlFeatures(text: string, previous: JlFeatures = {}, toy = isHybr
   if (out.touch && !out.display) throw Error("GST820 需要先配置 LVGL 屏幕");
   if ((out.lte || out.translate) && /纯离线|完全离线|禁止联网|不要联网/.test(text))
     throw Error("4G 或在线翻译与纯离线要求冲突");
-  if (out.display && /表情|动画|自定义界面/.test(text)) throw Error("当前 LVGL 模板仅支持语音字幕");
   if (out.ota && !out.flash16) throw Error("OTA 分区需要明确确认 16MB Flash，不能根据主固件大小推断");
   if ((out.agent || out.mcp) && /纯离线|完全离线|禁止联网|不要联网/.test(text))
     throw Error("纯离线与联网智能体或 MCP 发布冲突");

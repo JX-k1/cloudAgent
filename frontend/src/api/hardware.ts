@@ -304,6 +304,7 @@ export interface HardwareJobView {
     degraded?: boolean;
     warning?: string | null;
     /** 校验失败时留下的设计草稿/未解决清单（不可下单，仅可下载） */
+    acceptance?: import("../../../src/hardware/qualityTypes").AcceptanceReport;
     failedArtifact?: {
       design?: { filename: string; sizeBytes: number } | null;
       issues?: { filename: string; sizeBytes: number } | null;

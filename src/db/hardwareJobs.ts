@@ -9,6 +9,8 @@ import { limit } from "../hardware/concurrency";
 
 import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool } from "./connection";
+import { createChildLogger } from "../logger";
+const leaseLog = createChildLogger("hardware-lease");
 
 export type HardwareJobKind = "generate" | "revise" | "preview";
 export type HardwareJobStatus =
@@ -312,8 +314,17 @@ export async function withHardwareSlot<T>(
 ): Promise<T> {
   const controller = new AbortController();
   let renewing = false;
-  let deadline = setTimeout(() => controller.abort(), 75000);
+  let confirmedAt = Date.now();
+  let lastTick = confirmedAt;
+  const abortExpired = () => {
+    const now = Date.now();
+    leaseLog.warn({ jobId: slot.job?.id, renewing, sinceRenewalMs: now - confirmedAt,
+      sinceHeartbeatMs: now - lastTick }, "75 秒内未确认硬件执行租约，停止当前任务");
+    controller.abort();
+  };
+  let deadline = setTimeout(abortExpired, 75000);
   const heartbeat = setInterval(async () => {
+    lastTick = Date.now();
     if (renewing || controller.signal.aborted) return;
     renewing = true;
     const started = Date.now();
@@ -321,12 +332,18 @@ export async function withHardwareSlot<T>(
       const [result] = await getPool().execute<ResultSetHeader>(
         `UPDATE hardware_run_slots SET expires_at=NOW(3)+INTERVAL 90 SECOND
          WHERE token=? AND expires_at>NOW(3)`, [slot.token]);
-      if (!result.affectedRows) controller.abort();
-      if (!controller.signal.aborted) {
-        clearTimeout(deadline);
-        deadline = setTimeout(() => controller.abort(), Math.max(0, 75000 - (Date.now() - started)));
+      if (controller.signal.aborted) return;
+      if (!result.affectedRows) {
+        leaseLog.warn({ jobId: slot.job?.id }, "硬件执行租约不存在或已过期");
+        controller.abort();
       }
-    } catch {
+      if (!controller.signal.aborted) {
+        confirmedAt = started;
+        clearTimeout(deadline);
+        deadline = setTimeout(abortExpired, Math.max(0, 75000 - (Date.now() - started)));
+      }
+    } catch (err) {
+      leaseLog.warn({ jobId: slot.job?.id, code: (err as {code?: string})?.code }, "硬件执行租约续期失败");
       // Transient DB errors can retry until the last confirmed lease nears expiry.
     } finally { renewing = false; }
   }, 15000);
@@ -403,6 +420,8 @@ const ADMIN_JOB_STATUSES = new Set([
 ]);
 
 export interface AdminHardwareJobSummary {
+  baseRevision: number | null;
+  revision: number | null;
   id: number;
   userId: number;
   username: string | null;
@@ -420,6 +439,9 @@ export interface AdminHardwareJobSummary {
 }
 
 export interface AdminHardwareJobDetail extends AdminHardwareJobSummary {
+  instruction: string | null;
+  baseRequirement: string | null;
+  requirement: string | null;
   prompt: string;
   resultJson: string | null;
   logs: HardwareJobLog[];
@@ -455,6 +477,8 @@ function rowToAdminJob(row: any): AdminHardwareJobSummary {
     phase: row.phase == null ? null : String(row.phase),
     error: row.error == null ? null : String(row.error),
     designId: row.design_id == null ? null : Number(row.design_id),
+    baseRevision: row.base_revision ?? null,
+    revision: row.revision ?? null,
     promptPreview: String(row.prompt_preview || ""),
     durationMs: parseDurationMs(row.result_json == null ? null : String(row.result_json)),
     createdAt: String(row.created_at || ""),
@@ -482,8 +506,8 @@ export async function listAdminHardwareJobs(query: {
   }
   if (keyword) {
     const like = `%${keyword}%`;
-    where.push("(p.name LIKE ? OR u.username LIKE ? OR j.prompt LIKE ?)");
-    params.push(like, like, like);
+    where.push("(p.name LIKE ? OR u.username LIKE ? OR j.prompt LIKE ? OR j.instruction LIKE ?)");
+    params.push(like, like, like, like);
   }
   const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
 
@@ -502,11 +526,14 @@ export async function listAdminHardwareJobs(query: {
   const [rows] = await getPool().execute<RowDataPacket[]>(
     `SELECT j.id, j.user_id, u.username, j.project_id, p.name AS project_name,
             j.kind, j.status, j.phase, j.error, j.design_id,
-            LEFT(COALESCE(j.prompt, ''), 180) AS prompt_preview,
+            b.revision AS base_revision, d.revision,
+            LEFT(COALESCE(NULLIF(j.instruction,''), j.prompt, ''), 180) AS prompt_preview,
             j.result_json, j.created_at, j.updated_at
        FROM hardware_generation_jobs j
        LEFT JOIN hardware_projects p ON p.id = j.project_id
        LEFT JOIN users u ON u.id = j.user_id
+       LEFT JOIN hardware_designs b ON b.id=j.base_design_id AND b.project_id=j.project_id
+       LEFT JOIN hardware_designs d ON d.id=j.design_id AND d.project_id=j.project_id
        ${whereSql}
       ORDER BY j.id DESC
       LIMIT ${pageSize} OFFSET ${offset}`,
@@ -528,11 +555,16 @@ export async function getAdminHardwareJob(
   const [rows] = await getPool().execute<RowDataPacket[]>(
     `SELECT j.id, j.user_id, u.username, j.project_id, p.name AS project_name,
             j.kind, j.status, j.phase, j.error, j.design_id,
-            COALESCE(j.prompt, '') AS prompt,
+            b.revision AS base_revision, d.revision,
+            j.instruction, COALESCE(j.prompt, '') AS prompt,
+            JSON_UNQUOTE(JSON_EXTRACT(b.spec_json,'$.requirement')) AS base_requirement,
+            JSON_UNQUOTE(JSON_EXTRACT(d.spec_json,'$.requirement')) AS requirement,
             j.result_json, j.created_at, j.updated_at
        FROM hardware_generation_jobs j
        LEFT JOIN hardware_projects p ON p.id = j.project_id
        LEFT JOIN users u ON u.id = j.user_id
+       LEFT JOIN hardware_designs b ON b.id=j.base_design_id AND b.project_id=j.project_id
+       LEFT JOIN hardware_designs d ON d.id=j.design_id AND d.project_id=j.project_id
       WHERE j.id = ?`,
     [id],
   );
@@ -540,6 +572,9 @@ export async function getAdminHardwareJob(
   if (!row) return null;
   return {
     ...rowToAdminJob(row),
+    instruction: row.instruction ?? null,
+    baseRequirement: row.base_requirement ?? null,
+    requirement: row.requirement ?? null,
     prompt: String(row.prompt || ""),
     resultJson: row.result_json == null ? null : String(row.result_json),
     logs: await listHardwareJobLogs(id, 0, 500),

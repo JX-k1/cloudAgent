@@ -116,3 +116,93 @@ test("同一简报只隐藏重复过渡语，科普回答、不同简报和用�
   const items = [intro, card, intro, { ...intro, role: "user" }, { ...intro, content: "SMT 是表面贴装技术。" }, intro, card];
   assert.deepEqual([...previousBriefIntros(items)], [2]);
 });
+
+test("软硬同时生成时，实时界面和历史刷新都把硬件设计面板放在思考卡上方", async t => {
+  const { createPinia } = await import("pinia");
+  const { useChatStore } = await vite.ssrLoadModule("/src/stores/chat.ts");
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => null } });
+  t.after(() => {
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else delete globalThis.localStorage;
+  });
+
+  const brief = {
+    id: "b-order",
+    status: "confirmed",
+    userMessage: "同时生成软件和硬件",
+    feasibility: { softwareOnly: false, hardwareOnly: false },
+  };
+  const encoder = new TextEncoder();
+  let streamController;
+  const stream = new ReadableStream({
+    start(controller) { streamController = controller; },
+  });
+  t.mock.method(globalThis, "fetch", async () => new Response(stream));
+
+  const store = useChatStore(createPinia());
+  store.items.push({ kind: "brief", brief });
+  let anchor = null;
+  const pending = store.confirmBrief(brief.id, 1, "software", () => {
+    // ChatView 在开始硬件启动请求前捕获本轮助手占位，硬件接口随后才返回。
+    anchor = store.streamingMsg;
+  });
+  streamController.enqueue(encoder.encode(`data: ${JSON.stringify({ brief })}\n\n`));
+  await flush();
+
+  streamController.enqueue(encoder.encode(`data: ${JSON.stringify({
+    task: { taskId: "t-order", name: "软件任务", description: "生成软件" },
+  })}\n\n`));
+  await flush();
+  store.upsertHardware(88, "并行硬件设计", 101, { before: anchor });
+  assert.deepEqual(store.items.map(item => item.kind), ["brief", "hardware", "task", "message"]);
+  assert.equal(store.items[2].status, "running");
+
+  streamController.enqueue(encoder.encode(
+    `data: ${JSON.stringify({ text: "软件结果" })}\n\n` +
+    `data: ${JSON.stringify({ task_completed: { taskId: "t-order", result: "软件结果", firmwareLink: "" } })}\n\n` +
+    "data: [DONE]\n\n",
+  ));
+  streamController.close();
+  await pending;
+  assert.deepEqual(store.items.map(item => item.kind), ["brief", "hardware", "task", "message"]);
+
+  // 刷新/切换会话：数据库里仍是 task_progress → hardware_design → ai 的顺序。
+  const rows = [
+    { id: 1, role: "human", content: "同时生成软件和硬件" },
+    { id: 2, role: "system", content: JSON.stringify({
+      type: "task_progress",
+      task: { taskId: "t-order", name: "软件任务", description: "生成软件", status: "completed" },
+      phases: [],
+    }) },
+    { id: 3, role: "system", content: JSON.stringify({
+      type: "hardware_design", projectId: 88, name: "并行硬件设计", jobId: 101,
+    }) },
+    { id: 4, role: "ai", content: "软件结果" },
+  ];
+  t.mock.method(http, "get", async url => ({ data: url.includes("/feedback/batch") ? {} : rows }));
+  const restored = useChatStore(createPinia());
+  await restored.loadMessages(1);
+  assert.deepEqual(restored.items.map(item => item.kind), ["message", "hardware", "task", "message"]);
+});
+
+test("软件结束后再补做硬件时不改变原有思考卡与结果的先后顺序", async t => {
+  const { createPinia } = await import("pinia");
+  const { useChatStore } = await vite.ssrLoadModule("/src/stores/chat.ts");
+  const rows = [
+    { id: 1, role: "human", content: "先做软件，失败了再做硬件" },
+    { id: 2, role: "system", content: JSON.stringify({
+      type: "task_progress",
+      task: { taskId: "t-failed", name: "软件任务", description: "生成软件", status: "failed" },
+      phases: [],
+    }) },
+    { id: 3, role: "ai", content: "软件任务没有成功，可以重试软件。" },
+    { id: 4, role: "system", content: JSON.stringify({
+      type: "hardware_design", projectId: 89, name: "补做的硬件设计", jobId: 102,
+    }) },
+  ];
+  t.mock.method(http, "get", async url => ({ data: url.includes("/feedback/batch") ? {} : rows }));
+  const store = useChatStore(createPinia());
+  await store.loadMessages(2);
+  assert.deepEqual(store.items.map(item => item.kind), ["message", "task", "message", "hardware"]);
+});

@@ -373,12 +373,17 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
   };
   void sweepStaleTasks();
 
-  const pruneLogs = () =>
-    pruneInteractionLogs(config.interactionLogRetentionDays, config.interactionLogMaxRows)
+  let pruning = false;
+  const pruneLogs = () => {
+    if (pruning) return;
+    pruning = true;
+    return pruneInteractionLogs(config.interactionLogRetentionDays, config.interactionLogMaxRows)
       .then((count) => {
         if (count > 0) logger.info({ count }, "清理过期交互日志");
       })
-      .catch((err) => logger.error({ err: err instanceof Error ? err.message : err }, "交互日志清理失败"));
+      .catch((err) => logger.error({ err: err instanceof Error ? err.message : err }, "交互日志清理失败"))
+      .finally(() => { pruning = false; });
+  };
 
   void pruneLogs();
 
@@ -388,7 +393,7 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
   const staleTaskInterval = setInterval(sweepStaleTasks, 5 * 60 * 1000);
   staleTaskInterval.unref();
 
-  const interactionLogInterval = setInterval(pruneLogs, 6 * 60 * 60 * 1000);
+  const interactionLogInterval = setInterval(pruneLogs, 20 * 60 * 1000);
   interactionLogInterval.unref();
 
   let shuttingDown = false;

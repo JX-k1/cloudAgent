@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RequirementChecks from "./RequirementChecks.vue";
 import { confirmAction } from "@/utils/confirm";
 import SchematicHint from "@/components/hardware/SchematicHint.vue";
 import HardwareQualityReport from "@/components/hardware/HardwareQualityReport.vue";
@@ -917,6 +918,7 @@ function closeSaveDialog() {
       </details>
 
       <div v-if="error" class="hw-kicad-error">{{ error }}</div>
+      <RequirementChecks v-if="job?.status === 'failed' && job.result?.acceptance" :report="job.result.acceptance" />
       <div
         v-if="failedArtifact && (failedArtifact.design || failedArtifact.issues)"
         class="hw-kicad-attachment"

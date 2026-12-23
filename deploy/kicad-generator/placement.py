@@ -127,9 +127,17 @@ def _pack(board, fixed, targets):
     return {}
 
 
+def can_relocate(board, spec):
+    """Only relocate on an unrouted rectangle without placement or timing constraints."""
+    return bool(board.outline and not spec.board.outline and not spec.board.panel
+                and not spec.rule_areas and not board.rule_areas
+                and not board.tracks and not board.vias
+                and not spec.diff_pairs and not spec.length_groups)
+
+
 def local_repair(pcb, spec, fixed, *, rebuild=False, targets=()):
     board = read_board(pcb)
-    if not board.outline or spec.board.outline or spec.rule_areas or board.tracks:
+    if not can_relocate(board, spec):
         return []
     if outside(board) or rebuild:
         changes = repack(board, fixed, targets)

@@ -9,6 +9,7 @@ function briefWith(
     kind: string;
     name: string;
     required?: boolean;
+    catalogId?: string | null;
   }>,
 ): RequirementBrief {
   return {
@@ -25,7 +26,7 @@ function briefWith(
     recommendations: recommendations.map((item) => ({
       kind: item.kind,
       name: item.name,
-      catalogId: null,
+      catalogId: item.catalogId ?? null,
       source: "ai",
       reason: "",
       required: item.required ?? true,
@@ -64,6 +65,34 @@ test("简报没有芯片/模组推荐时返回 null（不再回落平台默认�
   // 名称为空白的推荐项不算
   assert.equal(
     resolveTargetChipFromBrief(briefWith([{ kind: "chip", name: "   " }])),
+    null,
+  );
+});
+
+test("目录件被标成 component 时，能按已核实模组画像识别为目标模组", () => {
+  const chip = resolveTargetChipFromBrief(
+    briefWith([
+      {
+        kind: "component",
+        name: "CI-03T 离线语音模组",
+        catalogId: "part:ci03t:CI-03T",
+        required: true,
+      },
+    ]),
+  );
+  assert.deepEqual(chip, { name: "CI-03T", type: "module" });
+
+  // 普通物料不是主控
+  assert.equal(
+    resolveTargetChipFromBrief(
+      briefWith([
+        {
+          kind: "component",
+          name: "N 沟道逻辑电平 MOSFET",
+          catalogId: "part:mosfet:IRLZ44N",
+        },
+      ]),
+    ),
     null,
   );
 });

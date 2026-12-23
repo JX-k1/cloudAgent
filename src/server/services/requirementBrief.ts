@@ -87,6 +87,12 @@ export interface BriefCapabilityGap {
   severity: BriefGapSeverity;
 }
 
+/**
+ * 语音需求的连接形态：软件生成分支的结构化依据（不再从需求正文猜在线/离线）。
+ * not_voice 表示不涉及语音功能；旧简报没有该字段时才回退到旧的文本启发式判断。
+ */
+export type RequirementVoiceMode = "offline" | "online" | "hybrid" | "not_voice";
+
 export interface RequirementBrief {
   id: string;
   status: RequirementBriefStatus;
@@ -95,6 +101,8 @@ export interface RequirementBrief {
   hardwareRequirement?: string;
   /** 只含软件范围的精简需求，供对话里的软件任务作为输入 */
   softwareRequirement?: string;
+  /** 模型在需求简报阶段判定的语音连接形态，用户确认后作为软件分支依据 */
+  voiceMode?: RequirementVoiceMode;
   goals: string[];
   constraints: string[];
   assumptions: string[];
@@ -133,6 +141,7 @@ const BRIEF_SYSTEM_PROMPT_BASE = `你是一个软硬件产品需求分析师。�
   "summary": "一句话说明要做什么",
   "hardwareRequirement": "只描述硬件范围的需求（电路功能、板框与层数、供电、对外接口、器件选型、工艺；按键/指示灯只有用户明确要求时才写）；没有硬件内容时给空字符串",
   "softwareRequirement": "只描述软件范围的需求（要实现的功能与流程、界面、数据与存储、对外接口与协议、固件行为、部署运行环境）；没有软件内容时给空字符串",
+  "voiceMode": "offline | online | hybrid | not_voice",
   "goals": ["目标1", "目标2"],
   "constraints": ["约束1", "约束2"],
   "assumptions": ["已做出的假设1"],
@@ -218,9 +227,18 @@ export const HARDWARE_REQUIREMENT_REVIEW_RULES = `
    - 参数级补全只能来自用户原话或已核实的器件事实；不要为了满足功能而新增用户没提的指示灯、按键、保护芯片等器件。
    - 不要根据系统或模板里的示例词猜测需求；只有用户输入/已确认上下文明确提到外设时才写对应功能。`;
 
+export const VOICE_MODE_PROMPT_RULES = `
+21. voiceMode 是软件生成分支的结构化依据，必须从下面四个枚举值中选一个（小写）：
+   - "offline"：离线语音/本地语音识别或本地语音控制（如 CI-03T、SU-03T、JL-17T 本地语音），功能不依赖联网、云端或网页在线服务；
+   - "online"：功能必须依赖联网、云端、在线语音识别，或网页/小程序等在线服务；
+   - "hybrid"：本地唤醒 + 云端/在线大模型对话等离在线混合；
+   - "not_voice"：不涉及语音功能。
+   要按整句语义判断，不要按是否出现关键词判断：用户说"不实现联网、App/小程序、云端对话"是在排除这些能力，若做的是离线语音固件，voiceMode 应为 "offline"；"支持在线固件升级"的"在线"修饰升级，不是在线语音需求。若从当前信息无法确定且会影响主控/软件选型，先列入 questions 澄清。更新简报时必须保留或更新 voiceMode，不要省略。`;
+
 export const BRIEF_SYSTEM_PROMPT = `${BRIEF_SYSTEM_PROMPT_BASE}
 
-${HARDWARE_REQUIREMENT_REVIEW_RULES}`;
+${HARDWARE_REQUIREMENT_REVIEW_RULES}
+${VOICE_MODE_PROMPT_RULES}`;
 
 /**
  * 管理后台关闭「对话中的硬件生成」（硬件工作台 → 运行配置）时追加的运行模式说明。
@@ -324,6 +342,14 @@ export function chipContextLine(chipName?: string, requirement = ""): string {
 
 function cleanText(value: unknown, max: number): string {
   return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+const VOICE_MODES: RequirementVoiceMode[] = ["offline", "online", "hybrid", "not_voice"];
+
+/** 只接受明确枚举；缺失/非法返回 undefined，让旧简报继续走兼容的文本启发式 */
+function cleanVoiceMode(value: unknown): RequirementVoiceMode | undefined {
+  const text = String(value ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return VOICE_MODES.find((mode) => mode === text);
 }
 
 /** 硬件需求字段上限：管理后台「硬件工作台 → 运行配置」可调（100–4000，默认 600） */
@@ -689,6 +715,7 @@ function previousBriefText(previous: RequirementBrief): string {
     summary: previous.summary,
     hardwareRequirement: previous.hardwareRequirement ?? "",
     softwareRequirement: previous.softwareRequirement ?? "",
+    voiceMode: previous.voiceMode,
     goals: previous.goals,
     constraints: previous.constraints,
     assumptions: previous.assumptions,
@@ -774,7 +801,11 @@ function fallbackBrief(input: string): RequirementBrief {
 
 // 模型仍可能照搬目录中的离线模组，整题移除以免留下失效的 recommended 值。
 export function guardOnlineVoiceRecommendations(brief: RequirementBrief, requirement: string): void {
-  if (!isOnlineVoiceRequirement(requirement)) return;
+  const onlineVoice =
+    brief.voiceMode !== undefined
+      ? brief.voiceMode === "online" || brief.voiceMode === "hybrid"
+      : isOnlineVoiceRequirement(requirement);
+  if (!onlineVoice) return;
   // 明确选定模组时保留它，即使外围设备另有联网需求。
   if (!isWebVoiceContext(requirement) && /(?:SU|CI)[- ]?\d{2}[TC]/i.test(requirement)) return;
   const offline = /离线语音(?:模组|模块|芯片)|(?:SU|CI)[-\s]?(?:03T|23T|63T|73T|95C)/i;
@@ -878,6 +909,7 @@ export async function buildRequirementBrief(
         stripHardwareDeliverables(cleanText(json.softwareRequirement, 800)),
         800,
       ),
+      voiceMode: cleanVoiceMode(json.voiceMode),
       goals: cleanList(json.goals, 8, 200),
       constraints: cleanList(json.constraints, 8, 200),
       assumptions: cleanList(json.assumptions, 8, 200),
@@ -924,6 +956,7 @@ export function normalizeBrief(raw: any): RequirementBrief {
       stripHardwareDeliverables(cleanText(raw?.softwareRequirement, 800)),
       800,
     ),
+    voiceMode: cleanVoiceMode(raw?.voiceMode ?? raw?.voice_mode),
     goals: cleanList(raw?.goals, 8, 200),
     constraints: cleanList(raw?.constraints, 8, 200),
     assumptions: cleanList(raw?.assumptions, 8, 200),

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HardwareContextPanel from "./HardwareContextPanel.vue";
 import { onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
 import {
@@ -146,7 +147,7 @@ defineExpose({ refresh });
         <div class="hwadmin-panel-tools">
           <el-input
             v-model="keyword"
-            placeholder="搜索项目 / 用户 / 需求"
+            placeholder="搜索项目 / 用户 / 需求 / 指令"
             clearable
             style="width: 240px"
             @input="onSearch"
@@ -175,6 +176,8 @@ defineExpose({ refresh });
               <div class="hwadmin-cell">
                 <span class="hwadmin-name">
                   #{{ row.id }} · {{ kindLabel(row.kind) }}
+                  <template v-if="row.baseRevision"> · v{{ row.baseRevision }}</template>
+                  <template v-if="row.revision"> → v{{ row.revision }}</template>
                 </span>
                 <span class="hwadmin-cell-sub">
                   {{ row.promptPreview || "（无需求文本）" }}
@@ -298,8 +301,12 @@ defineExpose({ refresh });
               <dd>{{ detail.updatedAt || "-" }}</dd>
             </div>
             <div class="hwadmin-detail-item">
+              <dt>基础版本</dt>
+              <dd>{{ detail.baseRevision ? 'v' + detail.baseRevision : '—' }}</dd>
+            </div>
+            <div class="hwadmin-detail-item">
               <dt>产出设计版本</dt>
-              <dd>{{ detail.designId ? `#${detail.designId}` : "-" }}</dd>
+              <dd>{{ detail.revision ? 'v' + detail.revision + ' · ' : '' }}{{ detail.designId ? '#' + detail.designId : '未生成版本' }}</dd>
             </div>
           </div>
 
@@ -308,15 +315,6 @@ defineExpose({ refresh });
             <p class="hwadmin-prompt is-error">{{ detail.error }}</p>
           </div>
 
-          <div class="hwadmin-detail-block">
-            <h4>需求提示词</h4>
-            <p class="hwadmin-prompt">{{ detail.prompt || "（无提示词）" }}</p>
-          </div>
-
-          <div class="hwadmin-detail-block">
-            <h4>结果摘要</h4>
-            <pre class="hwadmin-code">{{ prettyJson(detail.resultJson) }}</pre>
-          </div>
 
           <div class="hwadmin-detail-block">
             <h4>生成日志 <span>{{ detail.logs.length }} 行</span></h4>
@@ -330,8 +328,22 @@ defineExpose({ refresh });
             </div>
             <p v-else class="hwadmin-muted">这个任务还没有日志（旧任务或尚未开始执行）。</p>
           </div>
+
+          <div class="hwadmin-detail-block">
+            <h4>结果摘要</h4>
+            <pre class="hwadmin-code">{{ prettyJson(detail.resultJson) }}</pre>
+          </div>
         </template>
       </div>
+      <template #footer>
+        <HardwareContextPanel v-if="detail" :key="detail.id"
+          :sections="[
+            ...(detail.instruction ? [{ label: '本次修改', text: detail.instruction }] : []),
+            ...(detail.baseRequirement ? [{ label: '基础版本需求', text: detail.baseRequirement }] : []),
+            ...(detail.requirement && detail.kind === 'revise' ? [{ label: '修改后需求', text: detail.requirement }] : []),
+            { label: detail.kind === 'revise' ? '项目原文' : '本次需求', text: detail.prompt },
+          ]" />
+      </template>
     </el-drawer>
   </section>
 </template>

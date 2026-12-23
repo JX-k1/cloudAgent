@@ -11,7 +11,8 @@ import { createHash } from "node:crypto";
 
 import { getProductJsonSettings, type ProductJsonSettings } from "./config";
 import { loadProductJsonLib } from "./lib";
-import { analyzeVoiceBudget, voiceBudgetItems } from "./voiceBudget";
+import { analyzeVoiceBudget, collectVoiceTexts, voiceBudgetItems } from "./voiceBudget";
+import { englishVoiceSpec } from "./englishVoice";
 
 export interface ReportItem {
   severity: string;
@@ -179,6 +180,46 @@ export function formatReportItem(item: ReportItem): string {
   return `[${item.layer}/${item.severity}] ${item.code} ${where}${suggestion}`;
 }
 
+function checkEnglishVoice(doc: any, items: ReportItem[]) {
+  if (doc?.p_language !== "en" || !Array.isArray(doc._ver_list)) return;
+  const ci = /^CI-/i.test(doc._module_name_) || /^qytl/.test(doc._p_system_);
+  const pattern = ci ? /^[A-Z]+(?:-[A-Z]+)*$/ : /^[A-Za-z]+(?: [A-Za-z]+)*$/;
+  doc._ver_list.forEach((version: any, index: number) => {
+    const report = (path: string, message: string, severity = "error") =>
+      items.push({ severity, layer: "L2", code: "M6", path: "$._ver_list[" + index + "]." + path, message });
+    const check = (raw: unknown, path: string) => {
+      for (const word of String(raw ?? "").split("|")) {
+        if (!pattern.test(word)) report(path, "英文识别词" + (ci ? "须全大写，单词用短横线连接" : "须用空格分词") + "：" + word);
+      }
+    };
+    const wake = safeJsonParse(version?.wakeup)?.wakeupWord;
+    if (Array.isArray(wake)) wake.forEach((entry, i) => {
+      const path = "wakeup.wakeupWord[" + i + "].word";
+      check(entry?.word, path);
+      const words = String(entry?.word ?? "").toUpperCase().split(/[- ]/);
+      if (words.length < 2 || words.length > 4 || new Set(words).size !== words.length ||
+          words.some(w => ["HI", "HELLO", "HEY"].includes(w))) {
+        report(path, "英文唤醒词建议 2–4 个单词、4–6 个音节，避免日常问候和叠词", "warning");
+      }
+    });
+    const cmd = safeJsonParse(version?.cmd);
+    const natural = String(safeJsonParse(version?.signal)?.zi_ran_shuo) === "1";
+    if (Array.isArray(cmd?.cmdWord)) cmd.cmdWord.forEach((row: any, i: number) => {
+      if (row?.word) check(row.word, "cmd.cmdWord[" + i + "].word");
+      if (natural && String(row?.word ?? "").includes("|"))
+        report("cmd.cmdWord[" + i + "].word", "开启自然说后每个行为只能设置一条命令词");
+    });
+    if (cmd?.cmdWrong?.word) check(cmd.cmdWrong.word, "cmd.cmdWrong.word");
+    const exit = safeJsonParse(version?.other_config)?.exitCmd;
+    if (Array.isArray(exit)) exit.forEach((word, i) => check(word, "other_config.exitCmd[" + i + "]"));
+    for (const { text, path } of collectVoiceTexts({ _ver_list: [version] })) {
+      if (text.split("|").some(part => part.length > 500 || !/^[A-Za-z ,.?]+$/.test(part))) {
+        report(path.replace(/^_ver_list\[0\]\./, ""), "英文播报每条最多 500 字符，仅用英文字母、空格和英文逗号、句号、问号，数字请拼写为英文：" + text);
+      }
+    }
+  });
+}
+
 /** 校验一份已生成的产品版本 JSON（不抛异常，报告见返回值） */
 export async function validateProductJsonDoc(
   doc: any,
@@ -196,6 +237,7 @@ export async function validateProductJsonDoc(
         suggestion: item?.suggestion ? String(item.suggestion) : undefined,
       }))
     : [];
+  checkEnglishVoice(doc, items);
   const errors = items.filter((item) => item.severity === "error").map(formatReportItem);
   const warnings = items.filter((item) => item.severity !== "error").map(formatReportItem);
   return { ok: Boolean(report?.ok) && errors.length === 0, items, errors, warnings };
@@ -247,7 +289,7 @@ export async function compileProductJson(spec: any): Promise<CompiledProductJson
   const lib = await loadProductJsonLib();
   let doc: any;
   try {
-    doc = lib.build(spec.product?.module === "JL-17T" ? prepareJlSpec(spec) : spec);
+    doc = lib.build(spec.product?.module === "JL-17T" ? prepareJlSpec(spec) : englishVoiceSpec(spec));
     if (doc._p_system_ === "jl_ac791n" && spec.jl) configureJl(doc,spec.jl);
   } catch (err) {
     throw new ProductJsonCompileError(err instanceof Error ? err.message : String(err));

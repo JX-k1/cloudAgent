@@ -32,7 +32,7 @@ export async function handleVoiceOptions({ req, res, session }: ChatContext) {
     return res.json({ required: false });
   }
   const capability = await getModuleCapability(branch.module.name);
-  return res.json(buildVoiceOptions(branch.module, capability));
+  return res.json(buildVoiceOptions(branch.module, capability, record.brief.softwareRequirement));
 }
 
 export async function handleCancelBrief({ req, res, session }: ChatContext) {

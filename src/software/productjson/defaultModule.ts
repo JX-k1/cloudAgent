@@ -28,7 +28,12 @@ export const ONLINE_VOICE_GUIDANCE =
   "在线、联网、云端或网页场景（含浏览器、H5、B站、哔哩哔哩、直播间）优先于离线语音选型规则。即使用户说“语音模块”，也不要推荐 SU-63T、CI-03T 等离线语音模组或把它们列为选项。纯软件场景不问主控，hardwareRequirement 留空，按软件语音功能规划麦克风采集、浏览器语音识别或在线语音服务。运行方式不清楚时先确认运行环境。";
 
 export function hasOnlineContext(text: string): boolean {
-  const positive = text.replace(/(?:无需|不需要|不支持|不要|不用|不|无|禁止)\s*(?:接入|使用|依赖)?\s*(?:联网|在线|网络|Wi[- ]?Fi|网页|云端|互联网)/gi, " ");
+  // 否定短语可能带动词（"不实现联网"），且否定范围会覆盖后面用「、」并列的多项。
+  // 例如「不实现联网、App/小程序、云端对话」整段都是否定，不能因为残留的「联网」「云端」判成在线需求。
+  const positive = String(text ?? "").replace(
+    /(?:无需|不需要|不支持|不要|不用|不|无|禁止)\s*(?:(?:接入|使用|依赖|实现|提供|具备|包含|带|做|支持|需要|允许|涉及|考虑|具有)\s*)?(?:联网|在线|网络|Wi[- ]?Fi|网页|云端|云语音|互联网)(?:\s*(?:、|以及|及|和|与|或)\s*(?![^。；;\n、，,]{0,16}(?:但|不过|然而|却|而是|需要|必须|支持|可以|能够|允许|具备|采用|使用))[^。；;\n、，,]{1,16})*/gi,
+    " ",
+  );
   return /在线|联网|Wi[- ]?Fi|云端|云语音|网页|浏览器|网站|直播间|弹幕|哔哩哔哩|b\s*站|bilibili|\b(?:web|webapp|browser|online|html5?|h5)\b/i.test(positive);
 }
 
@@ -129,4 +134,3 @@ export function looksLikeDocumentationWork(text: string): boolean {
   if (!DOC_WORK_PATTERN.test(source)) return false;
   return !FIRMWARE_ACTION_PATTERN.test(stripNominalFirmwareMentions(source));
 }
-

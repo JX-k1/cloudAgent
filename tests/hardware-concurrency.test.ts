@@ -82,10 +82,20 @@ test("MySQL 并发入队、跨用户调度、取消、租约和版本回滚", {
     assert.equal((await enqueue(1)).id, a.job!.id);
     const next = await reserveHardwareSlot();
     assert.equal(next?.job?.id, waiting.id);
+    const checkpoint = JSON.stringify({
+      checkpoint: true, degraded: true, previewId: "diagnostic-only",
+      attempts: [{round:1, strategy:"initial", unconnected:4}], durationMs:3000,
+    });
+    assert.equal(await updateHardwareJob(b.id, { phase:"compile", resultJson:checkpoint }),true);
     await pool.execute("UPDATE hardware_run_slots SET expires_at=NOW()-INTERVAL 1 SECOND WHERE job_id=?", [b.id]);
+    assert.equal(await updateHardwareJob(b.id, { resultJson:"{}" }),false);
     assert.equal(await updateHardwareJob(b.id, { status: "succeeded" }), false);
     assert.equal(await recoverStaleHardwareJobs(), 1);
-    assert.equal((await getHardwareJob(b.id))?.status, "failed");
+    const stale = await getHardwareJob(b.id);
+    assert.equal(stale?.status, "failed");
+    assert.equal(stale?.result_json,checkpoint);
+    assert.equal(stale?.design_id,null);
+    assert.equal(await updateHardwareJob(b.id, {resultJson:null}),false);
     assert.equal((await getHardwareJob(waiting.id))?.status, "running");
     const direct = await reserveHardwareSlot(2);
     assert.ok(direct);

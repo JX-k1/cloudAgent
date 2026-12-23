@@ -115,6 +115,7 @@ const activeProductId = computed(
 async function startHardwareInChat(
   brief: RequirementBrief,
   force = false,
+  options: { concurrentWithSoftware?: boolean } = {},
 ): Promise<number | null> {
   if (readOnly.value) {
     showToast("产品已归档，仅支持查看，不能新增硬件设计");
@@ -134,10 +135,18 @@ async function startHardwareInChat(
     showToast("请先在对话里确认需求，再开始硬件设计");
     return null;
   }
+  // 必须在等待硬件启动接口前拿到本轮助手占位：软件任务帧可能先到或后到，
+  // 用它作为锚点才能把硬件卡片稳定地放到软件「正在思考」上方。
+  const before = options.concurrentWithSoftware ? chat.streamingMsg : null;
   startingHardware.value = true;
   try {
     const result = await startHardwareChatDesign(convId, brief.id, { force });
-    chat.upsertHardware(result.project.id, result.project.name, result.job?.id);
+    chat.upsertHardware(
+      result.project.id,
+      result.project.name,
+      result.job?.id,
+      before ? { before } : undefined,
+    );
     showToast(
       result.reusedDesign
         ? "这个需求已经有硬件版本了，可在下方卡片或「硬件设计」里查看"
@@ -732,7 +741,7 @@ async function confirmBrief(brief: RequirementBrief) {
     "software",
     () => {
       // 不强制重生成：已有硬件版本时复用，避免重复烧 token
-      hardwareStart = startHardwareInChat(brief);
+      hardwareStart = startHardwareInChat(brief, false, { concurrentWithSoftware: true });
     },
     { voice: gate.voice },
   );

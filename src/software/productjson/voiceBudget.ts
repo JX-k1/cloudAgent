@@ -208,7 +208,7 @@ export function collectVoiceTexts(doc: any): VoiceTextRef[] {
       add(item?.reply, `${base}.cmd.cmdWord[${index}].reply`, "command"),
     );
   }
-  addList(cmd.cmdReply, `${base}.cmd.cmdReply`, "command");
+  // cmdReply 存的是免唤醒行为标识，不是播报文本。
 
   const other = parseBlock(version.other_config);
   if (String(other.welcome ?? "") === "custom") {

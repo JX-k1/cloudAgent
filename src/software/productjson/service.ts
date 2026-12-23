@@ -172,7 +172,7 @@ export async function runProductJsonPipeline(
       needsToyPeripheralSetup(softwareIntentText(input.brief));
     if (toy) spec.compiled.warnings.push(JL_TOY_SCOPE);
     const voiceText = input.voice
-      ? `唤醒词「${input.voice.wakeupWord}」 · 音色 ${input.voice.speakerName || input.voice.speaker} · 开机播报「${input.voice.welcome}」`
+      ? `唤醒词「${summary.wakeupWords[0] || input.voice.wakeupWord}」 · 音色 ${input.voice.speakerName || input.voice.speaker} · 开机播报「${input.voice.welcome}」`
       : "";
     log(`产品版本 JSON：${summarize(summary)}`);
     if (voiceText) log(`用户选定语音：${voiceText}`);

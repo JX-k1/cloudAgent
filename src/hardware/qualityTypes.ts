@@ -4,7 +4,17 @@ export interface DesignIssue {
   detail: string;
 }
 export interface PartDocument { id: string; footprint: string; route: string; sha256: string }
+export type Verdict = "PASS" | "FAIL" | "UNKNOWN" | "NOT_APPLICABLE";
+export type RequirementCheck = { id: string; status: Verdict; detail: string; refs: string[] };
+export interface AcceptanceReport {
+  version: 2;
+  snapshot: string;
+  checks: RequirementCheck[];
+}
+
 export interface Quality {
+  antennaZones?: string[];
+  acceptance?: AcceptanceReport;
   documents?: PartDocument[];
   review?: { status: "reviewed" | "unavailable" | "budget";
     findings: Array<{target: string; risk: string; verify: string}> };

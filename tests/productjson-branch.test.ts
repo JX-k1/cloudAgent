@@ -17,8 +17,9 @@ import {
   validateVoicePreference,
 } from "../src/software/productjson/voiceOptions";
 import { compileProductJson, productJsonFileName, validateProductJsonDoc } from "../src/software/productjson/compile";
-import { looksLikeOfflineVoiceRequirement } from "../src/software/productjson/defaultModule";
-import { extractJsonObject, normalizeSpec, specSystemPrompt } from "../src/software/productjson/spec";
+import { englishVoiceSpec } from "../src/software/productjson/englishVoice";
+import { hasOnlineContext, looksLikeOfflineVoiceRequirement } from "../src/software/productjson/defaultModule";
+import { alignVoiceModel, extractJsonObject, normalizeSpec, specSystemPrompt } from "../src/software/productjson/spec";
 import {
   getProductJsonSettings,
   summarizeProductJsonSettings,
@@ -263,6 +264,63 @@ test("不带模组的纯文档需求：判文档分支，但由调用方按有�
   assert.equal(decision.branch, "doc");
   assert.equal(decision.module, null);
   assert.match(decision.notice, /不涉及固件生成/);
+});
+
+test("CI-03T 英文配置使用英文声学模型，切回中文恢复默认模型", async () => {
+  const module = (await listProductJsonModules()).find(m => m.name === "CI-03T")!;
+  const spec = await alignVoiceModel({
+    product: { name: "Heater", module: module.name, language: "en" },
+    voice: { speaker: "Dora" },
+    wakeup: { words: ["HI XIAOMEI"] },
+    behaviors: [{ action: "TurnOn", trigger: ["cmd"], words: ["TURN ON"], reply: "OK" }],
+  }, module);
+  const result = await compileProductJson(spec);
+  assert.ok(result.ok, result.errors.join("\n"));
+  assert.equal(JSON.parse(result.doc._ver_list[0].signal).ACmodel, "V01111");
+  const cn = await alignVoiceModel({ ...spec, product: { ...spec.product, language: "cn" } }, module);
+  assert.equal(cn.signal.ACmodel, "V00864");
+});
+
+test("英文训练词与正常播报分开处理，旧中文退出默认值不会泄漏到英文版", async () => {
+  const module = (await listProductJsonModules()).find(m => m.name === "CI-03T")!;
+  const options = buildVoiceOptions(module, await getModuleCapability(module.name));
+  assert.equal(options.groups.en.wakeWords[0], "SMART-ASSISTANT");
+  const spec = normalizeSpec({
+    product: { name: "Heater", language: "en" },
+    signal: { ACmodel: "V01111" },
+    wakeup: { words: ["smart assistant"], replies: ["Yes?"] },
+    voice: { speaker: "Dora", exit: { cmds: ["退下"], replies: ["有需要再叫我"], time_replies: ["有需要再叫我"] } },
+    behaviors: [{ action: "HeatOn", trigger: ["cmd"], words: ["start heating", "warm up"], reply: "Level one." }],
+  }, module);
+  const result = await compileProductJson(spec);
+  assert.ok(result.ok, result.errors.join("\n"));
+  const version = result.doc._ver_list[0];
+  const actions = JSON.parse(version.action_config);
+  assert.equal(actions[0].word, "SMART-ASSISTANT");
+  assert.equal(actions[1].word, "START-HEATING|WARM-UP");
+  const cmd = JSON.parse(version.cmd).cmdWord[0];
+  assert.equal(cmd.word, actions[1].word);
+  assert.equal(cmd.reply, "Level one.");
+  const other = JSON.parse(version.other_config);
+  assert.deepEqual(other.exitCmd, ["STOP-LISTENING"]);
+  assert.deepEqual(other.exitReply, ["Goodbye."]);
+  assert.deepEqual(other.timeExitReply, ["Goodbye."]);
+  version.other_config = JSON.stringify({ ...other, exitCmd: ["退下"], timeExitReply: ["有需要再叫我"] });
+  const invalid = await validateProductJsonDoc(result.doc);
+  assert.match(invalid.errors.join(" "), /exitCmd/);
+  assert.match(invalid.errors.join(" "), /timeExitReply/);
+  spec.behaviors[0].reply = "第一档";
+  assert.match((await compileProductJson(spec)).errors.join(" "), /英文播报/);
+});
+
+test("SU 英文用空格分词，自定义退出命令和两种回复分别保留", () => {
+  const spec = englishVoiceSpec({
+    product: { module: "SU-03T", language: "en" },
+    wakeup: { words: ["Silver-Planet"] },
+    voice: { exit: { cmds: ["Go-to-sleep"], replies: ["Bye."], time_replies: ["Ready."] } },
+  });
+  assert.deepEqual(spec.wakeup.words, ["Silver Planet"]);
+  assert.deepEqual(spec.voice.exit, { cmds: ["Go to sleep"], replies: ["Bye."], time_replies: ["Ready."] });
 });
 
 test("示例 spec 能编译成通过校验的产品版本 JSON", async () => {
@@ -1055,6 +1113,86 @@ test("在线语音需求不走离线固件，即使简报误推了 SU-63T", asyn
   );
   assert.equal(decision.branch, "remote");
   assert.equal(decision.module, null);
+});
+
+test("否定清单里的联网/云端不算在线语音需求：CI-1302 取暖器走 CI-03T 固件分支", async () => {
+  assert.equal(
+    hasOnlineContext("不实现联网、App/小程序、云端对话、掉电记忆与恢复上次档位"),
+    false,
+  );
+  assert.equal(hasOnlineContext("不需要联网，但需要在线语音升级"), true);
+
+  const brief = makeBrief({
+    taskName: "CI-1302 取暖器语音控制设计",
+    taskDescription:
+      "基于 CI-03T 离线语音模组做智能取暖器语音控制。软件基于 CI-03T 产品版本 JSON " +
+      "生成唤醒词与命令词固件（关=0%，低档=40%，高档=100%），上电默认关闭档，不联网、不做掉电记忆。",
+    summary:
+      "CI-1302 智能取暖器语音控制设计：基于 CI-03T 离线语音模组，用语音控制 12V/24V 低压直流发热负载的开关与高、低两档功率，并交付控制载板与可烧录固件。",
+    softwareRequirement:
+      "基于 CI-03T 产品版本 JSON 生成离线语音固件：配置唤醒词与命令词（打开取暖器 / 关闭取暖器 / 低档 / 高档），" +
+      "命令词触发后按固定 PWM 占空比输出：关=0%、低档=40%、高档=100%，PWM 使用硬件 PWM 引脚 16（与载板一致）；" +
+      "语音播报确认执行结果。上电默认处于关闭档。不实现联网、App/小程序、云端对话、掉电记忆与恢复上次档位。" +
+      "固件可直接生成并通过 UART0 烧录调试。",
+    userMessage:
+      "请根据下面的选择更新需求简报：\n" +
+      "1. 取暖器的发热负载用什么电压和驱动方式？\n" +
+      "   我的选择：低压直流发热（12V/24V）+ 板载 MOSFET\n" +
+      "2. 语音控制要支持几个功率档位？\n" +
+      "   我的选择：三档：关 / 低 / 高\n" +
+      "3. 整机给模组的 5V 供电从哪里输入？\n" +
+      "   我的选择：5V 适配器经 2P 端子（或 DC 座）输入\n" +
+      "请据此更新计划。",
+    recommendations: [
+      {
+        kind: "component",
+        catalogId: "part:ci03t:CI-03T",
+        name: "CI-03T 离线语音模组",
+        source: "catalog",
+        required: true,
+      },
+    ],
+  });
+  const decision = await withEnv({ SOFTWARE_PRODUCTJSON: "auto" }, () =>
+    resolveSoftwareBranch({ brief, chipNames: [undefined] }),
+  );
+  assert.equal(decision.branch, "productjson");
+  assert.equal(decision.module?.name, "CI-03T");
+  assert.equal(decision.notice, "");
+});
+
+test("结构化 voiceMode 优先于文本启发式：离线语音带在线升级字样仍走 JSON 分支", async () => {
+  const requirement = "做一个离线语音台灯，支持在线固件升级，唤醒后能开关灯";
+  const brief = makeBrief({
+    voiceMode: "offline",
+    summary: "离线语音台灯",
+    softwareRequirement: requirement,
+    taskName: "语音台灯",
+  });
+  // 旧文本启发式会被「在线固件升级」误判为在线语音；结构化字段应覆盖它。
+  assert.equal(hasOnlineContext(requirement), true);
+  const decision = await withEnv({ SOFTWARE_PRODUCTJSON: "auto" }, () =>
+    resolveSoftwareBranch({ brief }),
+  );
+  assert.equal(decision.branch, "productjson");
+  assert.equal(decision.module?.name, "CI-03T");
+  assert.match(decision.reason, /默认首推 CI-03T/);
+});
+
+test("结构化 voiceMode=online/hybrid 时交远端执行器，不再被文本里的离线措辞带偏", async () => {
+  for (const voiceMode of ["online", "hybrid"] as const) {
+    const brief = makeBrief({
+      voiceMode,
+      summary: "语音识别服务",
+      softwareRequirement: "做一个本地语音识别工具",
+    });
+    const decision = await withEnv({ SOFTWARE_PRODUCTJSON: "auto" }, () =>
+      resolveSoftwareBranch({ brief }),
+    );
+    assert.equal(decision.branch, "remote");
+    assert.equal(decision.module, null);
+    assert.match(decision.reason, new RegExp(`语音模式为 ${voiceMode}`));
+  }
 });
 
 test("未指定模组的离线语音需求：默认首推 CI-03T 并提示用户", async () => {

@@ -1,8 +1,12 @@
+import { accepted, blockers, evaluateAcceptance, type AcceptanceReport } from "./requirement/acceptance";
+import type { RequirementIR } from "./requirement/ir";
 import { analyzeElectricalGraph } from "./electricalGraph";
+import { inspectInterfaces, parseInterfaceRequirements, type InterfaceRequirements } from "./interfaceRequirements";
 import { checkModulePeripheralConflicts, module3V3IsWired, resolveModuleProfile } from "./moduleProfiles";
 import { getEnabledSpecPartsSync } from "../db/hardwareSpecParts";
-import { checkRequirementCoverage } from "./kicadSpecPlan";
-import { readCandidate } from "./kicadPartSearch";
+import { inspectRequirement } from "./requirement/verify";
+import { checkDesignCoverage, checkRequirementCoverage } from "./kicadSpecPlan";
+import { getPartLibrary, readCandidate } from "./kicadPartSearch";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import type { Quality } from "./qualityTypes";
@@ -32,8 +36,13 @@ export function qualityMatches(q: Quality | undefined, yaml: string, checks: Rec
 }
 
 export function passesChecks(q: Quality): boolean {
-  return q.status === "review" && !q.issues.length && !q.conflictPads.length && !q.drcTypes.length &&
+  return (!q.acceptance || accepted(q.acceptance)) && q.status === "review" && !q.issues.length && !q.conflictPads.length && !q.drcTypes.length &&
     q.checks.erc_errors === 0 && q.checks.drc_errors === 0 && q.checks.unconnected_pads === 0;
+}
+
+export function antennaEvidence(q:Quality, parts:ReturnType<typeof decodeDesign>["parts"]) {
+  return parts.every(p => (p.symbol!=="jl17t:JL-17T1" && p.footprint!=="jl17t:JL-17T1") ||
+    (p.footprint==="jl17t:JL-17T1" && Array.isArray(q.antennaZones) && q.antennaZones.includes("JL17T_ANT_"+p.ref)));
 }
 
 export function canArchivePreview(item: KicadPreviewResult, yaml: string): boolean {
@@ -46,6 +55,7 @@ export function canArchivePreview(item: KicadPreviewResult, yaml: string): boole
   // An older clean report cannot override a newly identified source-to-source path.
   try {
     const parts = resolvedParts(decodeDesign(yaml));
+    if (!antennaEvidence(item.quality!,parts)) return false;
     const findings = analyzeElectricalGraph({parts: parts.map(part => {
       const lib = readCandidate(part.symbol);
       const pins = Object.entries(part.pins).map(([key, net]) => {
@@ -93,25 +103,98 @@ function resolvedParts(design: Design) {
   return parts;
 }
 
+function screenSocket(spec: InterfaceRequirements) {
+  const { size, pitch = 2.54 } = spec.display!;
+  const mm = pitch.toFixed(2) + "mm";
+  return "Connector_PinSocket_" + mm + ":PinSocket_1x" + String(size).padStart(2, "0") + "_P" + mm + "_Vertical";
+}
+
+function socketMatches(footprint: string, spec: InterfaceRequirements) {
+  const match = /:PinSocket_1x(\d+)_P(\d+(?:\.\d+)?)mm_(?:Vertical|Horizontal)$/.exec(footprint ?? "");
+  return !!match && Number(match[1]) === spec.display?.size &&
+    (!spec.display.pitch || Number(match[2]) === spec.display.pitch) && !!getPartLibrary()?.hasFootprint(footprint);
+}
+
+const ph2Footprints = [
+  "Connector_JST:JST_PH_B2B-PH-K_1x02_P2.00mm_Vertical",
+  "Connector_JST:JST_PH_S2B-PH-K_1x02_P2.00mm_Horizontal",
+];
+const ph2Matches = (footprint: string) =>
+  ph2Footprints.includes(footprint) && !!getPartLibrary()?.hasFootprint(footprint);
+
+// 只处理生成阶段已通过接线核对的单排通用连接器，不改用户提供的 YAML。
+export function applyConnectorFootprints(yaml: string, spec: InterfaceRequirements, log: (line: string) => void): string {
+  if (!spec.display && !spec.ph2Ports?.length) return yaml;
+  const design = decodeDesign(yaml);
+  const built = buildDesignYaml({ ...design, parts: resolvedParts(design) });
+  const { header, audio } = inspectInterfaces(spec, built.parts);
+  let changed = false;
+  const assign = (part:Part, footprint:string) => {
+    if (!getPartLibrary()?.hasFootprint(footprint)) throw new Error("本地库缺少连接器封装 " + footprint);
+    part.footprint = footprint;
+    changed = true;
+    log(part.ref + " 已按接口要求使用 " + footprint);
+  };
+  if (header) {
+    const part = design.parts.find(p => p.ref === header.ref);
+    if (part && !socketMatches(part.footprint, spec) && /^Connector_Generic:Conn_01x\d+$/.test(part.symbol))
+      assign(part, screenSocket(spec));
+  }
+  for (const role of spec.ph2Ports ?? []) {
+    if (audio[role].length !== 1) throw new Error("无法唯一定位 PH2.0 端子 " + role);
+    const part = design.parts.find(p => p.ref === audio[role][0].ref);
+    if (part?.symbol === "Connector_Generic:Conn_01x02" && !ph2Matches(part.footprint))
+      assign(part, ph2Footprints[0]);
+  }
+  return changed ? stringify(design, { lineWidth: 0 }) : yaml;
+}
+
+export const applyScreenSocket = applyConnectorFootprints;
+
 /** Validate the actual YAML, never accept substitutions from the normalization pass. */
-export function validateElectrical(yaml: string, requirement = "") {
+export function validateElectrical(yaml: string, requirement = "", ir?: RequirementIR,
+  report?: (value: AcceptanceReport) => void) {
   const design = decodeDesign(yaml);
   const parts = resolvedParts(design);
   const built = buildDesignYaml({ ...design, parts });
-  const profile = resolveModuleProfile(requirement || parts.map(p => p.symbol).join(" "), getEnabledSpecPartsSync())
+  const profile = resolveModuleProfile(ir?.interfaces.controller || requirement || parts.map(p => p.symbol).join(" "), getEnabledSpecPartsSync())
     ?? resolveModuleProfile(parts.map(p => p.symbol).join(" "));
   const errors = [...built.errors, ...built.substitutions, ...stripBoardErrors(requirement, design.board)];
   const lint = lintDesign(built, {
-    domain: detectDesignDomain(requirement + "\n" + yaml),
+    domain: ir?.domain ?? detectDesignDomain(requirement + "\n" + yaml),
     module3V3: module3V3IsWired(built, profile),
   });
   // 需求是实现验收的一部分：不仅检查基本电气规则，还要核对独立电源域、
   // 稳压器实际负载、单点接地声明、模组供电范围和功能引脚是否真正落地。
   // 直接交给预览的旧 YAML 也经过这一段，不能靠绕过需求生成阶段跳过语义检查。
   const requirementIssues = analyzeDesignRequirementImplementation(built, requirement, profile);
-  if (!built.errors.length && requirement) {
-    errors.push(...checkRequirementCoverage(built.parts, requirement, { keyOnExternalMcu: !!profile }).errors);
+  if (ir?.version === 2) {
+    const acceptance = evaluateAcceptance(ir, built);
+    if (ir.interfaces.ph2Ports?.length) {
+      const { audio } = inspectInterfaces(ir.interfaces, built.parts);
+      for (const role of ir.interfaces.ph2Ports) {
+        const refs = audio[role].map(p => p.ref);
+        const actual = design.parts.find(p => p.ref === refs[0])?.footprint;
+        const ok = refs.length === 1 && !!actual && ph2Matches(actual);
+        acceptance.checks.push({id:role + ".footprint", refs, status:ok ? "PASS" : "FAIL",
+          detail:ok ? "PH2.0 双针端子封装已核对" : "要求独立 PH2.0 双针端子，实际封装 " + (actual ?? "缺失")});
+      }
+    }
+    report?.(acceptance);
+    errors.push(...blockers(acceptance));
+  } else if (!built.errors.length && ir) {
+    errors.push(...inspectRequirement(ir, built));
+    if (ir.domain === "mains") errors.push(...checkDesignCoverage(built.parts, yaml, [], ir.domain));
+  }
+  if (!built.errors.length && (requirement || ir)) {
+    errors.push(...checkRequirementCoverage(built.parts, requirement, { keyOnExternalMcu: !!profile, button: ir?.facts.button }).errors);
     errors.push(...checkModulePeripheralConflicts(built.parts, profile));
+    const spec = ir?.interfaces ?? parseInterfaceRequirements(requirement);
+    const { errors: interfaceErrors, header } = inspectInterfaces(spec, built.parts);
+    errors.push(...interfaceErrors);
+    if (header && !socketMatches(design.parts.find(p => p.ref === header.ref)?.footprint ?? "", spec)) {
+      errors.push(header.ref + " 屏幕要求使用匹配针数及间距的排母封装，例如 " + screenSocket(spec));
+    }
   }
   errors.push(...lint.filter(i => i.severity === "error").map(i => i.message));
   errors.push(...requirementIssues.filter(i => i.severity === "error").map(i => i.message));
@@ -189,7 +272,7 @@ export function guardDraftRepair(before: DesignJson, after: DesignJson, problems
     // Existing devices with a topology diagnosis cannot be replaced to hide the defect.
     if ((part.libId ?? part.symbol) !== (proposed.libId ?? proposed.symbol) ||
         !isDeepStrictEqual(part.footprint, proposed.footprint)) return null;
-    if (related.some(f => f.code === "DRIVER_CONFLICT" || f.code === "USB_BACKFEED")) return null;
+    if (related.some(f => f.code === "DRIVER_CONFLICT" || f.code === "USB_BACKFEED" || f.code === "MODULE_OUTPUT_OVERLOAD")) return null;
     if (related.every(f => f.code === "SENSE_RESISTANCE")) {
       if (!isDeepStrictEqual(part.pins, proposed.pins) || !isDeepStrictEqual(part.nc, proposed.nc)) return null;
       continue;

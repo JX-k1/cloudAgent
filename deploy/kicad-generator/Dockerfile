@@ -21,7 +21,7 @@ RUN python3 -c "import sys; assert sys.version_info >= (3, 11), 'traceforge-pcb 
     && /opt/venv/bin/pip install --no-cache-dir --disable-pip-version-check -r /app/requirements.txt \
     && /opt/venv/bin/python /app/patch_traceforge.py
 
-COPY generate.py datasheet.py topology.py quality.py quality_score.py schematic_review.py placement.py layout_rules.py layout_search.py layout_trials.py layout_labels.py /app/
+COPY generate.py antenna.py datasheet.py topology.py quality.py quality_score.py schematic_review.py placement.py layout_rules.py layout_search.py layout_trials.py layout_labels.py /app/
 COPY design.yaml /app/design.yaml
 
 ENV PATH="/opt/venv/bin:${PATH}"

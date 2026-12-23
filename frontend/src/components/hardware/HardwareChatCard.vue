@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RequirementChecks from "./RequirementChecks.vue";
 import SchematicHint from "@/components/hardware/SchematicHint.vue";
 import HardwareQualityReport from "@/components/hardware/HardwareQualityReport.vue";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
@@ -343,6 +344,7 @@ onBeforeUnmount(() => {
     </p>
     <p v-else-if="job?.status === 'cancelled'" class="hw-chat-card-muted">已停止生成。</p>
 
+    <RequirementChecks v-if="job?.status === 'failed' && job.result?.acceptance" :report="job.result.acceptance" />
     <div
       v-if="failedArtifact && (failedArtifact.design || failedArtifact.issues)"
       class="hw-chat-card-attachment"

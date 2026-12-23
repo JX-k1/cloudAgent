@@ -426,10 +426,14 @@ export interface BriefCapabilityGap {
   severity: BriefGapSeverity;
 }
 
+export type RequirementVoiceMode = "offline" | "online" | "hybrid" | "not_voice";
+
 export interface RequirementBrief {
   id: string;
   status: RequirementBriefStatus;
   summary: string;
+  /** 语音需求的连接形态：offline / online / hybrid / not_voice（旧简报可能没有） */
+  voiceMode?: RequirementVoiceMode;
   goals: string[];
   constraints: string[];
   assumptions: string[];

@@ -331,5 +331,6 @@ DELETE FROM sf_task_links WHERE user_id = ? AND poll_state <> 'done';
 
 - 密钥：`sfp_`/ingress 不入库；`sfu_` 密文入库；日志与交互记录经 `redactSecrets` 处理。
 - 交接包目录（含 4 个 0600 文件）不进仓库、不进发布包、不进镜像。
-- 数据：交互日志含任务正文，保留期沿用 `INTERACTION_LOG_RETENTION_DAYS`（默认 7 天）；如平台数据治理条款更严格，按条款调小并告知用户。
+- 交互日志默认保留 1 天、最多 5,000 条。升级时检查部署环境中的 `INTERACTION_LOG_RETENTION_DAYS=1` 和 `INTERACTION_LOG_MAX_ROWS=5000`，旧值会覆盖默认值。服务启动时及每 20 分钟先清理过期记录，再清理超量记录，每批最多 500 条。两次清理之间可能短暂超量。
+- 成功 GET 请求按 10% 采样。出站日志只保存摘要，错误信息最多 300 字符，通知正文最多 200 字符。摘要可能包含敏感信息，需限制访问。
 - 审计：绑定开通/轮换/停用/强制终止均写日志（含操作者 `userId`），可对账平台审计。

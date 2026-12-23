@@ -8,6 +8,7 @@ import {
   briefSystemPrompt,
   chipContextLine,
   guardOnlineVoiceRecommendations,
+  normalizeBrief,
   type RequirementBrief,
 } from "../src/server/services/requirementBrief";
 
@@ -61,6 +62,27 @@ test("B站语音游戏不要求选主控，过滤模型误推的离线模组", (
   assert.deepEqual(brief.recommendations.map(item => item.name), ["在线语音识别"]);
   assert.deepEqual(brief.questions, []);
   assert.equal(brief.status, "awaiting_confirmation");
+});
+
+test("voiceMode 是结构化枚举：提示词要求填写，归一化只接受合法值", () => {
+  assert.match(BRIEF_SYSTEM_PROMPT, /voiceMode/);
+  assert.match(BRIEF_SYSTEM_PROMPT, /"offline"/);
+  assert.equal(normalizeBrief({ voiceMode: "offline" }).voiceMode, "offline");
+  assert.equal(normalizeBrief({ voiceMode: "OFFLINE" }).voiceMode, "offline");
+  assert.equal(normalizeBrief({ voiceMode: "bogus" }).voiceMode, undefined);
+});
+
+test("guardOnlineVoiceRecommendations 优先按结构化 voiceMode 判断", () => {
+  const brief = briefWithHardware();
+  brief.voiceMode = "offline";
+  brief.status = "clarifying";
+  brief.questions = [];
+  brief.recommendations = [
+    { kind: "module", name: "SU-63T", required: true, source: "ai", catalogId: null },
+  ];
+  guardOnlineVoiceRecommendations(brief, "网页语音控制");
+  // voiceMode=offline 覆盖文本里的「网页」误触发，不把推荐项删掉
+  assert.deepEqual(brief.recommendations.map((item) => item.name), ["SU-63T"]);
 });
 
 function briefWithHardware(): RequirementBrief {

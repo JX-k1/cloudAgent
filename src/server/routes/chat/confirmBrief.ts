@@ -295,7 +295,7 @@ export async function handleConfirmBrief(
         welcome: String(rawVoice.welcome ?? ""),
       };
       const capability = await getModuleCapability(softwareBranch.module.name);
-      const voiceErrors = validateVoicePreference(softwareBranch.module, capability, candidate);
+      const voiceErrors = validateVoicePreference(softwareBranch.module, capability, candidate, brief.softwareRequirement);
       if (voiceErrors.length) {
         await revertBrief();
         safeWrite(`data: ${JSON.stringify({ error: `语音配置有误：${voiceErrors.join("；")}` })}\n\n`);

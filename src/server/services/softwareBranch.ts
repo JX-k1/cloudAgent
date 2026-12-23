@@ -154,6 +154,18 @@ export async function resolveSoftwareBranch(input: {
   // 文档/协议说明类工作：交付物是文档，即使点名了模组也不该重新生成固件。
   // 例如「为已生成的 CI-03T 空调固件输出串口协议文档」——之前会被当成固件需求再生成一遍。
   const intent = softwareIntentText(input.brief);
+  // 新简报以需求阶段产出的结构化 voiceMode 为准；旧简报没有该字段时才回退到文本启发式。
+  const voiceMode = input.brief.voiceMode;
+  const onlineVoice =
+    voiceMode === "online" ||
+    voiceMode === "hybrid" ||
+    (voiceMode === undefined && isOnlineVoiceRequirement(intent));
+  const offlineVoice =
+    voiceMode === "offline"
+      ? true
+      : voiceMode === undefined
+        ? looksLikeOfflineVoiceRequirement(matchText)
+        : false;
   const docWork = looksLikeDocumentationWork(intent);
   // 完成澄清后 userMessage 只有选项答案，需同时核对简报中的控制器需求。
   const controller = hit && requestsVoiceController(intent);
@@ -179,7 +191,7 @@ export async function resolveSoftwareBranch(input: {
   const explicit = findModuleInText(input.brief.userMessage || "", modules);
   // 用户转做网页时，旧简报里的目标模组不能把网页任务派给固件生成器。
   const web = isWebVoiceContext(input.brief.userMessage || "");
-  if (web && !explicit && (isOnlineVoiceRequirement(intent) || /本地唤醒|大模型/.test(intent))) {
+  if (web && !explicit && (onlineVoice || /本地唤醒|大模型/.test(intent))) {
     return {
       branch: "remote", module: null, reason: "网页语音需求，交给软件执行器",
       libError: null, forced: false, unsupportedModules: [], notice: "",
@@ -194,10 +206,15 @@ export async function resolveSoftwareBranch(input: {
       notice: needsToyPeripheralSetup(intent) ? JL_TOY_SCOPE : "本次使用 JL-17T 生成离在线语音固件。",
     };
   }
-  if (isOnlineVoiceRequirement(intent) &&
+  if (onlineVoice &&
       !input.chipNames?.some(Boolean) && !explicit && !(exact && exact === jl)) {
     return {
-      branch: "remote", module: null, reason: "在线或网页语音需求，交给软件执行器",
+      branch: "remote",
+      module: null,
+      reason:
+        voiceMode === "online" || voiceMode === "hybrid"
+          ? `语音模式为 ${voiceMode}，交给软件执行器`
+          : "在线或网页语音需求，交给软件执行器",
       libError: null, forced: false, unsupportedModules: [], notice: "",
     };
   }
@@ -232,7 +249,7 @@ export async function resolveSoftwareBranch(input: {
     !unsupported.length &&
     !mentionsKnownModule({ text: matchText, chipNames: input.chipNames }) &&
     !mentionsOtherMcu(matchText) &&
-    looksLikeOfflineVoiceRequirement(matchText)
+    offlineVoice
   ) {
     const fallback = modules.find((item) => item.name === DEFAULT_VOICE_MODULE) ?? modules[0];
     return {

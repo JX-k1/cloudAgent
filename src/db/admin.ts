@@ -1,5 +1,6 @@
 import mysql from "mysql2/promise";
 import { getPool } from "./connection";
+import { ADMIN_HISTORY_START } from "./adminHistory";
 import type { UserSummary, ConversationSummary } from "../types";
 import { hashPassword } from "./users";
 import { clearUserAvatar } from "./userAvatars";
@@ -157,7 +158,7 @@ export async function getTaskStats(): Promise<{
        SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) as running,
        SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) as completed,
        SUM(CASE WHEN status IN ('failed', 'timeout') THEN 1 ELSE 0 END) as failed
-     FROM tasks`
+     FROM tasks WHERE created_at >= ${ADMIN_HISTORY_START}`
   ) as any;
   return {
     total: (rows.total as number) ?? 0,

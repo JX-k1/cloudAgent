@@ -1,4 +1,11 @@
+import { modelCapability } from "./requirement/capabilities";
+import { isBoardConnector } from "./connectors";
+import { INVENTORY_PROMPT, parseInventory, cleanSource, type BoardKind } from "./requirement/inventory";
+import { FACTS_PROMPT, reviewedRequirement, RequirementConflict, resolveRequirement, type RequirementIR } from "./requirement/ir";
+import { regulatorDrives } from "./electricalGraph";
 import { requestedAudioPhrases } from "./audioRequirements";
+import { parseInterfaceRequirements, isImportedMic, isMicLandingConnector } from "./interfaceRequirements";
+export { isMicNetName } from "./interfaceRequirements";
 import { isStripDesign } from "./stripRequirements";
 // 规划、覆盖检查与提示词（工具循环 P2 之外的共用部分）：
 //   ① 规划：模型把需求拆成功能块，只给「检索词 + 最少引脚数」
@@ -32,6 +39,7 @@ export const KICAD_PLAN_SYSTEM_PROMPT = [
   "你是硬件方案规划器。把用户需求拆成「需要具体器件才能落地的功能块」，并给出到 KiCad 官方库里检索的英文关键词。",
   "只输出一个 JSON 对象，不要 Markdown、不要解释：",
   '{"blocks":[{"block":"display","need":"0.96 寸 I2C OLED","query":"OLED","minPins":4}]}',
+  FACTS_PROMPT,
   "规则：",
   "- 只拆需要真实器件的功能块：主控/MCU、屏幕、麦克风/音频、传感器、舵机/电机、电源与电池充电、对外接口、人机交互等；",
   "- 电阻/电容/LED/按键/排针/测试点/电池本体/电池座这类通用件不要拆成功能块，生成阶段会按需补；",
@@ -61,25 +69,58 @@ export async function planFunctionalBlocks(
   onUsage?: (call: HardwareTokenCall) => void,
   moduleProfile?: ModulePeripheralProfile | null,
   preferredModel?: string,
-): Promise<{ blocks: FunctionalBlock[]; model: string; usage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } }> {
-  const { modelName } = designModel(preferredModel);
+  deps = { invoke: invokeHardwareModel, resolveModel: designModel },
+): Promise<{ ir: RequirementIR; blocks: FunctionalBlock[]; model: string; usage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } }> {
+  const { modelName } = deps.resolveModel(preferredModel);
   // 模组内部已集成的功能不要再拆成功能块（否则工具循环会被迫去检索一颗重复的麦克风/功放）
   const planSystem = [KICAD_PLAN_SYSTEM_PROMPT, ...renderModuleGuidance(moduleProfile)]
     .filter(Boolean)
     .join("\n\n");
-  const result = await invokeHardwareModel(
-    config,
-    [new SystemMessage(planSystem), new HumanMessage(`用户需求：\n${requirement}`)],
-    {
-      temperature: 0,
-      maxTokens: 1500,
-      modelCandidates: [modelName],
-      modelLabel: "kicad_plan",
-      signal,
-      onUsage,
-    },
-  );
-  const raw = String(result.content ?? "");
+  let reason = "";
+  const usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+  let plan: ReturnType<typeof parsePlan> | undefined;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await deps.invoke(
+      config,
+      [new SystemMessage(planSystem), new HumanMessage(`用户需求：\n${requirement}` + reason)],
+      { temperature: 0, maxTokens: 3000, modelCandidates: [modelName],
+        modelLabel: "kicad_plan", signal, onUsage },
+    );
+    usage.inputTokens += result.usage.inputTokens ?? 0;
+    usage.outputTokens += result.usage.outputTokens ?? 0;
+    usage.totalTokens += result.usage.totalTokens ?? 0;
+    try {
+      plan = parsePlan(result.content, requirement, moduleProfile);
+      break;
+    } catch (error) {
+      if (attempt || error instanceof RequirementConflict) throw error;
+      reason = "\n上次规划无效，请重读原文并返回完整 JSON。不得猜测以消除冲突。诊断：" + String(error).slice(0, 500);
+    }
+  }
+  if (!plan) throw new Error("硬件规划失败");
+  // Blind pass: neither the draft nor module guidance is visible to the reviewer.
+  reason = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await deps.invoke(config, [
+      new SystemMessage(INVENTORY_PROMPT),
+      new HumanMessage(JSON.stringify({ requirement: cleanSource(requirement), formatError: reason })),
+    ], { temperature: 0, maxTokens: 3200, modelCandidates: [modelName],
+      modelLabel: "kicad_requirement_review", signal, onUsage });
+    usage.inputTokens += result.usage.inputTokens ?? 0;
+    usage.outputTokens += result.usage.outputTokens ?? 0;
+    usage.totalTokens += result.usage.totalTokens ?? 0;
+    try {
+      const inventory = parseInventory(result.content, requirement);
+      return { ...plan, ir: reviewedRequirement(plan.ir, inventory), model: modelName, usage };
+    } catch (error) {
+      if (error instanceof RequirementConflict) throw error;
+      reason = String(error).slice(0, 500);
+    }
+  }
+  throw new Error("需求独立复核格式无效，未开始选型：" + reason);
+}
+
+export function parsePlan(raw: string, requirement: string, profile?: ModulePeripheralProfile | null) {
   const start = raw.indexOf("{");
   const end = raw.lastIndexOf("}");
   if (start < 0 || end <= start) throw new Error("方案规划未返回 JSON");
@@ -89,6 +130,7 @@ export async function planFunctionalBlocks(
   } catch (err) {
     throw new Error(`方案规划 JSON 解析失败：${err instanceof Error ? err.message : err}`);
   }
+  const ir = resolveRequirement(asRecord(parsed).facts, requirement, profile);
   const items = Array.isArray(asRecord(parsed).blocks) ? (asRecord(parsed).blocks as unknown[]) : [];
   const blocks: FunctionalBlock[] = [];
   for (const item of items.slice(0, MAX_BLOCKS)) {
@@ -102,8 +144,8 @@ export async function planFunctionalBlocks(
       minPins: Math.max(0, Number(entry.minPins) || 0),
     });
   }
-  if (!blocks.length) throw new Error("方案规划没有给出任何功能块");
-  return { blocks, model: result.model, usage: result.usage };
+  if (!blocks.length && !ir.interfaces.controller) throw new Error("方案规划没有给出任何功能块");
+  return { blocks, ir };
 }
 
 /** 需求里的功能块关键词 → 必须覆盖的器件类别（板级常识，不随器件增加） */
@@ -123,27 +165,6 @@ export function isEcmRequirement(text: string): boolean {
   return /ECM|驻极体|电容咪|condenser|electret/i.test(String(text ?? ""));
 }
 
-/**
- * 麦克风相关网络名：MIC+ / MIC_P / MIC_BIAS / M1± / M2± / 咪头…
- * 用于判断「2P 咪头座」是不是真的接在模组的麦克风脚上（而不是随便一颗 2P 排针）。
- */
-export function isMicNetName(net: string): boolean {
-  const value = String(net ?? "").trim();
-  if (!value) return false;
-  return /mic|咪/i.test(value) || /^m\d*[+-]$/i.test(value);
-}
-
-/** 2P 咪头座：连接器且至少有一脚落在 MIC±/M±/MIC_BIAS 这类网络上 */
-function isMicLandingConnector(part: {
-  libId: string;
-  pins?: Array<{ net: string }>;
-}): boolean {
-  if (!/^(Connector:|Connector_Generic:|TerminalBlock)/.test(part.libId)) return false;
-  const pins = Array.isArray(part.pins) ? part.pins : [];
-  if (pins.length < 2) return false;
-  return pins.some((pin) => isMicNetName(pin.net));
-}
-
 /** 规划结果可能漏掉需求里明确提到的功能块，用关键词补齐（只补类别，不指定器件） */
 export function augmentBlocks(
   blocks: FunctionalBlock[],
@@ -151,11 +172,18 @@ export function augmentBlocks(
   moduleProfile?: ModulePeripheralProfile | null,
   /** 功能块被收敛（例如咪头/喇叭改走端子）时给用户看的日志 */
   onChange?: (line: string) => void,
+  interfaces = parseInterfaceRequirements(requirement),
+  ir?: RequirementIR,
 ): FunctionalBlock[] {
   const text = String(requirement ?? "");
   const existing = new Set(blocks.map((block) => block.block.toLowerCase()));
   const result = [...blocks];
-  for (const hint of BLOCK_HINTS) {
+  if (ir && interfaces.microphone !== "unspecified" && !blocks.some(b => /microphone|麦克风|咪头|语音输入/i.test(b.block))) {
+    const digital = interfaces.microphone === "digital";
+    result.unshift({ block: "microphone", need: digital ? "数字麦克风" : "驻极体咪头 ECM",
+      query: digital ? "MEMS microphone" : "electret microphone", minPins: digital ? 4 : 2 });
+  }
+  for (const hint of ir ? [] : BLOCK_HINTS) {
     if (hint.block.block === "microphone") {
       if (blocks.some(({ block }) => /语音输入|咪头|麦克风|microphone/i.test(block))) continue;
       if (!requestedAudioPhrases(text).some((phrase) => hint.test.test(phrase))) continue;
@@ -173,7 +201,25 @@ export function augmentBlocks(
   }
   // 模组已集成的麦克风/功放不要去检索：直接去掉对应功能块；外接 ECM 时改写成 ECM 直连，
   // 咪头走端子外接时改写成 2P 端子（都不应该再逼模型找一颗麦克风器件）
-  const adapted = adaptBlocksForModule(result, moduleProfile, text);
+  const size = interfaces.display?.size;
+  if (size) {
+    const header = {
+      block: "screen_header", need: size + "P 排母插接成品屏幕，按需求连接电源、地和显示信号",
+      query: "Conn_01x" + String(size).padStart(2, "0"), minPins: size,
+    };
+    const other = result.filter(b => !/display|屏幕|显示屏|lcd|oled|screen_header/i.test(b.block));
+    result.splice(0, result.length, header, ...other);
+  }
+  const adapted = adaptBlocksForModule(result, moduleProfile, text, ir?.interfaces);
+  if (ir && interfaces.controller) {
+    const id = interfaces.controller;
+    // 规划器有时只返回外围器件。指定主控必须保留在检索清单首位。
+    const normalized = (s: string) => s.toUpperCase().replace(/[-_ ]/g, "");
+    const other = adapted.blocks.filter(b =>
+      normalized(b.query) !== normalized(id) && !["main", "mcu", "controller", "主控", "主控模组"].includes(b.block.toLowerCase()));
+    const query = modelCapability(id)?.symbol.split(":")[1] ?? id;
+    adapted.blocks = [{ block: "controller", need: "指定主控 " + id, query, minPins: 8 }, ...other];
+  }
   for (const line of adapted.changes) {
     try {
       onChange?.(line);
@@ -183,6 +229,15 @@ export function augmentBlocks(
   }
   if (isStripDesign(text) && !/舵机|伺服|servo/i.test(text)) {
     adapted.blocks = adapted.blocks.filter(b => !/舵机|伺服|servo/i.test([b.block, b.need, b.query].join(" ")));
+  }
+  if (ir) {
+    const seen = new Set<string>();
+    adapted.blocks = adapted.blocks.filter(b => {
+      if (b.block !== "microphone connector" && b.block !== "speaker connector") return true;
+      if (seen.has(b.block)) return false;
+      seen.add(b.block);
+      return true;
+    });
   }
   return adapted.blocks.slice(0, 10);
 }
@@ -207,7 +262,9 @@ export function checkDesignCoverage(
      * 也是驻极体 ECM 的合法落地点——模组资料就写着「ECM 咪头（或 2P 咪头座）」。
      * 需求明确要求板载咪头时置 false，必须真的放一颗带封装的 ECM 器件。
      */
+    kind?: BoardKind;
     allowMicConnector?: boolean;
+    externalMicChecked?: boolean;
   } = {},
 ): string[] {
   const errors: string[] = [];
@@ -228,7 +285,7 @@ export function checkDesignCoverage(
   // 一颗真正接在 MIC±/GND 上的 2P 连接器就算覆盖——上一版只认 huaqiu_* 器件，把修复轮补的
   // 「MIC_P + GND」2P 咪头座判成不合格，整轮白白失败。
   const micBlock = blocks.find((block) => /microphone|语音输入|麦克风|咪头/i.test(block.block));
-  if (micBlock) {
+  if (micBlock && !options.externalMicChecked) {
     const micText = `${micBlock.block} ${micBlock.need} ${micBlock.query}`;
     const ecm = isEcmRequirement(micText);
     const viaTerminal = /端子|排针|排母|插座|连接器|connector|terminal|header/i.test(micText);
@@ -237,11 +294,8 @@ export function checkDesignCoverage(
       ecm && allowMicConnector && parts.some((part) => isMicLandingConnector(part));
     const covered =
       micConnector ||
-      libIds.some((libId) =>
-        (viaTerminal && /^(Connector:|Connector_Generic:|TerminalBlock)/.test(libId)) ||
-        /^Sensor_Audio:/.test(libId) ||
-        (ecm && /^huaqiu_/.test(libId)),
-      );
+      (viaTerminal ? parts.some(isMicLandingConnector)
+        : ecm ? parts.some(isImportedMic) : has(/^Sensor_Audio:/));
     if (!covered) {
       errors.push(
         viaTerminal
@@ -268,30 +322,26 @@ export function checkDesignCoverage(
 
   if (domain === "mains") {
     // 市电板：安规件是硬性要求，缺了不能出板；但绝不能要求 USB-C/电池
-    if (!has(/^(Connector:Screw_Terminal|Connector:Conn_01x0|TerminalBlock)/)) {
-      errors.push("市电输入没有对外端子：必须用 Connector:Screw_Terminal_01x03（L/N/PE）落地");
+    if (!parts.some(p => isBoardConnector(p) && !/USB/i.test(p.libId) && (p.pins?.length ?? 2) >= 2)) {
+      errors.push("市电回路缺少实际输入端子");
     }
     if (!has(/^Device:(Fuse|Polyfuse)/)) {
       errors.push("没有输入保险丝（Device:Fuse）：市电输入侧必须有保险丝");
     }
-    if (!has(/^(Isolator:|Device:Transformer|Transformer)/)) {
+    const relay = options.kind === "mains_switch" && has(/^Relay:/);
+    if (!relay && !has(/^(Isolator:|Device:Transformer|Transformer)/)) {
       errors.push("没有隔离器件：初-次级之间必须靠变压器（Device:Transformer_1P_SS）或光耦（Isolator:*）跨越");
     }
     return errors;
   }
 
-  const regulatorOn3V3 = parts.some(
-    (part) =>
-      /^Regulator_/.test(part.libId) &&
-      Array.isArray(part.pins) &&
-      part.pins.some((pin) => pin.net === "+3V3"),
-  );
+  const regulatorOn3V3 = regulatorDrives(parts, "+3V3");
   if (yaml.includes('"+3V3"') && !regulatorOn3V3 && !module3V3) {
     errors.push("用了 +3V3 但没有稳压器（Regulator_*）输出到该网络，ERC 会报 power_pin_not_driven");
   }
   // 低压板要有人给 +5V/VCC 供电：端子/排针/端子台/USB/电池/电源管理都算，
   // 不再硬性要求 USB-C（需求写“5VDC 经 2P 端子输入”时必须允许 Conn_01x02）。
-  if (!has(/^(Connector:|Connector_Generic:|TerminalBlock|Power_Management:|Battery_Management:)/)) {
+  if (!parts.some(isBoardConnector) && !has(/^(Power_Management:|Battery_Management:)/)) {
     errors.push(
       "没有电源输入连接器（2P 端子/排针 Connector_Generic:Conn_01x02 等）或电池/电源管理器件，+5V/VCC 无人供电",
     );
@@ -307,11 +357,17 @@ export function checkDesignCoverage(
 export function checkRequirementCoverage(
   parts: Array<{ ref: string; libId: string }>,
   requirement: string,
-  options: { keyOnExternalMcu?: boolean } = {},
+  options: { keyOnExternalMcu?: boolean; button?: RequirementIR["facts"]["button"] } = {},
 ): { errors: string[]; notes: string[] } {
   const text = String(requirement ?? "");
   const errors: string[] = [];
   const notes: string[] = [];
+  if (options.button) {
+    const installed = parts.some(p => p.libId.startsWith("Switch:SW_Push"));
+    if (options.button === "required" && !installed) errors.push("本板缺少指定的实体按键");
+    if (options.button === "forbidden" && installed) errors.push("需求禁止板载按键");
+    return { errors, notes };
+  }
   const wantsButton = /(按键|按钮|复位|配网|BOOT\s*键|\bbutton\b|\breset\b)/i.test(text);
   const noButton = /(?:(?:不放|不要|无需|不需要|不设|不设计|不配置|不布置|不含|不提供|不带|禁止|取消)[^。；;\n]{0,12}(?:按键|按钮|button|开关)|(?:无|没有)\s*(?:任何)?\s*(?:板载)?(?:按键|按钮|button))/i.test(text);
   if (wantsButton && !noButton && !parts.some((part) => /^Switch:/.test(part.libId))) {
