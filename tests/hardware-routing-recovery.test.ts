@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { afterEach, beforeEach } from "node:test";
-import { autoGenerateKicad, type KicadAttempt } from "../src/hardware/kicadAuto";
+import { autoGenerateKicad, isReviewDraft, type KicadAttempt } from "../src/hardware/kicadAuto";
 import {
   CommandTimeoutError, PatchRejectedError, RoutingTimeoutError, type KicadPreviewResult,
 } from "../src/hardware/kicadPreview";
@@ -73,6 +73,21 @@ test("最佳预览随布线改善更新，成功后不再标记诊断", async ()
   const result = await run;
   assert.equal(result.ok,true);
   assert.deepEqual(checkpoints,[[1,"base"],[2,"better"],[3,undefined]]);
+});
+
+test("#97 待核实与待确认均保留具体原因，工程错误不可作为待确认草稿", async () => {
+  const pending = candidate("led", 0);
+  pending.ok = false;
+  pending.pendingReview = true;
+  pending.quality!.status = "review";
+  pending.warnings = ["仅供诊断，禁止投板", "待核实，禁止投板：白光 LED 正向压降未知", "待确认电阻功率"];
+  const { run, strategies } = replay([pending]);
+  const result = await run;
+  assert.equal(isReviewDraft(result.preview), true);
+  assert.equal(result.warning, pending.warnings.slice(1).join("；"));
+  assert.deepEqual(strategies, ["initial"]);
+  assert.equal(isReviewDraft({ ...pending, metrics: { ...pending.metrics, drcErrors: 1 } }), false);
+  assert.equal(isReviewDraft({ ...pending, pendingReview: false }), false);
 });
 
 test("#79 电气检查通过但电池规格待核实，保留预览并停止重布线", async () => {

@@ -169,6 +169,8 @@ export {
   getPublicPlatformSettings,
   updatePlatformIdentity,
   updatePlatformLogo,
+  updatePlatformScope,
+  updatePlatformStarterIdeas,
 } from "./platformSettings";
 export type {
   PlatformSettingsRow,

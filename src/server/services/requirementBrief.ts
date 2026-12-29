@@ -104,6 +104,8 @@ export interface RequirementBrief {
   softwareRequirement?: string;
   /** 模型在需求简报阶段判定的语音连接形态，用户确认后作为软件分支依据 */
   voiceMode?: RequirementVoiceMode;
+  /** 是否必须由模组直接通过 PWM 恢复上次亮度。旧简报可能未填写。 */
+  pwmBrightnessMemory?: "required" | "not_required";
   goals: string[];
   constraints: string[];
   assumptions: string[];
@@ -144,6 +146,7 @@ const BRIEF_SYSTEM_PROMPT_BASE = `你是一个软硬件产品需求分析师。�
   "hardwareRequirement": "只描述硬件范围的需求（电路功能、板框与层数、供电、对外接口、器件选型、工艺；按键/指示灯只有用户明确要求时才写）；没有硬件内容时给空字符串",
   "softwareRequirement": "只描述软件范围的需求（要实现的功能与流程、界面、数据与存储、对外接口与协议、固件行为、部署运行环境）；没有软件内容时给空字符串",
   "voiceMode": "offline | online | hybrid | not_voice",
+  "pwmBrightnessMemory": "required | not_required",
   "goals": ["目标1", "目标2"],
   "constraints": ["约束1", "约束2"],
   "assumptions": ["已做出的假设1"],
@@ -217,6 +220,7 @@ const BRIEF_SYSTEM_PROMPT_BASE = `你是一个软硬件产品需求分析师。�
    - 需要模拟咪头且未指定实现时，默认写成外接咪头 + 板上 2P 咪头座，不默认使用驻极体。尊重明确的板载、数字麦或模组自带方案，不重复添加。
    - 使用开发板底板时确认具体版本、排针图、排距和取电轨。屏幕需明确连接器、针序、背光供电，若有经核实的具体模块资料则直接沿用，缺关键参数时在 questions 中集中询问，禁止猜测。
 17. softwareRequirement 只写交给软件执行器的内容：要实现的功能与业务流程、界面/页面与交互、数据与存储、对外接口与协议、固件行为（驱动什么外设、用什么引脚与通信协议）、部署与运行环境。禁止写电路设计、PCB、原理图、器件选型、BOM、板框、层数、供电/电源设计、封装、结构件、打样与制造文件；产品没有软件内容时给空字符串。如果产品范围是「仅软件」，softwareRequirement 就是完整需求，按上面的范围写全。这段文字会直接作为软件任务的输入，硬件内容写进来会让执行器跑偏。
+   - 每次生成和更新都填写 pwmBrightnessMemory。仅当用户明确要求模组直接通过 PWM 恢复上次亮度时填 "required"。固定档位、普通调光、明确排除记忆、接受改用固定档位、由外部控制器记忆或无关需求均填 "not_required"。依据用户最新确认的意图判断，能力限制说明不代表用户要求该功能。
    - 离线语音模组使用产品版本 JSON 时，PWM 占空比只能设固定整数或按固定步长增减。用户仅要求开关和调光时，开灯用固定档位，关灯输出 0，未指定的档位和步长列入 assumptions。不要自行添加恢复上次亮度、掉电记忆等功能，更新旧简报时也要核对用户原话。用户明确要求记忆时保留原需求，说明直接 PWM 配置无法绑定变量，在 questions 中确认是否接受固定开灯档位，不得擅自替换或承诺支持。
 18. hardwareRequirement 只能写用户**说过**的东西：用户没提按键/按钮/复位键，就不要写「按键」「轻触按键」「复位/强制关断按键」；没提指示灯，就不要写「电源指示灯/状态 LED」；没提喇叭、蜂鸣器、传感器、屏幕同理。允许的补全只有参数级细化（电压、电流、尺寸、板框、封装、工艺、器件等级），不能新增功能块或交互件。写完逐条自查：这句话在用户输入里有没有原话依据？没有就删掉。`;
 
@@ -364,6 +368,10 @@ function cleanText(value: unknown, max: number): string {
 }
 
 const VOICE_MODES: RequirementVoiceMode[] = ["offline", "online", "hybrid", "not_voice"];
+
+function cleanPwmMemory(value: unknown): RequirementBrief["pwmBrightnessMemory"] {
+  return value === "required" || value === "not_required" ? value : undefined;
+}
 
 /** 只接受明确枚举；缺失/非法返回 undefined，让旧简报继续走兼容的文本启发式 */
 function cleanVoiceMode(value: unknown): RequirementVoiceMode | undefined {
@@ -731,6 +739,7 @@ function previousBriefText(previous: RequirementBrief): string {
     hardwareRequirement: previous.hardwareRequirement ?? "",
     softwareRequirement: previous.softwareRequirement ?? "",
     voiceMode: previous.voiceMode,
+    pwmBrightnessMemory: previous.pwmBrightnessMemory,
     goals: previous.goals,
     constraints: previous.constraints,
     assumptions: previous.assumptions,
@@ -927,6 +936,7 @@ export async function buildRequirementBrief(
         800,
       ),
       voiceMode: cleanVoiceMode(json.voiceMode),
+      pwmBrightnessMemory: cleanPwmMemory(json.pwmBrightnessMemory) ?? input.previous?.pwmBrightnessMemory,
       goals: cleanList(json.goals, 8, 200),
       constraints: cleanList(json.constraints, 8, 4000),
       assumptions: cleanList(json.assumptions, 8, 200),
@@ -976,6 +986,7 @@ export function normalizeBrief(raw: any): RequirementBrief {
       800,
     ),
     voiceMode: cleanVoiceMode(raw?.voiceMode ?? raw?.voice_mode),
+    pwmBrightnessMemory: cleanPwmMemory(raw?.pwmBrightnessMemory ?? raw?.pwm_brightness_memory),
     goals: cleanList(raw?.goals, 8, 200),
     constraints: cleanList(raw?.constraints, 8, 4000),
     assumptions: cleanList(raw?.assumptions, 8, 200),

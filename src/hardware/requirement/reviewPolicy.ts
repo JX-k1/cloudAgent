@@ -190,7 +190,13 @@ function isPendingElectricalRating(issue: string) {
   const text = issue.replace(/\s/g, "").replace(/。$/, "");
   if (!text) return false;
   if (/(?:冲突|超限|超过|大于|小于|低于|高于|不足|过压|欠压|反接|短路|烧毁|过流|过热|不匹配|无法满足|无法实现)/.test(text)) return false;
-  if (/(?:缺少|未提供|未指定|未说明)[^，,；;]{0,12}(?:接口|连接器|端子|引脚|焊盘|针序|拓扑|路径|方案|型号|功能|协议|总线|屏幕|按键|指示灯|保护电路|充电管理)/.test(text)) return false;
+  // Only accept isolated component values. Never infer a rating for production.
+  const field = text.replace(/^(?:未给出|未提供|未指定|未说明|缺少)|(?:未给出|未提供|未指定|未说明|未知|待核实|待确认|需确认)$/g, "");
+  const values = field.replace(/^(?:白光LED|LED|指示灯|发光二极管|限流电阻|电阻|电容|去耦电容|滤波电容|上拉电阻|下拉电阻)的?/i, "");
+  if (field !== text && values !== field) {
+    if (values.split(/[、和及与]/).every(v => /^(?:正向压降|正向电压|工作电流|额定电流|串并联数量|阻值|容值|耐压|精度|功率)$/.test(v))) return true;
+  }
+  if (/(?:接口|连接器|端子|引脚|焊盘|针序|拓扑|路径|方案|型号|功能|协议|总线|屏幕|按键|指示灯|保护电路|充电管理)/.test(text)) return false;
   return /(?:未给出|未指定|未说明|缺少|未知|待核实|待确认|需确认|无法确定)/.test(text) &&
     /(?:电流|电压|容量|功率|温度|额定|输出能力|放电能力|充电电流|堵转|启动|浪涌|功耗|续航)/.test(text);
 }

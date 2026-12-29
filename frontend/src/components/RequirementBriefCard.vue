@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import type { BriefHardwareState } from "@/utils/hardwareJob";
 import type {
   RequirementBrief,
   RequirementBriefAnswer,
@@ -10,6 +11,7 @@ const props = defineProps<{
   brief: RequirementBrief;
   busy?: boolean;
   hardwareBusy?: boolean;
+  hardwareStatus?: BriefHardwareState["status"];
   /** 用户已点击“确认并开始”，后端状态回写前先锁定操作 */
   locked?: boolean;
   /** 管理后台是否允许在对话里生成硬件；false 时卡片只按软件范围展示 */
@@ -425,7 +427,13 @@ function recommendationKindLabel(kind: string): string {
             </span>
           </template>
           <template v-else-if="brief.status === 'confirmed'">
-            <span v-if="brief.hardwareConfirmedFirst && !hardwareOnly" class="brief-hint">
+            <span v-if="hardwareStatus === 'ready'" class="brief-hint">
+              硬件设计已生成，可查看原理图和 PCB。
+            </span>
+            <span v-else-if="hardwareStatus === 'running'" class="brief-hint">硬件设计生成中，可在下方卡片查看进度。</span>
+            <span v-else-if="hardwareStatus === 'draft'" class="brief-hint">硬件草稿已生成，仍有需求待确认。</span>
+            <span v-else-if="hardwareStatus === 'failed'" class="brief-hint">硬件设计生成失败，请查看下方卡片中的原因。</span>
+            <span v-else-if="brief.hardwareConfirmedFirst && !hardwareOnly" class="brief-hint">
               已确认硬件设计，软件任务尚未启动。
             </span>
             <span v-else-if="hardwareOnly" class="brief-hint">
@@ -495,10 +503,14 @@ function recommendationKindLabel(kind: string): string {
             v-if="hasHardware"
             class="brief-btn brief-btn-primary"
             type="button"
-            :disabled="hardwareBusy"
+            :disabled="hardwareStatus === 'running' || (hardwareBusy && hardwareStatus !== 'ready' && hardwareStatus !== 'draft')"
             @click="emit('design')"
           >
-            {{ hardwareOnly || brief.hardwareConfirmedFirst ? "继续硬件设计" : "开始硬件设计" }}
+            {{ hardwareStatus === "ready" ? "查看硬件设计" :
+               hardwareStatus === "running" ? "硬件设计生成中…" :
+               hardwareStatus === "draft" ? "查看硬件草稿" :
+               hardwareStatus === "failed" ? "重试硬件设计" :
+               hardwareOnly || brief.hardwareConfirmedFirst ? "继续硬件设计" : "开始硬件设计" }}
           </button>
         </div>
       </footer>

@@ -8,7 +8,7 @@ import { RequirementConflict, type RequirementIR } from "./requirement/ir";
 import { promptHash } from "./promptSnapshot";
 import type { AppConfig } from "../types";
 import { logger } from "../logger";
-import { autoGenerateKicad, type KicadAttempt, type KicadAutoResult } from "./kicadAuto";
+import { autoGenerateKicad, isReviewDraft, type KicadAttempt, type KicadAutoResult } from "./kicadAuto";
 import { isHardwareCancelled } from "./cancellation";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { readDesignContext, publishDesignUpdate } from "./designContext";
@@ -322,6 +322,7 @@ async function processJob(config: AppConfig, job: HardwareJobRow, lease: AbortSi
   const usage = meter.snapshot() ?? kicadTokenUsage(result.usage, result.model);
   // 诊断预览可以展示，工程通过率只统计通过全部检查的结果。
   const degraded = Boolean(result.degraded && result.preview);
+  const pendingReview = degraded && isReviewDraft(result.preview);
   const passed = Boolean(result.ok && result.preview?.ok && !degraded);
   const errorText = result.error || "KiCad 生成未通过工程检查";
   const logKind = result.attempts.length > 1 ? "repair" : "generate";
@@ -338,7 +339,7 @@ async function processJob(config: AppConfig, job: HardwareJobRow, lease: AbortSi
 
   // 工作台「生成预览」：只产出 preview，等用户点「保存版本」再落成设计版本。
   // 任务行本身就是生成状态的持久化载体，切页面回来还能接着看进度。
-  if (job.kind === "preview") {
+  if (job.kind === "preview" || pendingReview) {
     if ((!passed && !degraded) || !result.preview) {
       await failResult();
       return;
@@ -352,7 +353,7 @@ async function processJob(config: AppConfig, job: HardwareJobRow, lease: AbortSi
     }
     await appendHardwareJobLog(
       job.id,
-      `预览生成完成（${Math.round(durationMs / 1000)}s）：${built.metrics.parts} 器件 · 板框 ${built.metrics.board.width}×${built.metrics.board.height}`,
+      `${pendingReview ? "草稿已生成，需求待确认" : "预览生成完成"}（${Math.round(durationMs / 1000)}s）：${built.metrics.parts} 器件 · 板框 ${built.metrics.board.width}×${built.metrics.board.height}`,
     );
     await logKicadGeneration({
       userId: job.user_id,
@@ -373,6 +374,7 @@ async function processJob(config: AppConfig, job: HardwareJobRow, lease: AbortSi
         durationMs,
         attempts: result.attempts,
         metrics: built.metrics,
+        ...(pendingReview ? { pendingReview: true } : {}),
         ...(degraded ? { degraded: true, warning: result.warning ?? null } : {}),
       }),
     });

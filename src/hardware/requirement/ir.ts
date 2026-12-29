@@ -124,6 +124,7 @@ export type RequirementIR = Readonly<{
 export const FACTS_PROMPT = [
   "同一个 JSON 的顶层必须有 blocks 和 facts。只提取用户对本 PCB 的事实，忽略范围说明、模组资料中的示例及软件功能。禁止自行输出设计域。不要杜撰参数。",
   citationPrompt,
+  'facts.controller 必须是单个字符串或 null。若 controllerOptions 中有对应型号，填写其编号，例如 "controller":"@1"。否则只填原文型号，保留订货后缀，不带器件描述、引脚数或封装。不要填对象、数组或数字。',
   "conflicts 仅列无法同时满足的明确要求，逐项指出相互矛盾的两条原文依据。缺少选型细节不代表冲突，未提供的参数保持未指定，关键参数缺失由独立复核列出。无矛盾时 conflicts 必须为 []。",
   'facts 格式（所有顶层键必填）：{"dedicated":{},"power":{"inputs":[{"source":"dc","voltage":5,"evidence":"@1"}],"mains":"none","switchesMains":false,"evidence":["@1"]},"board":{},"controller":null,"microphone":null,"button":"unspecified","portCounts":[],"regulatedVoltages":[],"controlOutput":null,"powerPaths":[],"ph2Ports":[],"speaker2P":false,"uart4P":false,"programming":null,"display":null,"conflicts":[]}',
   "字段名必须与下面的 schema 一致：" + FACTS_FIELDS + "。不得新增未列出的字段。",

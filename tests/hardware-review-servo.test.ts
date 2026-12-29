@@ -42,6 +42,21 @@ const inventory = {
   unresolved,
 } as unknown as Inventory;
 
+test("#97 低压普通器件缺参数可以出草稿，严格模式、拓扑问题及已知超限仍拦截", () => {
+  const missing = ["白光 LED 的串并联数量、正向压降和额定电流未给出，无法确定限流电阻阻值、功率及 MOSFET 电流规格。",
+    "未给出限流电阻阻值", "去耦电容容值待确认", "LED 正向压降未提供", "指示灯的正向压降及工作电流未知"];
+  const usb = { ...inventory, powerDomains: inventory.powerDomains.slice(0, 1), unresolved: missing };
+  for (const mode of ["standard", "relaxed"] as const) {
+    const draft = applyReviewPolicy(usb, mode, [], "USB 5V 供电，白光 LED");
+    assert.deepEqual(draft.inventory.unresolved, []);
+    assert.equal(draft.notes.length, missing.length);
+    assert.equal(allowProduction(true, { mode, ...draft }), false);
+  }
+  assert.deepEqual(applyReviewPolicy(usb, "strict", [], "").inventory.unresolved, missing);
+  const blockers = ["LED 电流未知且缺少保护电路", "未给出电流，供电电压超过额定值", "LED 电流未知且缺少接口", "缺少指示灯，电流未知"];
+  assert.deepEqual(applyReviewPolicy({ ...usb, unresolved: blockers }, "standard", [], "").inventory.unresolved, blockers);
+});
+
 test("#86 缺失舵机与单节锂电额定值在标准模式只降级为诊断预览", () => {
   const standard = applyReviewPolicy(inventory, "standard", [], source);
   assert.equal(standard.diagnosticOnly, true);

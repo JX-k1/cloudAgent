@@ -1,12 +1,29 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  briefHardwareState,
   formatLogTime,
   isJobRunning,
   jobTimestamp,
   mergeJobLogs,
   shouldRestorePreviewJob,
 } from "../frontend/src/utils/hardwareJob";
+
+test("需求简报按来源绑定硬件项目，区分生成中、正式版本、草稿和失败", () => {
+  const state = (status: string, currentDesignId: number | null, pendingReview = false, sourceBriefId: string | null = "brief-a") =>
+    briefHardwareState({
+      project: { id: 67, productId: 119, currentDesignId, sourceBriefId },
+      job: { status, result: { pendingReview, degraded: pendingReview, previewId: "draft" } },
+      design: null,
+    } as Parameters<typeof briefHardwareState>[0]);
+  assert.deepEqual(state("succeeded", 89), { briefId: "brief-a", projectId: 67, productId: 119, status: "ready" });
+  assert.equal(state("running", 89)?.status, "running");
+  assert.equal(state("queued", null)?.status, "running");
+  assert.equal(state("succeeded", null, true)?.status, "draft");
+  assert.equal(state("failed", null)?.status, "failed");
+  assert.equal(state("failed", 89)?.status, "ready");
+  assert.equal(state("succeeded", 89, false, null), null);
+});
 
 const RUNNING = { id: 1, status: "running", updatedAt: "2026-12-01 09:10:00" };
 const QUEUED = { id: 2, status: "queued", updatedAt: "2026-12-01 09:10:00" };

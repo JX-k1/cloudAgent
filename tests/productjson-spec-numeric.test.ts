@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { compileProductJson, findInvalidSpecIntegerFields, saveSpecAttempt } from "../src/software/productjson/compile";
 import { getProductJsonSettings } from "../src/software/productjson/config";
-import { pwmMemoryConflict, specSystemPrompt } from "../src/software/productjson/spec";
+import { buildProductJsonSpec, specSystemPrompt } from "../src/software/productjson/spec";
 import type { ProductJsonModule } from "../src/software/productjson/lib";
 
 test("变量名被填进 duty/voice.brightness 时给出明确字段路径", () => {
@@ -76,16 +76,11 @@ test("拒绝可能被截断或强制转换的值，并定位 PWM 频率", () => 
   }
 });
 
-test("直接 PWM 不能用固定档冒充记忆，不拦截普通调光、否定要求及串口方案", () => {
-  const direct = { behaviors: [{ controls: [{ type: "gpio", function: "PWM0", duty: 100 }] }] };
-  assert.equal(pwmMemoryConflict(direct, "开灯恢复上次亮度档位，关灯输出 0"), true);
-  assert.equal(pwmMemoryConflict({ unsupported: "pwm_brightness_memory" }, ""), true);
-  assert.equal(pwmMemoryConflict(direct, "开关 + 亮度调节"), false);
-  for (const request of ["无需恢复上次亮度", "不要亮度记忆", "不启用亮度记忆", "不记住上次亮度"]) {
-    assert.equal(pwmMemoryConflict(direct, request), false);
-    assert.equal(pwmMemoryConflict({ unsupported: "pwm_brightness_memory" }, request), false);
-  }
-  assert.equal(pwmMemoryConflict({ behaviors: [{ controls: [{ type: "uart_send" }] }] }, "亮度记忆"), false);
+test("确认必须直接 PWM 恢复亮度时，在调用模型前拒绝固定档替代", async () => {
+  await assert.rejects(buildProductJsonSpec({
+    brief: { pwmBrightnessMemory: "required", softwareRequirement: "固定中档" },
+    requirement: "",
+  } as Parameters<typeof buildProductJsonSpec>[0]), /无法将上次亮度绑定到 PWM/);
 });
 
 test("CI-03T 固定档位方案编译后保留 16 脚、500 Hz 和四条控制指令", async () => {

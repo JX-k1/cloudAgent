@@ -2,9 +2,10 @@ import { Router, json } from "express";
 import { requireAdmin } from "../middleware";
 import {
   getPublicPlatformSettings,
-  getPlatformSettings,
   updatePlatformIdentity,
   updatePlatformLogo,
+  updatePlatformScope,
+  updatePlatformStarterIdeas,
 } from "../../db/platformSettings";
 import { isConversationHardwareEnabled } from "../../db/hardwareSettings";
 
@@ -32,17 +33,31 @@ platformAdminRouter.use(json({ limit: "2mb" }));
 
 platformAdminRouter.get("/", async (_req, res) => {
   try {
-    const settings = await getPlatformSettings();
     res.setHeader("Cache-Control", "no-store");
-    res.json({
-      name: settings.name,
-      versionLabel: settings.version_label,
-      logoUrl: settings.logo_data,
-      updatedAt: settings.updated_at,
-    });
+    res.json(await getPublicPlatformSettings());
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : "加载平台配置失败",
+    });
+  }
+});
+
+platformAdminRouter.put("/scope", async (req, res) => {
+  try {
+    res.json(await updatePlatformScope(req.body?.scope));
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : "保存范围说明失败",
+    });
+  }
+});
+
+platformAdminRouter.put("/starter-ideas", async (req, res) => {
+  try {
+    res.json(await updatePlatformStarterIdeas(req.body?.ideas));
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : "保存首页「试试」失败",
     });
   }
 });

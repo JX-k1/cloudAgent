@@ -261,6 +261,41 @@ test("同一简报只隐藏重复过渡语，科普回答、不同简报和用�
   assert.deepEqual([...previousBriefIntros(items)], [2]);
 });
 
+test("软件重试只有完成帧时补正文，重连读到旧占位时保留下载，正式消息到达后不重复", async t => {
+  const { createPinia } = await import("pinia");
+  const { useChatStore } = await vite.ssrLoadModule("/src/stores/chat.ts");
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => null } });
+  t.after(() => {
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else delete globalThis.localStorage;
+  });
+  const store = useChatStore(createPinia());
+  const task = { taskId: "pj-retry", name: "夜灯", status: "running" };
+  const result = "校验通过，5 条命令。\n\n[下载文档](/manual)";
+  const firmwareLink = "/firmware.bin";
+  const frames = [{ task }, { task_completed: { taskId: task.taskId, result, firmwareLink } }];
+  t.mock.method(globalThis, "fetch", async () => new Response(
+    frames.map(f => "data: " + JSON.stringify(f) + "\n\n").join("") + "data: [DONE]\n\n",
+  ));
+  await store.retrySoftware("brief-retry", 215);
+  const rows = [{ id: 685, role: "system", content: JSON.stringify({ type: "task_progress", task }) }];
+  t.mock.method(http, "get", async url => ({ data: url.includes("/feedback/batch") ? {} : rows }));
+  function checkReply(content) {
+    assert.deepEqual(store.items.map(item => item.kind), ["task", "message"]);
+    assert.equal(store.items[0].firmwareLink, firmwareLink);
+    assert.equal(store.items[1].role, "assistant");
+    assert.equal(store.items[1].content, content);
+  }
+  checkReply(result);
+  await store.loadMessages(215);
+  checkReply(result);
+  rows.push({ id: 686, role: "ai", content: "正式回复" });
+  await store.loadMessages(215);
+  checkReply("正式回复");
+  assert.equal(store.items[1].id, 686);
+});
+
 test("软硬同时生成时，实时界面和历史刷新都把硬件设计面板放在思考卡上方", async t => {
   const { createPinia } = await import("pinia");
   const { useChatStore } = await vite.ssrLoadModule("/src/stores/chat.ts");

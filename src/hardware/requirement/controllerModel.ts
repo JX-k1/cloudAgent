@@ -34,7 +34,7 @@ const format = "主控型号只填完整型号或 controllerOptions 中的原文
 function modelLabel(raw: string) {
   // Product briefs append a type tag and sometimes radio features to the
   // selected chip. Restrict this to field parsing, never loosen BOM matching.
-  const label = spelling(raw).replace(/\s*(?:\((?:模组|模块|芯片)\)|模组|模块|芯片)$/, "").trimEnd();
+  const label = spelling(raw).replace(/\s*(?:\((?:模组|模块|芯片)\)|(?:离线语音)?(?:模组|模块|芯片))$/, "").trimEnd();
   const code = wroomCode(label);
   if (code) return code;
   const annotated = label.replace(/,\s*Wi-?Fi\s*\/\s*BLE\s*(?:\+\s*(?:内置|PCB)\s*天线)?\)$/i, ")");
@@ -53,7 +53,11 @@ function modelSyntax(value:string) {
     !/(?:或|二选一|任选)|\b(?:or|and)\b/i.test(name);
 }
 
-export const controllerModel = z.string({invalid_type_error:format, required_error:format})
+export const controllerModel = z.string({ errorMap: (issue, ctx) => {
+  if (issue.code !== "invalid_type") return { message: ctx.defaultError };
+  const reason = issue.received === "undefined" ? "遗漏字段" : "应为字符串，收到 " + issue.received;
+  return { message: reason + "。" + format };
+} })
   .trim().max(128, format).transform(modelLabel)
   .refine(modelSyntax,
     value => ({message:format + "。收到 " + JSON.stringify(value.slice(0,64))}));
@@ -64,9 +68,13 @@ export const controllerModel = z.string({invalid_type_error:format, required_err
 export function controllerOptions(source: string) {
   const options: Record<string,string> = {};
   for (const [id,line] of Object.entries(sourceExcerpts(source))) {
-    const label = /^(?:硬件约束[：:]\s*)?(?:目标芯片[\/／]模组|【主控】|主控(?:芯片|模组|型号)?|MCU\b)\s*(?:[：:]|选用|采用|使用|为|是)?\s*(.+)$/i.exec(line)?.[1];
-    if (!label || /(?:不要|不使用|替代|可选|例如|改用|或|候选|系列|二选一|任选|、|\s\/\s)/.test(label)) continue;
-    const name = spelling(label).split(/[,:;。!?\n]/,1)[0].trim();
+    const declaration = /(?:不要|不使用|例如|示例|备选|候选|可选|禁止|原方案|旧版)/.test(line.split(/[：:]/, 1)[0]) ? line :
+      line.replace(/^[^：:，,。；;]{1,100}(?:板|控制器)(?:[（(][^()（）]{1,80}[）)])?[：:]\s*(?=主控)/, "");
+    const label = /^(?:硬件约束[：:]\s*)?(?:目标芯片[\/／]模组|【主控】|主控(?:芯片|模组|型号)?|MCU\b)\s*(?:[：:]|选用|采用|使用|为|是)?\s*(.+)$/i.exec(declaration)?.[1];
+    if (!label || /(?:替代|可选|例如|改用|或|候选|系列|二选一|任选|、|\s\/\s)/.test(label)) continue;
+    const name = spelling(label).split(/[,:;。!?\n]/,1)[0].trim()
+      .replace(/(模组|模块|芯片)\s*\(\d+\s*脚(?:半孔)?焊盘\)$/, "$1");
+    if (/(?:不要|不使用|禁止)/.test(name)) continue;
     const candidate = controllerModel.safeParse(name);
     if (!candidate.success || reference.test(candidate.data) || !/\d/.test(candidate.data)) continue;
     if (/[^\x00-\x7F]/.test(candidate.data) && !/^目标芯片[\/／]模组/.test(line)) continue;

@@ -24,6 +24,7 @@ import ChatFeedbackDialog from "@/components/chat/ChatFeedbackDialog.vue";
 import { MAX_ATTACHMENTS, useChatAttachments } from "@/composables/useChatAttachments";
 import { useChatScroll } from "@/composables/useChatScroll";
 import { previousBriefIntros } from "@/utils/brief";
+import type { BriefHardwareState } from "@/utils/hardwareJob";
 import { useVoicePreference } from "@/composables/useVoicePreference";
 import { stopConversation } from "@/api/conversations";
 import { errMsg } from "@/api/client";
@@ -104,6 +105,22 @@ const retryingSoftware = ref(false);
 /** 硬件可能先于软件失败完成，记录一下状态，避免错过完成提醒 */
 const completedHardwareProjects = new Set<number>();
 const failedHardwareProjects = new Set<number>();
+const hardwareByBrief = ref(new Map<string, BriefHardwareState>());
+watch(() => conversations.currentId, () => hardwareByBrief.value.clear());
+
+function updateBriefHardware(state: BriefHardwareState) {
+  hardwareByBrief.value.set(state.briefId, state);
+}
+
+function openBriefHardware(brief: RequirementBrief) {
+  const state = hardwareByBrief.value.get(brief.id);
+  if (state?.status === "running") return;
+  if (state?.status === "ready" || state?.status === "draft") {
+    return router.push({ name: "product-hardware", params: { id: state.productId ?? activeProductId.value },
+      query: { project: String(state.projectId) } });
+  }
+  return startHardwareInChat(brief);
+}
 
 const routeProductId = computed(() => {
   const id = Number(route.params.id);
@@ -141,6 +158,8 @@ async function startHardwareInChat(
   try {
     const result = await startHardwareChatDesign(convId, brief.id, { force });
     if (version !== stopVersion || conversations.currentId !== convId) return null;
+    updateBriefHardware({ briefId: brief.id, projectId: result.project.id, productId: result.project.productId,
+      status: result.reusedDesign ? "ready" : "running" });
     chat.upsertHardware(
       result.project.id,
       result.project.name,
@@ -986,6 +1005,7 @@ onBeforeUnmount(() => {
                 @rate="(r) => onRate(item, r)"
               />
               <RequirementBriefCard
+                :hardware-status="hardwareByBrief.get(item.brief.id)?.status"
                 v-else-if="item.kind === 'brief'"
                 :brief="item.brief"
                 :hardware-enabled="conversationHardwareEnabled"
@@ -993,7 +1013,7 @@ onBeforeUnmount(() => {
                 :locked="lockedBriefIds.has(item.brief.id)"
                 :hardware-busy="startingHardware || cancellingBrief || readOnly || (lockedBriefIds.has(item.brief.id) && item.brief.hardwareConfirmedFirst)"
                 @confirm="confirmBrief(item.brief, $event)"
-                @design="startHardwareInChat(item.brief)"
+                @design="openBriefHardware(item.brief)"
                 @supplement="focusBriefInput"
                 @cancel="cancelBrief(item.brief.id)"
                 @answers="submitBriefAnswers"
@@ -1005,6 +1025,7 @@ onBeforeUnmount(() => {
                 :name="item.name"
                 :job-id="item.jobId"
                 @activity="hardwareActivity"
+                @brief-state="updateBriefHardware"
                 @completed="onHardwareCompleted"
                 @failed="onHardwareFailed"
                 @supplement="supplementHardware"

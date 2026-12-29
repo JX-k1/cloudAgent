@@ -58,6 +58,18 @@ export interface ChatHardwareItem {
 
 export type ChatItem = ChatMessageItem | ChatTaskItem | ChatBriefItem | ChatHardwareItem;
 
+// 任务终态可能先于助手正文到达。只补当前轮末尾的空位，历史刷新后以服务端消息为准。
+function fillCompletedReply(items: ChatItem[]) {
+  const tail = items.at(-1);
+  const reply = tail?.kind === "message" && tail.role === "assistant" ? tail : undefined;
+  const task = reply ? items.at(-2) : tail;
+  if (task?.kind !== "task" || task.status !== "completed" || reply?.content.trim()) return;
+  const content = task.result.trim() || (task.firmwareLink ? "固件已生成。" : "");
+  if (!content) return;
+  if (reply) reply.content = content;
+  else items.push({ kind: "message", role: "assistant", content });
+}
+
 // 旧版服务没有进度响应头。只记阶段和时间，不存对话内容。
 function rememberBriefStage(id: number | null, stage?: "analyzing" | "brief" | "brief_update") {
   if (!id) return;
@@ -142,6 +154,7 @@ export const useChatStore = defineStore("chat", () => {
 
   /** 请求自然结束（成功/失败/中止）后的状态复位 */
   function clearStreaming(): void {
+    fillCompletedReply(items.value);
     streamConversationId = null;
     recoveringBriefId.value = null;
     streaming.value = false;
@@ -158,6 +171,8 @@ export const useChatStore = defineStore("chat", () => {
   function finishStreamingForTask(taskId: string): boolean {
     if (!streaming.value || !taskId) return false;
     if (streamingTaskId.value !== taskId) return false;
+    const terminal = tasksStore.terminal[taskId];
+    if (terminal) patchTask(taskId, terminal);
     abortedBySettle = true;
     activeController?.abort();
     clearStreaming();
@@ -245,8 +260,8 @@ export const useChatStore = defineStore("chat", () => {
             const live = tasksStore.tasks[taskId];
             const ti = tasksStore.terminal[taskId];
             const status = (ti?.status || live?.status || data.task.status || "running") as TaskStatus;
-            const resultText = ti?.result ?? data.task.result ?? "";
-            const firmwareLink = ti?.firmwareLink ?? data.task.firmwareLink ?? "";
+            const resultText = ti?.result || data.task.result || "";
+            const firmwareLink = ti?.firmwareLink || data.task.firmwareLink || "";
             const taskItem: ChatTaskItem = {
               kind: "task",
               taskId,
@@ -377,6 +392,7 @@ export const useChatStore = defineStore("chat", () => {
     }
 
     items.value = entries.map((entry) => entry.item);
+    fillCompletedReply(items.value);
     if (briefStage) {
       // 页面重载或切换会话后没有原始 SSE，用历史接口恢复等待状态。
       recoveringBriefId.value = convId;

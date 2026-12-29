@@ -6,6 +6,7 @@ import { betterCandidate, normalizePowerNetsYaml, repairEndpoints, ElectricalVal
 import type { AppConfig } from "../types";
 import {
   generateKicadPreview,
+  isPendingNote,
   RoutingTimeoutError, CommandTimeoutError, PatchRejectedError,
   readKicadPreviewReport,
   type KicadPreviewResult,
@@ -140,7 +141,13 @@ function describeBoard(preview: KicadPreviewResult): string {
 }
 
 function pendingWarning(preview: KicadPreviewResult) {
-  return preview.warnings.filter(w => w.startsWith("待确认")).join("；") || "需求待确认，仅供诊断，禁止投板。";
+  return preview.warnings.filter(isPendingNote).join("；") || "需求待确认，仅供诊断，禁止投板。";
+}
+
+export function isReviewDraft(preview: KicadPreviewResult | null) {
+  if (!preview?.pendingReview || preview.ok || preview.quality?.status !== "review") return false;
+  const m = preview.metrics;
+  return m.ercErrors === 0 && m.drcErrors === 0 && m.unconnected === 0 && !preview.quality.issues.length;
 }
 
 /** 已编译但需求待确认或工程检查未通过，保留诊断预览。 */
@@ -163,7 +170,7 @@ export function buildDegradedResult(
     attempts,
     error,
     degraded: true,
-    warning: preview.pendingReview && preview.quality?.status === "review" ? pendingWarning(preview) :
+    warning: isReviewDraft(preview) ? pendingWarning(preview) :
       `未通过工程检查（ERC ${m.ercErrors} / DRC ${m.drcErrors} / 未连接 ${m.unconnected}），` +
       `返回最佳一版：${m.board.width}×${m.board.height}、${m.parts} 器件。仅供诊断，禁止投板。`,
   };
@@ -363,8 +370,7 @@ export async function autoGenerateKicad(
         await reportPhase(hooks, "done");
         return { ok: true, preview, yaml, model, usage, attempts };
       }
-      if (preview.pendingReview && !m.ercErrors && !m.drcErrors && !m.unconnected &&
-          preview.quality?.status === "review" && !preview.quality.issues.length) {
+      if (isReviewDraft(preview)) {
         // A missing rating cannot be fixed by rerouting or changing the circuit.
         await reportPhase(hooks, "done");
         return buildDegradedResult(preview, yaml, model, usage, attempts, pendingWarning(preview));

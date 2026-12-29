@@ -436,6 +436,8 @@ export interface RequirementBrief {
   summary: string;
   /** 语音需求的连接形态：offline / online / hybrid / not_voice（旧简报可能没有） */
   voiceMode?: RequirementVoiceMode;
+  /** 是否必须由模组直接通过 PWM 恢复上次亮度。旧简报可能未填写。 */
+  pwmBrightnessMemory?: "required" | "not_required";
   goals: string[];
   constraints: string[];
   assumptions: string[];

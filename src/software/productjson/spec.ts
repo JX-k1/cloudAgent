@@ -363,19 +363,7 @@ function repairMessage(previous: any, errors: string[]): BaseMessage {
   );
 }
 
-/** 防止重试把明确要求的亮度恢复静默改成固定占空比。仅检查直接驱动 PWM 的方案。 */
-export function pwmMemoryConflict(spec: any, requirement: string): boolean {
-  const clauses = requirement.split(/[，。；、,;\n]/).filter((part) =>
-    /(?:恢复|记住|保留|沿用)(?:上次|之前|关灯前|上一次)(?:的)?亮度|亮度记忆|记忆亮度/.test(part));
-  const wantsMemory = clauses.some((part) =>
-    !/不需|无需|不要求|不支持|不恢复|不要|取消|禁用|不记忆|不保留|不启用|不做|不带|不含|不必|不沿用|不记住|可选|关闭亮度记忆|外部控制器/.test(part));
-  if (spec?.unsupported === "pwm_brightness_memory") return !clauses.length || wantsMemory;
-  return wantsMemory && Array.isArray(spec?.behaviors) && spec.behaviors.some((b: any) =>
-    Array.isArray(b?.controls) && b.controls.some((c: any) =>
-      c?.type === "gpio" && /^PWM/i.test(c.function) && (c.op ?? "set") === "set",
-    ),
-  );
-}
+const PWM_MEMORY_ERROR = "当前产品版本配置无法将上次亮度绑定到 PWM 占空比。请确认是否改用固定开灯档位，或采用可保存和恢复亮度的控制方案。";
 
 function specModelName(): string | null {
   return (
@@ -422,6 +410,10 @@ export async function buildProductJsonSpec(
       // 日志失败不影响生成
     }
   };
+  const memory = input.brief.pwmBrightnessMemory;
+  if (memory === "required") {
+    throw new ProductJsonSpecError(PWM_MEMORY_ERROR, [PWM_MEMORY_ERROR]);
+  }
   const requirement = input.brief.softwareRequirement || input.requirement;
   const requiredLanguage = requiredVoiceLanguage(requirement);
   if (requiredLanguage && input.voice && input.voice.language !== requiredLanguage) {
@@ -463,6 +455,9 @@ export async function buildProductJsonSpec(
       [
         ...(input.previous ? ["这是上一成功版本。保留未要求修改的接线、动作标识、触发词和语音参数，输出完整更新后的 spec。",JSON.stringify(input.previous)] : []),
         ...briefBriefLines(input.brief),
+        ...(memory === "not_required"
+          ? ["已确认 pwmBrightnessMemory=not_required。无需模组直接通过 PWM 恢复上次亮度，不得返回 pwm_brightness_memory。"]
+          : []),
         "",
         "仅软件范围的需求：",
         input.requirement.slice(0, 12_000),
@@ -518,12 +513,12 @@ export async function buildProductJsonSpec(
       continue;
     }
 
-    if (pwmMemoryConflict(parsed.value, input.brief.softwareRequirement || input.requirement)) {
-      const reason = "当前产品版本配置无法将上次亮度绑定到 PWM 占空比。请确认是否改用固定开灯档位，或采用可保存和恢复亮度的控制方案。";
-      await record("capability", [reason], parsed.value);
-      throw new ProductJsonSpecError(reason, [reason]);
-    }
     if (parsed.value.unsupported === "pwm_brightness_memory") {
+      // 旧简报没有结构化结论，保留模型明确报告的能力冲突。
+      if (memory === undefined) {
+        await record("capability", [PWM_MEMORY_ERROR], parsed.value);
+        throw new ProductJsonSpecError(PWM_MEMORY_ERROR, [PWM_MEMORY_ERROR]);
+      }
       lastErrors = ["需求未要求直接 PWM 恢复亮度，请按实际需求生成完整配置，不要添加亮度记忆。"];
       await record("capability", lastErrors, parsed.value);
       messages.push(new HumanMessage(lastErrors[0]));

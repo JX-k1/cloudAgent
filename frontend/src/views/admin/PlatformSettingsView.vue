@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 平台设置：平台信息（名称/版本/Logo）与短信验证。
+// 平台设置：平台信息（名称/版本/Logo）、首页范围说明、首页「试试」与短信验证。
 // 短信配置原先是一个独立菜单页，现合并到本页，按「会影响哪些功能」分组，一次保存只改一块。
 import { computed, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -11,6 +11,17 @@ import {
 } from "@/api/admin";
 import { errMsg } from "@/api/client";
 import { useBrandingStore } from "@/stores/branding";
+import {
+  PLATFORM_SCOPE_LIMITS,
+  normalizePlatformScope,
+  scopeItemsToText,
+  scopeTextToItems,
+} from "@/utils/platformScope";
+import {
+  HOME_STARTER_IDEA_LIMITS,
+  normalizeHomeStarterIdeas,
+  type HomeStarterIdea,
+} from "@/utils/homeStarterIdeas";
 
 const branding = useBrandingStore();
 
@@ -21,10 +32,20 @@ const versionLabel = ref("内测版");
 const logoPreview = ref<string | null>(null);
 const loading = ref(false);
 const saving = ref(false);
+const savingScope = ref(false);
+const savingStarters = ref(false);
 const savingSms = ref(false);
 const uploading = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
 const advancedOpen = ref<string[]>([]);
+const scopeTitle = ref("");
+const scopeIntro = ref("");
+const scopeCan = ref("");
+const scopeCannot = ref("");
+const starters = ref<HomeStarterIdea[]>([]);
+const starterDialogVisible = ref(false);
+const starterEditingIndex = ref<number | null>(null);
+const starterForm = ref({ label: "", prompt: "" });
 
 const smsForm = ref<AdminSmsSettingsInput>({
   enabled: true,
@@ -36,12 +57,15 @@ const smsForm = ref<AdminSmsSettingsInput>({
   codeCooldownSeconds: 60,
 });
 
+const canCount = computed(() => scopeTextToItems(scopeCan.value).length);
+const cannotCount = computed(() => scopeTextToItems(scopeCannot.value).length);
+
 const initials = computed(() => {
   const chars = Array.from(name.value.trim());
   return chars.slice(0, 2).join("").toUpperCase() || "CA";
 });
 
-/** 三块配置各自独立保存：只有改动过才允许点保存，避免误触发 */
+/** 四块配置各自独立保存：只有改动过才允许点保存，避免误触发 */
 const infoDirty = computed(() => {
   const current = settings.value;
   if (!current) return false;
@@ -65,11 +89,69 @@ const smsDirty = computed(() => {
   );
 });
 
-function applySettings(next: AdminPlatformSettings) {
-  settings.value = next;
+const scopeDirty = computed(() => {
+  const current = settings.value;
+  if (!current) return false;
+  return (
+    scopeTitle.value.trim() !== current.scope.title ||
+    scopeIntro.value.trim() !== current.scope.intro ||
+    scopeItemsToText(scopeTextToItems(scopeCan.value)) !==
+      scopeItemsToText(current.scope.can) ||
+    scopeItemsToText(scopeTextToItems(scopeCannot.value)) !==
+      scopeItemsToText(current.scope.cannot)
+  );
+});
+
+const startersDirty = computed(() => {
+  const current = settings.value;
+  if (!current) return false;
+  return JSON.stringify(starters.value) !== JSON.stringify(current.homeStarterIdeas);
+});
+
+function withNormalizedSettings(next: AdminPlatformSettings): AdminPlatformSettings {
+  return {
+    ...next,
+    scope: normalizePlatformScope(next.scope),
+    homeStarterIdeas: normalizeHomeStarterIdeas(next.homeStarterIdeas),
+  };
+}
+
+function applyScopeFields(scope: AdminPlatformSettings["scope"] | undefined) {
+  const next = normalizePlatformScope(scope);
+  scopeTitle.value = next.title;
+  scopeIntro.value = next.intro;
+  scopeCan.value = scopeItemsToText(next.can);
+  scopeCannot.value = scopeItemsToText(next.cannot);
+}
+
+/** 只回填平台身份，保留首页范围说明里尚未保存的修改。 */
+function applyIdentity(next: AdminPlatformSettings) {
+  settings.value = withNormalizedSettings(next);
   name.value = next.name;
   versionLabel.value = next.versionLabel;
   logoPreview.value = next.logoUrl;
+}
+
+/** 只回填范围说明，保留平台信息里尚未保存的修改。 */
+function applyScope(next: AdminPlatformSettings) {
+  const normalized = withNormalizedSettings(next);
+  settings.value = normalized;
+  applyScopeFields(normalized.scope);
+}
+
+/** 只回填首页「试试」，保留其他配置里尚未保存的修改。 */
+function applyStarters(next: AdminPlatformSettings) {
+  const normalized = withNormalizedSettings(next);
+  settings.value = normalized;
+  starters.value = normalized.homeStarterIdeas.map((item) => ({ ...item }));
+}
+
+function applySettings(next: AdminPlatformSettings) {
+  applyIdentity(next);
+  applyScopeFields(next.scope);
+  starters.value = normalizeHomeStarterIdeas(next.homeStarterIdeas).map((item) => ({
+    ...item,
+  }));
 }
 
 function applySmsSettings(next: AdminSmsSettings) {
@@ -112,13 +194,152 @@ async function saveInfo() {
   }
   saving.value = true;
   try {
-    applySettings(await adminApi.updatePlatform(nextName, versionLabel.value.trim()));
+    applyIdentity(await adminApi.updatePlatform(nextName, versionLabel.value.trim()));
     await branding.load(true);
     ElMessage.success("平台信息已更新");
   } catch (e) {
     ElMessage.error(errMsg(e));
   } finally {
     saving.value = false;
+  }
+}
+
+function validateScopeItems(items: string[], label: string): string | null {
+  if (!items.length) return `请至少填写一条「${label}」`;
+  if (items.length > PLATFORM_SCOPE_LIMITS.maxItems) {
+    return `「${label}」最多填写 ${PLATFORM_SCOPE_LIMITS.maxItems} 条`;
+  }
+  if (items.some((item) => item.length > PLATFORM_SCOPE_LIMITS.itemLength)) {
+    return `「${label}」每条不能超过 ${PLATFORM_SCOPE_LIMITS.itemLength} 个字符`;
+  }
+  return null;
+}
+
+async function saveScope() {
+  const title = scopeTitle.value.trim();
+  const intro = scopeIntro.value.trim();
+  const can = scopeTextToItems(scopeCan.value);
+  const cannot = scopeTextToItems(scopeCannot.value);
+  if (!title) {
+    ElMessage.warning("范围标题不能为空");
+    return;
+  }
+  if (title.length > PLATFORM_SCOPE_LIMITS.title) {
+    ElMessage.warning(`范围标题不能超过 ${PLATFORM_SCOPE_LIMITS.title} 个字符`);
+    return;
+  }
+  if (intro.length > PLATFORM_SCOPE_LIMITS.intro) {
+    ElMessage.warning(`范围导语不能超过 ${PLATFORM_SCOPE_LIMITS.intro} 个字符`);
+    return;
+  }
+  const itemError =
+    validateScopeItems(can, "能做什么") || validateScopeItems(cannot, "不能做什么");
+  if (itemError) {
+    ElMessage.warning(itemError);
+    return;
+  }
+  savingScope.value = true;
+  try {
+    applyScope(await adminApi.updatePlatformScope({ title, intro, can, cannot }));
+    await branding.load(true);
+    ElMessage.success("首页范围说明已更新");
+  } catch (e) {
+    ElMessage.error(errMsg(e));
+  } finally {
+    savingScope.value = false;
+  }
+}
+
+function openCreateStarter() {
+  if (starters.value.length >= HOME_STARTER_IDEA_LIMITS.maxItems) {
+    ElMessage.warning(
+      `首页「试试」最多保留 ${HOME_STARTER_IDEA_LIMITS.maxItems} 条`,
+    );
+    return;
+  }
+  starterEditingIndex.value = null;
+  starterForm.value = { label: "", prompt: "" };
+  starterDialogVisible.value = true;
+}
+
+function openEditStarter(index: number) {
+  const item = starters.value[index];
+  if (!item) return;
+  starterEditingIndex.value = index;
+  starterForm.value = { label: item.label, prompt: item.prompt };
+  starterDialogVisible.value = true;
+}
+
+function saveStarter() {
+  const label = starterForm.value.label.trim();
+  const prompt = starterForm.value.prompt.trim();
+  if (!label) {
+    ElMessage.warning("请填写按钮文字");
+    return;
+  }
+  if (label.length > HOME_STARTER_IDEA_LIMITS.labelLength) {
+    ElMessage.warning(
+      `按钮文字不能超过 ${HOME_STARTER_IDEA_LIMITS.labelLength} 个字符`,
+    );
+    return;
+  }
+  if (!prompt) {
+    ElMessage.warning("请填写点击后要填入的内容");
+    return;
+  }
+  if (prompt.length > HOME_STARTER_IDEA_LIMITS.promptLength) {
+    ElMessage.warning(
+      `填入内容不能超过 ${HOME_STARTER_IDEA_LIMITS.promptLength} 个字符`,
+    );
+    return;
+  }
+  if (starterEditingIndex.value == null) {
+    starters.value = [...starters.value, { label, prompt }];
+  } else {
+    starters.value = starters.value.map((item, index) =>
+      index === starterEditingIndex.value ? { label, prompt } : item,
+    );
+  }
+  starterDialogVisible.value = false;
+}
+
+async function deleteStarter(index: number) {
+  const item = starters.value[index];
+  if (!item) return;
+  try {
+    await ElMessageBox.confirm(
+      `确定删除「${item.label}」吗？保存后将从首页移除。`,
+      "删除首页「试试」",
+      { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消" },
+    );
+  } catch {
+    return;
+  }
+  starters.value = starters.value.filter((_, current) => current !== index);
+}
+
+function moveStarter(index: number, delta: -1 | 1) {
+  const target = index + delta;
+  if (target < 0 || target >= starters.value.length) return;
+  const next = [...starters.value];
+  [next[index], next[target]] = [next[target], next[index]];
+  starters.value = next;
+}
+
+async function saveStarters() {
+  savingStarters.value = true;
+  try {
+    applyStarters(
+      await adminApi.updateHomeStarterIdeas(
+        starters.value.map((item) => ({ ...item })),
+      ),
+    );
+    await branding.load(true);
+    ElMessage.success("首页「试试」已更新");
+  } catch (e) {
+    ElMessage.error(errMsg(e));
+  } finally {
+    savingStarters.value = false;
   }
 }
 
@@ -225,7 +446,7 @@ defineExpose({ refresh: load });
     <div class="toolbar">
       <div>
         <h2 class="page-h2">平台设置</h2>
-        <div class="page-sub">平台身份与短信验证，都在这一页维护。</div>
+        <div class="page-sub">平台身份、首页文案与短信验证，都在这一页维护。</div>
       </div>
     </div>
 
@@ -288,6 +509,152 @@ defineExpose({ refresh: load });
         style="display: none"
         @change="onLogoChange"
       />
+    </el-card>
+
+    <!-- 首页范围说明：单独保存，保存后首页无需刷新服务即可读到最新文案 -->
+    <el-card shadow="never" class="platform-card">
+      <template #header>
+        <div class="card-head">
+          <strong>首页范围说明</strong>
+          <span class="card-head-hint">展示在首页「范围边界」，说明平台能做什么、不能做什么</span>
+        </div>
+      </template>
+
+      <el-form label-width="96px">
+        <el-form-item label="范围标题" required>
+          <el-input
+            v-model="scopeTitle"
+            :maxlength="PLATFORM_SCOPE_LIMITS.title"
+            show-word-limit
+            placeholder="例如 平台能做什么，不能做什么"
+          />
+        </el-form-item>
+        <el-form-item label="范围导语">
+          <el-input
+            v-model="scopeIntro"
+            type="textarea"
+            :rows="2"
+            :maxlength="PLATFORM_SCOPE_LIMITS.intro"
+            show-word-limit
+            placeholder="用一两句话说明这份范围说明的适用口径；留空则首页不显示导语"
+          />
+        </el-form-item>
+
+        <div class="grid-2">
+          <el-form-item label="能做什么" required>
+            <el-input
+              v-model="scopeCan"
+              type="textarea"
+              :rows="6"
+              maxlength="1000"
+              placeholder="一行一条，例如：软件与固件：Web、后端、脚本及嵌入式应用逻辑。"
+            />
+            <div class="field-hint scope-list-hint">
+              已填写 {{ canCount }} / {{ PLATFORM_SCOPE_LIMITS.maxItems }} 条；一行一条，每条最多
+              {{ PLATFORM_SCOPE_LIMITS.itemLength }} 个字符。
+            </div>
+          </el-form-item>
+          <el-form-item label="不能做什么" required>
+            <el-input
+              v-model="scopeCannot"
+              type="textarea"
+              :rows="6"
+              maxlength="1000"
+              placeholder="一行一条，例如：不提供 PCB 打样、生产制造与产品认证服务。"
+            />
+            <div class="field-hint scope-list-hint">
+              已填写 {{ cannotCount }} / {{ PLATFORM_SCOPE_LIMITS.maxItems }} 条；一行一条，每条最多
+              {{ PLATFORM_SCOPE_LIMITS.itemLength }} 个字符。
+            </div>
+          </el-form-item>
+        </div>
+      </el-form>
+
+      <div class="card-foot">
+        <span class="muted small">最后更新：{{ settings?.updatedAt || "—" }}</span>
+        <el-button
+          type="primary"
+          :loading="savingScope"
+          :disabled="!scopeDirty"
+          @click="saveScope"
+        >
+          保存范围说明
+        </el-button>
+      </div>
+    </el-card>
+
+    <!-- 首页「试试」：可增删、编辑、排序；清空并保存后首页隐藏这块内容 -->
+    <el-card shadow="never" class="platform-card">
+      <template #header>
+        <div class="card-head">
+          <strong>首页「试试」</strong>
+          <el-tag type="info" effect="plain" size="small">
+            {{ starters.length }} / {{ HOME_STARTER_IDEA_LIMITS.maxItems }} 条
+          </el-tag>
+          <span class="card-head-hint">展示在首页输入框下方，点击按钮会把对应内容填入输入框</span>
+        </div>
+      </template>
+
+      <div class="starter-toolbar">
+        <span class="field-hint">
+          按钮文字建议简短；点击后填入的是完整需求描述，用户仍可修改再开始构建。
+        </span>
+        <el-button size="small" @click="openCreateStarter">+ 添加一条</el-button>
+      </div>
+
+      <el-table
+        :data="starters"
+        border
+        size="small"
+        style="width: 100%"
+        empty-text="还没有配置，留空时首页不显示「试试」"
+      >
+        <el-table-column type="index" label="#" width="52" />
+        <el-table-column label="按钮文字" width="180">
+          <template #default="{ row }">
+            <span class="starter-label-preview">{{ row.label }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="点击后填入内容" min-width="300">
+          <template #default="{ row }">
+            <span class="starter-prompt-preview">{{ row.prompt }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="250" fixed="right">
+          <template #default="{ $index }">
+            <el-button
+              size="small"
+              :disabled="$index === 0"
+              @click="moveStarter($index, -1)"
+            >
+              ↑
+            </el-button>
+            <el-button
+              size="small"
+              :disabled="$index === starters.length - 1"
+              @click="moveStarter($index, 1)"
+            >
+              ↓
+            </el-button>
+            <el-button size="small" @click="openEditStarter($index)">编辑</el-button>
+            <el-button size="small" type="danger" @click="deleteStarter($index)">
+              删除
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div class="card-foot">
+        <span class="muted small">最后更新：{{ settings?.updatedAt || "—" }}</span>
+        <el-button
+          type="primary"
+          :loading="savingStarters"
+          :disabled="!startersDirty"
+          @click="saveStarters"
+        >
+          保存「试试」
+        </el-button>
+      </div>
     </el-card>
 
     <!-- 短信验证：原「短信配置」独立页，合并到这里 -->
@@ -396,8 +763,44 @@ defineExpose({ refresh: load });
     </el-card>
 
     <div class="page-foot muted">
-      三块配置各自独立保存，保存后立即生效（新请求即用），无需重启服务。
+      四块配置各自独立保存，保存后立即生效（新请求即用），无需重启服务。
     </div>
+
+    <el-dialog
+      v-model="starterDialogVisible"
+      :title="
+        starterEditingIndex == null ? '添加首页「试试」' : '编辑首页「试试」'
+      "
+      width="620px"
+    >
+      <el-form label-width="96px">
+        <el-form-item label="按钮文字" required>
+          <el-input
+            v-model="starterForm.label"
+            :maxlength="HOME_STARTER_IDEA_LIMITS.labelLength"
+            show-word-limit
+            placeholder="例如：桌面温湿度计"
+          />
+        </el-form-item>
+        <el-form-item label="填入内容" required>
+          <el-input
+            v-model="starterForm.prompt"
+            type="textarea"
+            :rows="4"
+            :maxlength="HOME_STARTER_IDEA_LIMITS.promptLength"
+            show-word-limit
+            placeholder="例如：做一个桌面温湿度计：OLED 显示温湿度，超过阈值时蜂鸣器提醒。"
+          />
+          <div class="field-hint starter-form-hint">
+            用户点击按钮后，这段文字会直接填入首页输入框，可继续修改。
+          </div>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="starterDialogVisible = false">取消</el-button>
+        <el-button type="primary" @click="saveStarter">确定</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -543,6 +946,34 @@ defineExpose({ refresh: load });
 
 .template-hint {
   margin-top: 4px;
+}
+
+.scope-list-hint {
+  margin-top: 6px;
+}
+
+.starter-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.starter-label-preview {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.starter-prompt-preview {
+  color: var(--c-text2);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.starter-form-hint {
+  margin-top: 6px;
 }
 
 .page-foot {

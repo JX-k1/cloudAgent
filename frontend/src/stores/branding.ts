@@ -1,6 +1,14 @@
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
 import { getPlatformConfig, type PlatformConfig } from "@/api/platform";
+import {
+  normalizePlatformScope,
+  type PlatformScope,
+} from "@/utils/platformScope";
+import {
+  normalizeHomeStarterIdeas,
+  type HomeStarterIdea,
+} from "@/utils/homeStarterIdeas";
 
 const CACHE_KEY = "platform_branding";
 const DEFAULT_NAME = "Cloud Agent";
@@ -23,6 +31,8 @@ function writeCache(config: PlatformConfig): void {
         name: config.name,
         versionLabel: config.versionLabel,
         logoUrl: config.logoUrl,
+        scope: config.scope,
+        homeStarterIdeas: config.homeStarterIdeas,
         conversationHardwareEnabled: config.conversationHardwareEnabled,
       }),
     );
@@ -34,6 +44,10 @@ export const useBrandingStore = defineStore("branding", () => {
   const name = ref(cached.name || DEFAULT_NAME);
   const versionLabel = ref(cached.versionLabel || DEFAULT_VERSION_LABEL);
   const logoUrl = ref<string | null>(cached.logoUrl || null);
+  const scope = ref<PlatformScope>(normalizePlatformScope(cached.scope));
+  const homeStarterIdeas = ref<HomeStarterIdea[]>(
+    normalizeHomeStarterIdeas(cached.homeStarterIdeas),
+  );
   /** 对话里是否允许生成硬件（管理后台「运行配置」可关，关掉只跑软件生成） */
   const conversationHardwareEnabled = ref(
     cached.conversationHardwareEnabled !== false,
@@ -59,12 +73,16 @@ export const useBrandingStore = defineStore("branding", () => {
         name.value = config.name || DEFAULT_NAME;
         versionLabel.value = config.versionLabel || DEFAULT_VERSION_LABEL;
         logoUrl.value = config.logoUrl || null;
+        scope.value = normalizePlatformScope(config.scope);
+        homeStarterIdeas.value = normalizeHomeStarterIdeas(config.homeStarterIdeas);
         conversationHardwareEnabled.value =
           config.conversationHardwareEnabled !== false;
         writeCache({
           name: name.value,
           versionLabel: versionLabel.value,
           logoUrl: logoUrl.value,
+          scope: scope.value,
+          homeStarterIdeas: homeStarterIdeas.value,
           conversationHardwareEnabled: conversationHardwareEnabled.value,
         });
       } catch {
@@ -82,6 +100,8 @@ export const useBrandingStore = defineStore("branding", () => {
     name,
     versionLabel,
     logoUrl,
+    scope,
+    homeStarterIdeas,
     conversationHardwareEnabled,
     loaded,
     initials,

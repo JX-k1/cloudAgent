@@ -58,6 +58,16 @@ test("新型号按原文编号在规划与盲审间独立解析，无需先登�
   }
 });
 
+test("#98 标题后的主控声明可引用原文编号，保留完整型号并排除备选项",()=>{
+  const text = "离线语音小夜灯载板（2 层板，板框 ≤100×100mm）：主控为 CI-03T 离线语音模组（22 脚半孔焊盘），脚 1 VCC 由 USB 5V 输入直接供电（限值 3.6–5.5V，供电能力 >550mA），不使用外部 3.3V LDO，也不使用 3.3V 给 VCC 供电；";
+  assert.deepEqual(controllerOptions("主控不使用 CI-03T。"), {});
+  assert.deepEqual(controllerOptions(text), {"@1":"CI-03T"});
+  assert.deepEqual(controllerOptions("示例" + text), {});
+  assert.throws(() => resolveRequirement({...facts, controller:{model:"@1"}}, text), /收到 object/);
+  assert.deepEqual(controllerOptions(text.replace("CI-03T", "CI-03T 或 SU-03T")), {});
+  assert.deepEqual(controllerOptions(text.replace("CI-03T", "QXZ-901（B2）")), {"@1":"QXZ-901(B2)"});
+});
+
 test("保留唯一订货后缀，兼容旧模型返回的字面型号，禁止跨证据、前缀替换或任意编号",()=>{
   const plan=resolveRequirement({...facts,controller:"QXZ-901-B2"},source);
   const inv=parseInventory(JSON.stringify({...review,

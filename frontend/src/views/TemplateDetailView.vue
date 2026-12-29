@@ -737,7 +737,7 @@ watch(
         <section v-if="related.length" class="td-card">
           <header class="td-section-head">
             <div>
-              <h2>相关模板</h2>
+              <h2></h2>
             </div>
           </header>
           <div class="td-related">

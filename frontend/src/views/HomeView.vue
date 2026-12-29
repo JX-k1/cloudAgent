@@ -32,24 +32,6 @@ const promptCardEl = ref<HTMLElement | null>(null);
 const promptError = ref("");
 const building = ref(false);
 
-const starterIdeas = [
-  {
-    label: "桌面温湿度计",
-    prompt:
-      "做一个桌面温湿度计：OLED 显示温湿度，超过阈值时蜂鸣器提醒，支持按键切换显示页面。",
-  },
-  {
-    label: "智能植物浇水器",
-    prompt:
-      "做一个智能植物浇水器：检测土壤湿度，低于阈值自动浇水，并在屏幕上显示当前状态。",
-  },
-  {
-    label: "AI 桌面宠物",
-    prompt:
-      "做一个 AI 桌面宠物：支持语音对话和触摸互动，屏幕显示动态表情，可以摇头或摆尾。",
-  },
-];
-
 interface ShowcaseItem {
   key: string;
   title: string;
@@ -544,6 +526,47 @@ onMounted(() => {
             <p v-if="!auth.token">先写下想法，登录后会自动接着创建。</p>
           </div>
 
+          <section class="home-scope" aria-labelledby="home-scope-title">
+            <div class="home-scope-head">
+              <h2 id="home-scope-title">{{ branding.scope.title }}</h2>
+              <p v-if="branding.scope.intro">{{ branding.scope.intro }}</p>
+            </div>
+            <div class="home-scope-grid">
+              <article class="home-scope-card home-scope-card-can">
+                <div class="home-scope-card-head">
+                  <span class="home-scope-card-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <circle cx="12" cy="12" r="9"></circle>
+                      <path d="m8.2 12.2 2.6 2.6 5-5.2"></path>
+                    </svg>
+                  </span>
+                  <h3>能做什么</h3>
+                </div>
+                <ul class="home-scope-list">
+                  <li v-for="(item, index) in branding.scope.can" :key="`can-${index}`">
+                    <span>{{ item }}</span>
+                  </li>
+                </ul>
+              </article>
+              <article class="home-scope-card home-scope-card-cannot">
+                <div class="home-scope-card-head">
+                  <span class="home-scope-card-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <circle cx="12" cy="12" r="9"></circle>
+                      <path d="M8 12h8"></path>
+                    </svg>
+                  </span>
+                  <h3>不能做什么</h3>
+                </div>
+                <ul class="home-scope-list">
+                  <li v-for="(item, index) in branding.scope.cannot" :key="`cannot-${index}`">
+                    <span>{{ item }}</span>
+                  </li>
+                </ul>
+              </article>
+            </div>
+          </section>
+
           <div ref="promptCardEl" class="home-prompt-card">
             <div class="home-prompt-head">
               <span class="home-prompt-head-label">
@@ -647,11 +670,11 @@ onMounted(() => {
             </div>
           </div>
 
-          <div class="home-create-ideas">
+          <div v-if="branding.homeStarterIdeas.length" class="home-create-ideas">
             <span>试试：</span>
             <button
-              v-for="idea in starterIdeas"
-              :key="idea.label"
+              v-for="(idea, index) in branding.homeStarterIdeas"
+              :key="`${index}-${idea.label}`"
               type="button"
               :title="idea.prompt"
               @click="applyStarterPrompt(idea.prompt)"
@@ -794,6 +817,7 @@ onMounted(() => {
         </template>
         </div>
       </section>
+
     </main>
 
     <footer class="home-footer">

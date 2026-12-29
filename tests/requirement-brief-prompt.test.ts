@@ -132,3 +132,15 @@ test("关闭对话硬件生成：可行性判定按软件范围处理", () => {
   assert.ok(!off.reasons.some((reason) => reason.includes("硬件设计范围")));
   assert.equal(off.level, "ok");
 });
+
+test("PWM 亮度记忆仅接受结构化枚举，旧简报和否定句不触发推断", () => {
+  assert.match(BRIEF_SYSTEM_PROMPT, /pwmBrightnessMemory/);
+  const softwareRequirement = "因此不实现恢复上次亮度或掉电记忆等动态行为。";
+  for (const value of ["required", "not_required"]) {
+    assert.equal(normalizeBrief({ softwareRequirement, pwmBrightnessMemory: value }).pwmBrightnessMemory, value);
+    assert.equal(normalizeBrief({ pwm_brightness_memory: value }).pwmBrightnessMemory, value);
+  }
+  for (const value of [null, undefined, "恢复上次亮度", true]) {
+    assert.equal(normalizeBrief({ softwareRequirement, pwmBrightnessMemory: value }).pwmBrightnessMemory, undefined);
+  }
+});

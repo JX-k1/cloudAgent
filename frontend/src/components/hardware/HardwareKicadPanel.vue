@@ -32,6 +32,8 @@ import { useModelStore } from "@/stores/models";
 import {
   formatLogTime,
   isJobRunning,
+  isPendingDraft,
+  pendingNotes,
   jobTimestamp,
   mergeJobLogs,
   shouldRestorePreviewJob,
@@ -201,8 +203,8 @@ async function applyFinishedJob(
   next: HardwareJobView,
   options: { scroll?: boolean } = {},
 ) {
-  if (next.status === "succeeded") {
-    if (next.kind !== "preview") {
+  if (next.status === "succeeded" || isPendingDraft(next)) {
+    if (next.kind !== "preview" && !isPendingDraft(next)) {
       await refreshSavedDesign(options.scroll !== false);
       return;
     }
@@ -305,7 +307,7 @@ async function resumeJob() {
       return;
     }
     // 进页面时回放「已经完成」的任务不再自动滚动：用户刚打开页面，位置交给他自己
-    if (latest.status === "succeeded" && latest.kind !== "preview" && latest.designId === props.designId) return;
+    if (latest.status === "succeeded" && latest.designId && latest.designId === props.designId) return;
     if (latest.status === "succeeded" || (latest.status === "failed" && latest.result?.degraded)) await applyFinishedJob(latest, { scroll: false });
     else if (latest.status === "failed") {
       if (latest.instruction && !command.value) command.value = latest.instruction;
@@ -404,7 +406,8 @@ async function loadPreview(
 ) {
   try {
     const preview = await getKicadPreview(id);
-    if (stopped || (!meta && job.value?.kind === "preview" && job.value.status === "succeeded" && result.value)) return;
+    if (stopped || (!meta && job.value?.status === "succeeded" &&
+        (job.value.kind === "preview" || job.value.result?.pendingReview) && result.value)) return;
     result.value = {
       ok: preview.ok,
       preview,
@@ -755,7 +758,7 @@ function closeSaveDialog() {
     <template v-if="preview">
       <div v-if="!preview.ok || result?.degraded" class="hw-kicad-degraded" role="alert">
         <strong>{{ preview.pendingReview && preview.quality?.status === "review" ? "需求参数待确认，仅供诊断" : "工程检查未通过，仅供诊断" }}</strong>
-        <span>{{ result?.warning || preview.warnings.find(w => w.startsWith("待确认")) || preview.warnings[0] || "禁止投板，请根据报告修正设计。" }}</span>
+        <span>{{ result?.warning || pendingNotes(preview.warnings).join("；") || preview.warnings[0] || "禁止投板，请根据报告修正设计。" }}</span>
       </div>
 
       <div class="hw-kicad-chips">

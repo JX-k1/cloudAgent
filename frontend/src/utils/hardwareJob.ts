@@ -1,3 +1,26 @@
+import type { HardwareCardData, HardwareJobView } from "../api/hardware";
+
+export function briefHardwareState({project, job, design}: HardwareCardData) {
+  if (!project.sourceBriefId) return null;
+  const status = isJobRunning(job) ? "running" : isPendingDraft(job) ? "draft"
+    : design || project.currentDesignId ? "ready" : job?.status === "failed" ? "failed" : "idle";
+  return { briefId: project.sourceBriefId, projectId: project.id, productId: project.productId, status } as const;
+}
+
+export type BriefHardwareState = NonNullable<ReturnType<typeof briefHardwareState>>;
+
+export function isPendingDraft(item?: HardwareJobView | null): boolean {
+  if (!item?.result?.degraded || !item.result.previewId) return false;
+  // 旧任务只在错误明确为需求待确认时回显复核项，保留实际工程错误。
+  return item.result.pendingReview === true || (item.status === "failed" &&
+    item.error === "需求待确认，仅供诊断，禁止投板。" &&
+    item.result.requirementIR?.reviewPolicy?.diagnosticOnly === true);
+}
+
+export function pendingNotes(notes: string[] = []) {
+  return notes.filter(note => /^待(?:确认|核实)/.test(note.trimStart()));
+}
+
 // 硬件设计页恢复「生成中」状态的判定。
 //
 // 生成已改为任务队列（hardware_generation_jobs，kind=preview），页面离开再回来

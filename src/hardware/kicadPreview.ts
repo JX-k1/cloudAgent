@@ -306,6 +306,10 @@ interface PreviewHooks {
   review?: (yaml: string, quality: Quality) => Promise<NonNullable<Quality["review"]>>;
 }
 
+export function isPendingNote(note: string) {
+  return /^待(?:确认|核实)/.test(note.trimStart());
+}
+
 export function allowProduction(checksPassed: boolean, policy?: RequirementIR["reviewPolicy"]) {
   return checksPassed && !policy?.diagnosticOnly;
 }
@@ -549,7 +553,7 @@ async function buildPreview(
   const policy = hooks?.requirementIR?.reviewPolicy;
   const passed = allowProduction(checksPassed, policy);
   if (policy?.diagnosticOnly) {
-    for (const detail of policy.notes.filter(note => note.startsWith("待确认")))
+    for (const detail of policy.notes.filter(isPendingNote))
       quality.notes.push({ code: "PENDING_REQUIREMENT", target: "需求复核", detail });
   }
   if (checksPassed && hooks?.review) {
@@ -682,7 +686,7 @@ async function buildPreview(
     title: nameMatch?.[1]?.trim() || "KiCad Preview",
     createdAt: new Date().toISOString(),
     ok: passed,
-    ...(policy?.diagnosticOnly ? {pendingReview:true} : {}),
+    ...(checksPassed && policy?.diagnosticOnly ? {pendingReview:true} : {}),
     quality,
     metrics: {
       parts: Number(stats.parts ?? 0),

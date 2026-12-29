@@ -96,7 +96,8 @@ test("#82 两轮使用不同型号写法无需重试，格式错误只重试一�
       },
     },message=>logs.push(message));
     assert.equal(calls,malformed?3:2);
-    assert.equal(logs.length,malformed?1:0);
+    assert.equal(logs.length,malformed?2:0);
+    if (malformed) assert.match(logs[1],/重新规划已通过格式校验.*ESP32/);
     assert.equal(r.ir.interfaces.controller,sku);
     if (malformed) assert.match(logs[0],/主控型号只填完整型号/);
   }

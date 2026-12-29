@@ -14,7 +14,7 @@ import {
   type HardwareJobView,
 } from "@/api/hardware";
 import { errMsg } from "@/api/client";
-import { formatLogTime, mergeJobLogs } from "@/utils/hardwareJob";
+import { briefHardwareState, type BriefHardwareState, formatLogTime, isPendingDraft, mergeJobLogs, pendingNotes } from "@/utils/hardwareJob";
 
 const props = defineProps<{
   projectId: number;
@@ -23,6 +23,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  briefState: [state: BriefHardwareState];
   activity: [projectId: number, running: boolean];
   supplement: [name: string, questions: string[]];
   completed: [projectId: number];
@@ -112,6 +113,7 @@ const statusText = computed(() => {
   const item = job.value;
   if (!item) return design.value ? "已完成" : "待生成";
   if (item.status === "queued" || item.status === "running") return phaseText.value;
+  if (reviewDraft.value) return "草稿待确认";
   if (item.status === "succeeded") return "已完成";
   if (item.status === "cancelled") return "已停止";
   if (item.status === "failed") return "失败";
@@ -119,6 +121,7 @@ const statusText = computed(() => {
 });
 
 const statusClass = computed(() => {
+  if (reviewDraft.value) return "is-muted";
   const status = job.value?.status;
   if (status === "succeeded") return "is-done";
   if (status === "failed") return "is-failed";
@@ -137,6 +140,12 @@ const workspaceLink = computed(() => {
   };
 });
 
+const reviewDraft = computed(() => isPendingDraft(job.value));
+const reviewNotes = computed(() => {
+  const result = job.value?.result;
+  const notes = pendingNotes(result?.requirementIR?.reviewPolicy?.notes);
+  return notes?.length ? notes : [result?.warning || "请核实需求参数，禁止投板。"];
+});
 const diagnosticBase = computed(() => {
   const result = job.value?.result;
   return result?.degraded && result.previewId
@@ -194,13 +203,13 @@ function schedule() {
 function settle(jobView: HardwareJobView | null, hasDesign: boolean, wasRunning: boolean) {
   // 有版本且没有正在跑的任务（含复用已有版本、历史版本没留下 job 的情况）就算完成
   const done = jobView
-    ? jobView.status === "succeeded"
+    ? jobView.status === "succeeded" && !jobView.result?.degraded
     : hasDesign;
   if (done && !emittedDone.value) {
     emittedDone.value = true;
     emit("completed", props.projectId);
   }
-  if (jobView?.status === "failed" && !emittedFail.value) {
+  if (jobView?.status === "failed" && !reviewDraft.value && !emittedFail.value) {
     emittedFail.value = true;
     emit("failed", props.projectId, wasRunning);
   }
@@ -213,6 +222,8 @@ async function load(initial = false) {
     if (stopped) return;
     const wasRunning = running.value && next.job?.id === job.value?.id;
     card.value = next;
+    const state = briefHardwareState(next);
+    if (state) emit("briefState", state);
     emit("activity", props.projectId, running.value);
     error.value = "";
     const active = next.job;
@@ -343,7 +354,13 @@ onBeforeUnmount(() => {
       </div>
     </details>
 
-    <div v-if="job?.status === 'failed' && job.result?.review?.code === 'MISSING_PARAMETER'" class="hw-chat-card-attachment">
+    <div v-if="reviewDraft" class="hw-chat-card-attachment">
+      <strong>草稿已生成，请补充参数后重新生成正式版本</strong>
+      <ul><li v-for="note in reviewNotes" :key="note">{{ note }}</li></ul>
+      <button type="button" class="hw-chat-card-btn is-ghost"
+        @click="emit('supplement', project?.name || name, reviewNotes)">在对话中补充参数</button>
+    </div>
+    <div v-else-if="job?.status === 'failed' && job.result?.review?.code === 'MISSING_PARAMETER'" class="hw-chat-card-attachment">
       <strong>生成前还需要确认以下参数</strong>
       <ul>
         <li v-for="(item, index) in job.result.review.inventory.unresolved" :key="index">{{ item }}</li>
@@ -391,7 +408,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="diagnosticBase" class="hw-chat-card-attempts">
-      <strong>最佳草稿未通过工程检查，仅供诊断，禁止投板。</strong>
+      <strong>{{ reviewDraft ? "草稿仅供核对，禁止投板。" : "最佳草稿未通过工程检查，仅供诊断，禁止投板。" }}</strong>
       <a :href="diagnosticBase + '/schematic.svg'" target="_blank" rel="noopener">查看原理图</a>
       <a :href="diagnosticBase + '/pcb.png'" target="_blank" rel="noopener">查看 PCB</a>
       <a :href="diagnosticBase + '/project.zip'" download>下载 KiCad 草稿</a>

@@ -305,8 +305,10 @@ export interface HardwareJobView {
     };
     previewId?: string;
     error?: string | null;
-    /** 未通过 ERC/DRC，返回的是最佳一版 */
+    /** 仅有预览，不能作为正式版本投板 */
     degraded?: boolean;
+    pendingReview?: boolean;
+    requirementIR?: { reviewPolicy?: { notes?: string[]; diagnosticOnly?: boolean } };
     warning?: string | null;
     /** 校验失败时留下的设计草稿/未解决清单（不可下单，仅可下载） */
     acceptance?: import("../../../src/hardware/qualityTypes").AcceptanceReport;

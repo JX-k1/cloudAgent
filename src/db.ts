@@ -145,6 +145,8 @@ export {
   getPublicPlatformSettings,
   updatePlatformIdentity,
   updatePlatformLogo,
+  updatePlatformScope,
+  updatePlatformStarterIdeas,
 } from "./db/platformSettings";
 // 执行后端 / SF 绑定 / SF 任务映射：统一从 db/index 的新模块转出，避免两处维护导出清单
 export * from "./db/executorBackends";

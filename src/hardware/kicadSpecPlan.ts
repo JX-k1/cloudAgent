@@ -126,11 +126,13 @@ export async function planFunctionalBlocks(
     usage.totalTokens += result.usage.totalTokens ?? 0;
     try {
       plan = parsePlan(result.content, requirement, moduleProfile);
+      if (attempt) onLog?.("重新规划已通过格式校验" + (plan.ir.interfaces.controller ? "，主控型号为 " + plan.ir.interfaces.controller : ""));
       break;
     } catch (error) {
       if (attempt || error instanceof RequirementConflict) throw error;
-      onLog?.("首次需求规划格式校验未通过，将按原文重试。原因 " + String(error).slice(0, 300));
-      reason = "\n上次规划无效，请重读原文并返回完整 JSON。不得猜测以消除冲突。诊断：" + String(error).slice(0, 500);
+      const detail = error instanceof Error ? error.message : String(error);
+      onLog?.("模型首次返回的规划格式有误，正在按原文自动重试，无需操作。" + detail.slice(0, 300));
+      reason = "\n上次规划无效，请重读原文并返回完整 JSON。不得猜测以消除冲突。诊断：" + detail.slice(0, 500);
     }
   }
   if (!plan) throw new Error("硬件规划失败");
