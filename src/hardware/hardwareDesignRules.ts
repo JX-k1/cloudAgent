@@ -43,10 +43,12 @@ function isPowerLike(net: string): boolean {
 
 /** 仅从网名推断明确写出的电压；推导不出就返回 null，不做猜测。 */
 export function inferVoltageFromNetName(net: string): number | null {
-  // Preserve the boundary between voltage and capacity in connector labels.
+  // Read a standalone rating before whitespace removal joins it to a description.
   const text = String(net ?? "").toUpperCase()
-    .replace(/(\dV)\s+(?=\d+(?:\.\d+)?\s*(?:MAH|AH)\b)/g, "$1_")
+    .replace(/(\d)\s*V\s+(?=\S)/g, "$1V_")
     .replace(/\s+/g, "");
+  const rating = /(?:^|[^0-9.])(\d+(?:\.\d+)?)V_/.exec(text);
+  if (rating && +rating[1] > 0 && +rating[1] < 100) return +rating[1];
   if (/(?:^|[^0-9])(?:3V3|3\.3V|VCC3V3|VDD3V3|DVDD3V3)/.test(text)) return 3.3;
   if (/(?:^|[^0-9])(?:5V|5\.0V|VCC5|VDD5|VBUS)/.test(text)) return 5;
   if (/(?:^|[^0-9])(?:1V8|1\.8V)/.test(text)) return 1.8;

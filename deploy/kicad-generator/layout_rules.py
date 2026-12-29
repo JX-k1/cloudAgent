@@ -100,6 +100,40 @@ def pair_caps(board, spec, functions=None):
         if best:
             assigned.add(best.reference)
         yield fp, pad, best
+    # A low-side switched load has a flyback diode across the terminal.
+    # Place an unassigned bulk capacitor at its supply pad, never on the
+    # switched return. Do not claim a shared capacitor for multiple loads.
+    ground = spec.board.ground_plane
+    if not ground:
+        return
+    fps = {f.reference: f for f in board.footprints if not getattr(f, "dnp", False)}
+
+    def pairs(symbols):
+        for part in spec.parts:
+            if part.symbol in symbols and part.ref in fps:
+                fp = fps[part.ref]
+                a, b = pad_of(fp, "1"), pad_of(fp, "2")
+                if a and b and a.net and b.net and a.net != b.net:
+                    yield fp, a, b
+
+    flyback = {(k.net, a.net) for _, k, a in pairs({"Diode:SS14", "Device:D_Schottky", "Device:D"})}
+    if not flyback:
+        return
+    drains = {p.pins.get("3") for p in spec.parts if p.symbol == "Transistor_FET:AO3400A"
+              and p.ref in fps and p.pins.get("2") == ground}
+    loads = []
+    for fp, a, b in pairs({"Connector_Generic:Conn_01x02"}):
+        for supply, ret in ((a, b), (b, a)):
+            if (supply.net, ret.net) in flyback and ret.net in drains and supply.net != ground:
+                loads.append((fp, supply))
+    for fp, supply in loads:
+        if sum(pin.net == supply.net for _, pin in loads) != 1:
+            continue
+        choices = [c for c, pos, neg in pairs({"Device:C_Polarized"})
+                   if c.reference not in assigned and c.layer == fp.layer
+                   and pos.net == supply.net and neg.net == ground]
+        if len(choices) == 1:
+            yield fp, supply, choices[0]
 
 
 def placement_boxes(board):

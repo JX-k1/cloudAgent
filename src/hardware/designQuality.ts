@@ -157,6 +157,10 @@ export function validateElectrical(yaml: string, requirement = "", ir?: Requirem
   const design = decodeDesign(yaml);
   const parts = resolvedParts(design);
   const built = buildDesignYaml({ ...design, parts });
+  // The builder chooses catalog defaults when generating a new design. Here
+  // we are auditing an existing one, including any changed or missing package.
+  const footprints = new Map(parts.map(p => [p.ref, p.footprint]));
+  for (const part of built.parts) part.footprint = footprints.get(part.ref);
   const profile = resolveModuleProfile(ir?.interfaces.controller || requirement || parts.map(p => p.symbol).join(" "), getEnabledSpecPartsSync())
     ?? resolveModuleProfile(parts.map(p => p.symbol).join(" "));
   const errors = [...built.errors, ...built.substitutions, ...stripBoardErrors(requirement, design.board)];

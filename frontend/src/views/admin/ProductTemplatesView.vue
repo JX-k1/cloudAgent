@@ -4,7 +4,6 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import {
   createProductTemplate,
   deleteProductTemplate,
-  dryRunProductTemplate,
   exportProductTemplate,
   getProductTemplateTrend,
   importProductTemplate,
@@ -52,9 +51,6 @@ const fromProductVisible = ref(false);
 const fromProductId = ref<number | null>(null);
 const fromProductLoading = ref(false);
 const fromProductUpdate = ref(true);
-const dryRunVisible = ref(false);
-const dryRunLoading = ref(false);
-const dryRunResult = ref<any>(null);
 const versionsVisible = ref(false);
 const versionsLoading = ref(false);
 const versions = ref<any[]>([]);
@@ -68,8 +64,13 @@ const importing = ref(false);
 const versionsTemplateId = ref<number | null>(null);
 const diffRows = ref<Array<{ field: string; before: string; after: string }>>([]);
 const diffVersionLabel = ref("");
+const togglingEnabledId = ref<number | null>(null);
+const togglingFeaturedId = ref<number | null>(null);
 
 const enabledCount = computed(() => list.value.filter((item) => item.enabled === 1).length);
+const featuredCount = computed(
+  () => list.value.filter((item) => Number(item.featured ?? 1) === 1).length,
+);
 const jsonErrors = computed<Record<string, string>>(() => {
   const errors: Record<string, string> = {};
   const check = (
@@ -284,6 +285,7 @@ function toTemplateInput(item: ProductTemplate): ProductTemplateInput {
     prompt: item.prompt,
     sortOrder: nextSortOrder(),
     enabled: false,
+    featured: false,
   };
 }
 
@@ -501,6 +503,50 @@ async function move(item: ProductTemplate, index: number, delta: -1 | 1) {
   }
 }
 
+async function toggleEnabled(
+  item: ProductTemplate,
+  value: boolean | string | number,
+): Promise<void> {
+  if (togglingEnabledId.value != null) return;
+  const enabled = Boolean(value);
+  togglingEnabledId.value = item.id;
+  try {
+    await updateProductTemplate(item.id, { enabled });
+    ElMessage.success(
+      enabled
+        ? `已启用「${item.name}」，首页将展示该模板`
+        : `已停用「${item.name}」，首页不再展示该模板`,
+    );
+    await load();
+  } catch (e) {
+    ElMessage.error(errMsg(e));
+  } finally {
+    togglingEnabledId.value = null;
+  }
+}
+
+async function toggleFeatured(
+  item: ProductTemplate,
+  value: boolean | string | number,
+): Promise<void> {
+  if (togglingFeaturedId.value != null) return;
+  const featured = Boolean(value);
+  togglingFeaturedId.value = item.id;
+  try {
+    await updateProductTemplate(item.id, { featured });
+    ElMessage.success(
+      featured
+        ? `已将「${item.name}」设为首页精选`
+        : `已取消「${item.name}」的首页精选`,
+    );
+    await load();
+  } catch (e) {
+    ElMessage.error(errMsg(e));
+  } finally {
+    togglingFeaturedId.value = null;
+  }
+}
+
 function scopeLabel(value: string | null | undefined): string {
   if (value === "software") return "软件";
   if (value === "hardware") return "硬件";
@@ -548,20 +594,6 @@ async function importFromProduct() {
   }
 }
 
-async function runDryRun(item: ProductTemplate) {
-  dryRunLoading.value = true;
-  dryRunVisible.value = true;
-  dryRunResult.value = null;
-  try {
-    dryRunResult.value = await dryRunProductTemplate(item.id);
-  } catch (e) {
-    ElMessage.error(errMsg(e));
-    dryRunVisible.value = false;
-  } finally {
-    dryRunLoading.value = false;
-  }
-}
-
 async function openVersions(item: ProductTemplate) {
   versionsVisible.value = true;
   versionsLoading.value = true;
@@ -594,7 +626,7 @@ onMounted(load);
       <h2 class="page-h2">产品模板</h2>
       <div style="display: flex; align-items: center; gap: 8px">
         <el-tag type="info" effect="plain">
-          共 {{ list.length }} 个 · 启用 {{ enabledCount }} 个
+          共 {{ list.length }} 个 · 启用 {{ enabledCount }} 个 · 精选 {{ featuredCount }} 个
         </el-tag>
         <el-button :loading="importing" @click="triggerImport">导入</el-button>
         <el-button @click="fromProductVisible = true">从产品导入</el-button>
@@ -615,7 +647,7 @@ onMounted(load);
       :closable="false"
       show-icon
       style="margin-bottom: 14px"
-      title="首页「从模板开始」区域会展示这里启用的模板；模板中的需求描述会带入产品输入框。排序值越小越靠前。"
+      title="首页展示「已发布」「启用」且勾选「首页精选」的模板，支持多个精选；未精选的启用模板会出现在「更多产品灵感」中。排序值越小越靠前。"
     />
 
     <div class="template-stats">
@@ -731,14 +763,61 @@ onMounted(load);
         </template>
       </el-table-column>
 
-      <el-table-column label="状态" width="110">
+      <el-table-column label="展示状态" width="190">
         <template #default="{ row }">
-          <el-tag
-            :type="row.status === 'published' && row.enabled === 1 ? 'success' : 'info'"
-            effect="light"
-          >
-            {{ row.status === "published" ? "已发布" : row.status === "draft" ? "草稿" : "已下架" }}
-          </el-tag>
+          <div class="template-enable">
+            <div class="template-enable-row">
+              <el-tag
+                :type="
+                  row.status === 'published'
+                    ? row.enabled === 1
+                      ? 'success'
+                      : 'warning'
+                    : 'info'
+                "
+                effect="light"
+              >
+                {{
+                  row.status !== "published"
+                    ? row.status === "draft"
+                      ? "草稿"
+                      : "已下架"
+                    : row.enabled === 1
+                      ? "已发布 · 已展示"
+                      : "已发布 · 未启用"
+                }}
+              </el-tag>
+              <el-switch
+                :model-value="row.enabled === 1"
+                size="small"
+                :disabled="row.status !== 'published' || togglingEnabledId === row.id"
+                :aria-label="`${row.enabled === 1 ? '停用' : '启用'}模板 ${row.name}`"
+                :title="
+                  row.status !== 'published'
+                    ? '请先发布模板后再启用'
+                    : row.enabled === 1
+                      ? '点击停用，首页不再展示'
+                      : '点击启用，首页将展示'
+                "
+                @change="toggleEnabled(row, $event)"
+              />
+            </div>
+            <div class="template-enable-row">
+              <span class="template-enable-label">首页精选</span>
+              <el-switch
+                :model-value="Number(row.featured ?? 1) === 1"
+                size="small"
+                :disabled="togglingFeaturedId === row.id"
+                :aria-label="`${Number(row.featured ?? 1) === 1 ? '取消' : '设为'}首页精选 ${row.name}`"
+                :title="
+                  row.status !== 'published' || row.enabled !== 1
+                    ? '设为精选后，还需发布并启用才会展示在首页'
+                    : '开启后作为「精选模板」展示在首页，可同时精选多个'
+                "
+                @change="toggleFeatured(row, $event)"
+              />
+            </div>
+          </div>
         </template>
       </el-table-column>
 
@@ -754,7 +833,6 @@ onMounted(load);
 
       <el-table-column label="操作" width="430" fixed="right">
         <template #default="{ row }">
-          <el-button size="small" @click="runDryRun(row)">测试</el-button>
           <el-button size="small" @click="openVersions(row)">版本</el-button>
           <el-button size="small" @click="openEdit(row)">编辑</el-button>
           <el-button size="small" @click="cloneTemplate(row)">复制</el-button>
@@ -1014,39 +1092,6 @@ onMounted(load);
       </template>
     </el-dialog>
 
-    <el-dialog v-model="dryRunVisible" title="模板测试运行" width="760px" top="5vh">
-      <div v-loading="dryRunLoading">
-        <template v-if="dryRunResult">
-          <el-alert
-            v-for="warning in dryRunResult.warnings"
-            :key="warning"
-            type="warning"
-            :closable="false"
-            :title="warning"
-            style="margin-bottom: 8px"
-          />
-          <el-descriptions :column="2" border size="small">
-            <el-descriptions-item label="产品名">
-              {{ dryRunResult.productPreview.name }}
-            </el-descriptions-item>
-            <el-descriptions-item label="产品族">
-              {{ dryRunResult.productPreview.productFamily || "未设置" }}
-            </el-descriptions-item>
-            <el-descriptions-item label="范围">
-              {{ scopeLabel(dryRunResult.productPreview.scope) }}
-            </el-descriptions-item>
-            <el-descriptions-item label="包装快照">
-              {{ dryRunResult.snapshot ? "是" : "否" }}
-            </el-descriptions-item>
-          </el-descriptions>
-          <div class="form-hint" style="margin: 12px 0 4px">创建时使用的需求</div>
-          <pre class="template-json">{{ dryRunResult.productPreview.brief }}</pre>
-          <div class="form-hint" style="margin: 12px 0 4px">模板快照</div>
-          <pre class="template-json">{{ JSON.stringify(dryRunResult.snapshot, null, 2) }}</pre>
-        </template>
-      </div>
-    </el-dialog>
-
     <el-dialog
       v-model="versionsVisible"
       :title="`版本历史：${versionsTemplateName}`"
@@ -1236,6 +1281,27 @@ onMounted(load);
   color: var(--c-text3);
   font-size: 12px;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.template-enable {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.template-enable-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.template-enable-label {
+  color: var(--c-text3);
+  font-size: 11.5px;
+}
+
+.template-enable :deep(.el-tag) {
   white-space: nowrap;
 }
 

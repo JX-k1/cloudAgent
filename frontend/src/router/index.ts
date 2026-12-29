@@ -11,6 +11,11 @@ const routes: RouteRecordRaw[] = [
   },
   { path: "/login", name: "login", component: () => import("@/views/LoginView.vue"), meta: { public: true } },
   {
+    path: "/my-products",
+    name: "my-products",
+    component: () => import("@/views/MyProductsView.vue"),
+  },
+  {
     path: "/templates/:id",
     name: "template-detail",
     component: () => import("@/views/TemplateDetailView.vue"),

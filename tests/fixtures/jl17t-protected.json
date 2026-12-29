@@ -1,0 +1,119 @@
+{
+  "prompt": "主控与集成功能：采用已收录的 JL-17T1 离线语音 + 大模型模组（SMD36 半孔焊盘，19×36mm）。模组内部已集成音频 Codec、双路 MIC 放大、1.1W@8Ω / 1.6W@4Ω 功放、Wi-Fi 802.11b/g/n、BT5.0 与天线。载板不得重复设计麦克风放大、Codec、功放、Wi-Fi/蓝牙模块或天线。供电（用户已确认）：3.7V 锂电池 + Type-C 充电。Type-C 座输入 5V，经充电管理电路给 3.7V 锂电池充电；电池经电池保护电路后直接送到模组脚 2 VCC。模组 VCC 只允许 2.5～5.5V，工作瞬时电流 800mA，电源路径与地线按 1A 设计。音频接口：语音采集用外接咪头，板上放 2P 咪头座，按模组规格书接 M1±/M2±（双咪按 M1/M2 配对），偏置与滤波按规格书最小外围。语音输出使用模组内置功放，经板上 2P 喇叭插座接 SPK±，外接 8Ω ≥1.6W 喇叭；功放芯片不外加。载板只放端子，不放麦克风或喇叭器件。模组引脚约束：脚 3（IO_VDD）与 17/18/19/31/32/33 悬空不接；脚 35 是 3V3 输出（总负载 ≤200mA），不得外灌 3.3V，也不得并接稳压器输出。板框与布局：2 层板，板框按娃娃内部空间确定，不超过 100×100mm，常规 FR-4，无铅工艺。天线位于模组左上角 17.6×6.8mm 区域，其下方 3mm 内不铺铜、不走线。外设范围：产品为纯语音形态，不配置屏幕、按键、指示灯（用户未提出）。\n硬件约束：主控已指定为 JL-17T1 模组（part:jl17t:JL-17T1），不再更换或重新选型\n硬件约束：供电已确认为 3.7V 锂电池 + Type-C 充电，需包含充电管理与电池保护电路\n硬件约束：模组 VCC 只允许 2.5～5.5V，瞬时 800mA，电源走线按 1A 设计\n硬件约束：模组内部已集成 Codec、MIC 放大、功放、Wi-Fi 与蓝牙，载板不得重复设计音频链路或射频电路\n硬件约束：脚 35（3V3 输出，≤200mA）只能带小负载，不得外灌 3.3V，也不得并接稳压器输出\n硬件约束：天线区下方 3mm 内不铺铜、不走线\n硬件约束：平台默认 2 层板，板框不超过 100×100mm\n硬件约束：外壳仅做结构建议，不承诺量产",
+  "facts": {
+    "dedicated": {},
+    "power": {
+      "input": "usb",
+      "inputs": [
+        {
+          "source": "usb",
+          "voltage": 5,
+          "evidence": "Type-C 座输入 5V，经充电管理电路给 3.7V 锂电池充电"
+        },
+        {
+          "source": "battery",
+          "voltage": 3.7,
+          "evidence": "电池经电池保护电路后直接送到模组脚 2 VCC"
+        }
+      ],
+      "voltage": 5,
+      "mains": "none",
+      "switchesMains": false,
+      "evidence": [
+        "Type-C 座输入 5V，经充电管理电路给 3.7V 锂电池充电；电池经电池保护电路后直接送到模组脚 2 VCC",
+        "产品为纯语音形态，不配置屏幕、按键、指示灯"
+      ]
+    },
+    "board": {
+      "layers": 2,
+      "maxWidthMm": 100,
+      "maxHeightMm": 100
+    },
+    "controller": "JL-17T1",
+    "microphone": {
+      "allowed": [
+        "external2P"
+      ],
+      "evidence": "语音采集用外接咪头，板上放 2P 咪头座，按模组规格书接 M1±/M2±（双咪按 M1/M2 配对），偏置与滤波按规格书最小外围"
+    },
+    "button": "forbidden",
+    "controlOutput": null,
+    "regulatedVoltages": [],
+    "portCounts": [],
+    "powerPaths": [
+      {
+        "source": "usb",
+        "to": "battery",
+        "evidence": "Type-C 座输入 5V，经充电管理电路给 3.7V 锂电池充电"
+      },
+      {
+        "source": "battery",
+        "to": "controller",
+        "evidence": "电池经电池保护电路后直接送到模组脚 2 VCC"
+      }
+    ],
+    "ph2Ports": [],
+    "speaker2P": true,
+    "uart4P": false,
+    "programming": null,
+    "display": null,
+    "conflicts": []
+  },
+  "inventory": {
+    "dedicated": {},
+    "kind": "digital",
+    "input": "usb",
+    "onboardMains": false,
+    "switchesMains": false,
+    "evidence": "供电（用户已确认）：3.7V 锂电池 + Type-C 充电。",
+    "controllers": [
+      {
+        "model": "JL-17T1",
+        "quantity": 1,
+        "match": "exact",
+        "evidence": "采用已收录的 JL-17T1 离线语音 + 大模型模组（SMD36 半孔焊盘，19×36mm）。"
+      }
+    ],
+    "interfaces": [],
+    "powerDomains": [
+      {
+        "role": "input",
+        "voltage": 5,
+        "source": "usb",
+        "evidence": "Type-C 座输入 5V，经充电管理电路给 3.7V 锂电池充电"
+      },
+      {
+        "role": "battery",
+        "voltage": 3.7,
+        "source": "battery",
+        "evidence": "供电（用户已确认）：3.7V 锂电池 + Type-C 充电。"
+      }
+    ],
+    "powerPaths": [
+      {
+        "source": "usb",
+        "to": "battery",
+        "evidence": "Type-C 座输入 5V，经充电管理电路给 3.7V 锂电池充电"
+      },
+      {
+        "source": "battery",
+        "to": "controller",
+        "evidence": "电池经电池保护电路后直接送到模组脚 2 VCC。"
+      }
+    ],
+    "ph2Ports": [],
+    "peripherals": {
+      "microphone": "external2P",
+      "speaker2P": true,
+      "programming": false,
+      "displayHeader": false,
+      "button": "forbidden"
+    },
+    "board": {
+      "layers": 2,
+      "maxWidthMm": 100,
+      "maxHeightMm": 100
+    },
+    "unresolved": []
+  }
+}

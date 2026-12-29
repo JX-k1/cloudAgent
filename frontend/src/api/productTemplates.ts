@@ -32,6 +32,7 @@ export interface ProductTemplateInput {
   prompt?: string;
   sortOrder?: number;
   enabled?: boolean;
+  featured?: boolean;
 }
 
 export interface TemplateCheck {
@@ -68,11 +69,36 @@ export interface TemplateDemoDesign {
   } | null;
 }
 
+export interface TemplateDemoSoftwareArtifact {
+  kind: string;
+  label: string;
+  filename: string;
+  sizeBytes: number | null;
+  taskName: string;
+  createdAt: string;
+  downloadUrl: string;
+}
+
+export interface TemplateDemoHardwareArtifact {
+  id: number;
+  type: string;
+  label: string;
+  filename: string;
+  sizeBytes: number | null;
+  projectName: string;
+  revision: number | null;
+  downloadUrl: string;
+}
+
 export interface TemplateDemo {
   productId: number;
   name: string;
   designs: TemplateDemoDesign[];
   firmwareCount: number;
+  softwareTotal?: number;
+  hardwareTotal?: number;
+  software?: TemplateDemoSoftwareArtifact[];
+  hardware?: TemplateDemoHardwareArtifact[];
 }
 
 export interface TemplateDraftResult {

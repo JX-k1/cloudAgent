@@ -17,6 +17,7 @@ export interface KicadPreviewResult {
   title: string;
   createdAt: string;
   ok: boolean;
+  pendingReview?: boolean;
   metrics: KicadPreviewMetrics;
   quality?: Quality;
   files: {

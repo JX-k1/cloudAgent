@@ -376,7 +376,7 @@ const canSend = computed(
   () =>
     !readOnly.value &&
     !chat.streaming &&
-    !isStopping.value &&
+    !canStop.value &&
     !startingDraft.value &&
     uploadingCount.value === 0 &&
     (input.value.trim().length > 0 || readyAttachments.value.length > 0),
@@ -832,7 +832,7 @@ async function submitBriefAnswers(answers: RequirementBriefAnswer[]) {
 }
 
 async function sendMessage() {
-  if (isStopping.value) return;
+  if (canStop.value) return;
   if (readOnly.value) {
     showToast("产品已归档，仅支持查看，不能继续对话");
     return;
@@ -1165,7 +1165,7 @@ onBeforeUnmount(() => {
                 </svg>
                 <!-- {{ isStopping ? "停止中…" : "停止" }} -->
               </button>
-              <button v-if="!chat.streaming && !isStopping" id="send-btn" :disabled="!canSend" @click="sendMessage">
+              <button v-else id="send-btn" aria-label="发送" :disabled="!canSend" @click="sendMessage">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <line x1="12" y1="19" x2="12" y2="5"></line>
                   <polyline points="5 12 12 5 19 12"></polyline>

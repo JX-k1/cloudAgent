@@ -1,5 +1,6 @@
 import { defaultMicSocket } from "./audioRequirements";
 import { documentedMatch } from "./requirement/capabilities";
+import { modelKey, wroomCode } from "./requirement/controllerModel";
 import { isBoardConnector } from "./connectors";
 import { dcRails } from "./electricalGraph";
 import { speakerInterfaceFromText, extractTargetModule, micInterfaceFromText, wantsDigitalMic } from "./moduleProfiles";
@@ -31,7 +32,7 @@ export function requiredVoiceModule(text: string): string | undefined {
   return canonical(explicit[1]);
 }
 
-type Selection = { libId?: unknown; symbol?: unknown; value?: unknown };
+type Selection = { libId?: unknown; symbol?: unknown; value?: unknown; footprint?: unknown };
 type Signal = "SDA" | "SCL" | "CS" | "DC";
 type Display = Readonly<{
   size: number;
@@ -101,12 +102,12 @@ export function interfacePrompt(spec: InterfaceRequirements): string {
   return "接口约束（external2P 为外接咪头加板上 2P 咪头座，PCB 只放咪头座，正负端分别接目标通道，不额外放驻极体，speaker2P 为独立 SPK± 喇叭端子，uart4P 仅接 TX/RX/GND 且另留一脚悬空，display 为屏幕排母，ports 指定主控引脚，module3V3 要接模组输出）\n" + JSON.stringify(spec);
 }
 
-const key = (s: string) => s.toUpperCase().replace(/[-_ ]/g, "");
 export function matchesController(p: Selection, id: string, match: "exact" | "family" = "exact") {
   const symbol = String(p.libId || p.symbol || "");
+  if (wroomCode(id)) return (!p.footprint || p.footprint === symbol) && documentedMatch(symbol, p.value, id);
   if (documentedMatch(symbol, p.value, id)) return true;
-  const actual = key(symbol.split(":").pop() ?? "");
-  return match === "family" ? actual.startsWith(key(id)) : actual === key(id);
+  const actual = modelKey(symbol.split(":").pop() ?? "");
+  return match === "family" ? actual.startsWith(modelKey(id)) : actual === modelKey(id);
 }
 
 type Input = string | InterfaceRequirements;

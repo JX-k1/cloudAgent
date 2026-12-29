@@ -1,4 +1,5 @@
 import { repairGeneratedDesign } from "./requirement/repair";
+import { controllerDiagnostic, controllerSelectionPrompt, lookupControllers, type ControllerLookup } from "./requirement/controllerLibrary";
 import { blockers, evaluateAcceptance, type AcceptanceReport } from "./requirement/acceptance";
 import { stringify } from "yaml";
 import { invokeRepair } from "./repairTools";
@@ -202,8 +203,8 @@ export const KICAD_SPEC_SYSTEM_PROMPT = [  "你是资深硬件工程师，负责
   "   symbol: RF_Module:ESP32-S3-WROOM-1",
   "   footprint: RF_Module:ESP32-S3-WROOM-1",
   "   固定引脚: 1 GND, 2 3V3, 3 EN, 27 IO0(BOOT), 40 GND, 41 GND",
-  "   可用 GPIO（模块引脚号: 引脚名）: 4:IO4, 5:IO5, 6:IO6, 7:IO7, 12:IO8, 17:IO9, 18:IO10, 19:IO11, 20:IO12, 21:IO13, 22:IO14, 8:IO15, 9:IO16, 10:IO17, 11:IO18, 13:IO19, 14:IO20, 23:IO21, 35:IO42, 34:IO41, 33:IO40, 32:IO39, 31:IO38, 30:IO37, 29:IO36, 28:IO35, 25:IO48, 24:IO47, 38:IO2, 39:IO1",
-  "   外设多时按上面顺序取用（I2C 占用 SCL/SDA 两个，I2S 占用 WS/BCLK/DATA 三个，每个舵机 1 个 PWM，按键 1 个）；36/37 是 UART0，15/16/26 是 strapping，禁止使用。",
+  "   可用 GPIO（模块引脚号: 引脚名）: 4:IO4, 5:IO5, 6:IO6, 7:IO7, 12:IO8, 17:IO9, 18:IO10, 19:IO11, 20:IO12, 21:IO13, 22:IO14, 8:IO15, 9:IO16, 10:IO17, 11:IO18, 13:IO19, 14:IO20, 23:IO21, 35:IO42, 34:IO41, 33:IO40, 32:IO39, 31:IO38, 25:IO48, 24:IO47, 38:IO2, 39:IO1",
+  "   外设多时按上面顺序取用（I2C 占用 SCL/SDA 两个，I2S 占用 WS/BCLK/DATA 三个，每个舵机 1 个 PWM，按键 1 个）；UART0 调试座用 37 TXD0、36 RXD0 和 GND 同座引出，禁止用 36/37 做其他 GPIO，未用时 nc。15/16/26 是 strapping，禁止使用。八线 PSRAM 版本（如 N8R8）的 28/29/30 接内部存储器，必须放进 nc。",
   "   未使用的引脚必须全部放进 nc（5-26、28-39 里没列出来的也算未使用）。",
   "2) ESP32-S3-WROOM-1U（外部天线，板框可以 60x40）",
   "   symbol: RF_Module:ESP32-S3-WROOM-1（1U 没有独立 symbol，复用 WROOM-1 symbol）",
@@ -260,13 +261,13 @@ export const KICAD_SPEC_SYSTEM_PROMPT = [  "你是资深硬件工程师，负责
   "- 麦克风走 I2S（仅数字 MEMS 方案）：WS -> I2S_WS、BCLK -> I2S_BCLK、DATA -> I2S_DATA（各接 ESP32 GPIO），SEL 接 GND，VDD 接 +3V3 并配 100nF+1uF 去耦；模组自带音频链路或走 2P 咪头端子时不要放麦克风器件。",
   "- 舵机：每个舵机一条 SERVOn_PWM，接目标模组资料明确标注支持硬件 PWM 的引脚（不是任意 GPIO）；2 接需求指定的舵机电源轨、3 接对应功率地，不要默认与逻辑共用 VCC。接口处并需求要求容量的电解电容 + 100nF：用 Device:C_Polarized 配真实极性电解封装（470uF 不可用 0402），并靠近接口。需求说 1-2 个舵机就放对应数量（每个一个 3pin 接口）。",
   "- 单点共地要求：需拆出功率地/逻辑地网并用单颗 0Ω/网蒂汇接；仅用同一个 GND 整片铺地不满足，应改写拓扑或向用户澄清。",
-  "- 锂电：MCP73831 的 VDD 接 +5V（USB 侧）、VBAT 接 BAT+、PROG 用 2k 到 GND（约 500mA）、STAT 可串 1k + LED 到 +5V；电池座 1 接 BAT+、2 接 GND；BAT+ 经 D_Schottky（2 接 BAT+、1 接 VCC）并入 VCC，+5V 也经另一只 D_Schottky（2 接 +5V、1 接 VCC）并入 VCC，两只二极管构成 ORing，保证 USB 与电池互不倒灌。",
+  "- 锂电：MCP73831 的 VDD 接 +5V（USB 侧）、VBAT 接 BAT+、PROG 用 2k 到 GND（约 500mA）、STAT 仅明确要求时接充电指示灯，否则悬空；电池座 1 接 BAT+、2 接电芯负极，低侧保护时电芯负极与系统地分开；仅明确双源供电时才使用以下方案：BAT+ 经 D_Schottky（2 接 BAT+、1 接 VCC）并入 VCC，+5V 也经另一只 D_Schottky（2 接 +5V、1 接 VCC）并入 VCC，两只二极管构成 ORing，保证 USB 与电池互不倒灌。",
   "- I2S 数字功放：本机用真实 Audio:MAX98357A（不能用模拟输入 PAM8301）。1 DIN 接 ESP32 的 I2S 播放数据、16 BCLK 接 I2S_BCLK、14 LRCLK 接 I2S_LRCLK；2 GAIN_SLOT 接 GND、4 SD_MODE 接 VCC、7/8 VDD 接 VCC、3/11/15/17 接 GND、9 OUTP 接 SPK_P、10 OUTN 接 SPK_N、5/6/12/13 为 nc。麦克风 SD 与功放 DIN 是两条独立数据线，不可接在同一网络；麦克风与功放可共享 BCLK/LRCLK。",
-  "- 触摸交互：目录没有电容触摸电极，用板载机械按键 SW（1 接触摸/唤醒网络、2 接 GND，配 10k 上拉）替代触摸，按键网络名用 KEY_TOUCH。",
+  "- 触摸交互：使用主控触摸引脚时保留触摸电极连接，若无法实现须注明待核实。禁止擅自改用机械开关。",
   "- 板框：WROOM-1 用 80x60；WROOM-1U 用 60x40。若器件数超过 20 个、或有大电流 5V 输入/多路输出，优先用 80x60，避免布线拥塞。",
   "- 最多 48 个器件；不要生成未在目录中的器件。",
   "- 安装孔不要放进 parts：四角孔写 board.mounting_holes（M2=2.2、M2.5=2.7、M3=3.2，单位是孔径 mm，固定四角各 1 个）；Mechanical:MountingHole 是 0 脚符号，MountingHole:* 是封装不是 symbol，也不要用 Connector_Generic:Conn_01x01 / MK1..MK4 冒充定位孔。",
-  "- 需求里提到的功能块必须各自落到具体器件上，不能只留外部接口、也不能以「首版简化」为由省略：屏幕 -> OLED（Display_Graphic:ER_OLEDM0.91_1x-I2C）；每 1 个舵机 -> 1 个 Motor_Servo 3pin 接口（需求说 2 个就放 2 个）；锂电 -> MCP73831 + 电池座 + 2 只 ORing 肖特基；触摸按键 -> SW_Push；麦克风/咪头 -> 见下一条。",
+  "- 需求里提到的功能块必须各自落到具体器件上，不能只留外部接口、也不能以「首版简化」为由省略：外接屏幕按原文接口和针序放连接器，板载屏幕才放屏幕器件；每 1 个舵机 -> 1 个 Motor_Servo 3pin 接口（需求说 2 个就放 2 个）；锂电 -> MCP73831 + 电池座，按需添加保护和隔离；仅明确要求机械按键时使用 SW_Push；麦克风/咪头 -> 见下一条。",
   "- 麦克风/语音：需求写「咪头接口用 PH2.0/2P 端子」「预留麦克风/喇叭连接通路」或目标模组自带 MIC 偏置/Codec（CI-03T、SU-03T 等）时，只用 2P 端子（Connector_Generic:Conn_01x02）把模组 MIC\\xB1 引出，不要放麦克风/喇叭器件；只有需求明确要 I2S/MEMS 数字麦克风时才用 Sensor_Audio:SPH0645LM4H（本机库真实存在），且 libId 必须是 search_parts 返回过的真实符号。",
   "- 所有 YAML 值使用普通字符串/数字；不要输出注释。",
   "- design.yaml 只允许这 6 个顶层键：name、fab、board、power_nets、net_classes、parts。固件代码、外壳结构、设计说明都不属于本文件，不要写 firmware / enclosure / design_notes 等额外键。",
@@ -970,6 +971,7 @@ async function generateAutonomousSpec(
   config: AppConfig,
   text: string,
   plan: Awaited<ReturnType<typeof planFunctionalBlocks>>,
+  controllers: ControllerLookup[],
   moduleProfile: ModulePeripheralProfile | null,
   hooks?: KicadSpecLogHooks,
   preferredModel?: string,
@@ -1001,6 +1003,12 @@ async function generateAutonomousSpec(
   const blocks = augmentBlocks(plan.blocks, text, moduleProfile, (line) => {
     specLog(hooks, `功能块收敛：${line}`);
   }, interfaces, plan.ir);
+  const primary = controllers.find(row=>row.model===interfaces.controller && row.status==="found");
+  const target = blocks.find(block=>block.block==="controller");
+  if (primary?.symbol && target) {
+    target.query = primary.symbol.split(":")[1];
+    target.minPins = primary.pins ?? 1;
+  }
   specLog(
     hooks,
     `器件选型：需求拆解为 ${blocks.length} 个功能块：${blocks
@@ -1011,7 +1019,8 @@ async function generateAutonomousSpec(
   try {
     specLog(hooks, "开始器件选型：模型可调用检索工具（search_parts / get_part）");
     const run = await runPartSelectionAgent(config, text, {
-      interfaces, blocks, kind: plan.ir.inventory?.kind, decisions: decisionPrompt(plan.ir),
+      interfaces, blocks, kind: plan.ir.inventory?.kind,
+      decisions: decisionPrompt(plan.ir) + "\n" + controllerSelectionPrompt(controllers),
       domain,
       moduleProfile,
       modelName: preferredModel,
@@ -1091,19 +1100,21 @@ export async function generateKicadSpec(
   const hint = resolveModuleProfile(text, getEnabledSpecPartsSync());
   specLog(hooks, "规划功能块并独立复核主控、端口数量和供电边界");
   const plan = await planFunctionalBlocks(config, text, hooks?.signal,
-    call => reportSpecUsage(hooks, call), hint, defaultModel);
+    call => reportSpecUsage(hooks, call), hint, defaultModel, undefined, line => specLog(hooks,line));
   const ir = plan.ir;
   for (const note of ir.reviewPolicy?.notes ?? []) specLog(hooks, note);
   hooks?.onRequirement?.(ir);
   const { interfaces } = ir;
   const profile = interfaces.controller ? resolveModuleProfile(interfaces.controller, getEnabledSpecPartsSync()) ?? hint : hint;
   assertRequirementFeasible(text, profile);
+  const controllers = lookupControllers(ir.inventory?.controllers ?? []);
+  for (const row of controllers) specLog(hooks,"器件选型 · " + controllerDiagnostic(row));
   specLog(hooks, "设计域：" + (ir.inventory ? boardKindNames[ir.inventory.kind] : ir.domain) +
     "，依据：" + ir.facts.power.evidence.join(" / "));
   if (interfacePrompt(interfaces)) specLog(hooks, "已解析接口约束 " + JSON.stringify(interfaces));
   const mode = kicadSpecMode();
   if (mode !== "catalog") {
-    const autonomous = await generateAutonomousSpec(config, text, plan, profile, hooks, defaultModel);
+    const autonomous = await generateAutonomousSpec(config, text, plan, controllers, profile, hooks, defaultModel);
     if (autonomous) return { ...autonomous, requirementIR: ir };
     if (mode === "autonomous") {
       throw new Error(
@@ -1115,7 +1126,8 @@ export async function generateKicadSpec(
   }
 
   const staged = !!getPartLibrary();
-  const catalogPrompt = [specSystemPrompt(text, profile), decisionPrompt(ir), interfacePrompt(interfaces), ...boardRulesLines(ir.domain, ir.inventory?.kind)].join("\n");
+  const catalogPrompt = [specSystemPrompt(text, profile), decisionPrompt(ir), controllerSelectionPrompt(controllers),
+    interfacePrompt(interfaces), ...boardRulesLines(ir.domain, ir.inventory?.kind)].join("\n");
   const result = await invokeHardwareModel(
     config,
     [

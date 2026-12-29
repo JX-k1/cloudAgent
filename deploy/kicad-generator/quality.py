@@ -19,12 +19,14 @@ ROLES = {
     "Battery_Management:DW01A": {"CELL+": [5], "CELL-": [6]},
     "Battery_Management:MCP73831-2-OT": {"GND": [2], "BAT": [3], "VDD": [4], "PROG": [5]},
     "Regulator_Linear:AP2112K-3.3": {"VDD": [1], "GND": [2], "EN": [3], "NC": [4], "3V3": [5]},
+    # TSR 1-2433, positive output circuit, https://www.tracopower.com/products/tsr1.pdf
+    "Converter_DCDC:TSR_1-2433": {"VDD": [1], "GND": [2], "3V3": [3]},
 }
 
 PATTERNS = {
     "GND": r"(?:.*_)?(?:GND|VSS)\d*|[ADP]GND|0V",
     "3V3": r"\+?3[.V]3V?|V(?:DD|CC)_?3V3",
-    "CELL-": r"(?:V?BAT|CELL|B)(?:_?(?:N|NEG|MINUS)|-)",
+    "CELL-": r"(?:V_?)?(?:BATT?|CELL|B)(?:_?(?:N|NEG|MINUS)|-)",
     "BAT": r"(?:V?BAT|CELL|B)(?:_?(?:P|POS|PLUS)|\+)?",
     "WS": r"(?:.*_)?(?:LRCK|LRCLK|WS|FSYNC)\d*",
     "BCLK": r"(?:.*_)?(?:BCLK|BCK|SCK|SCLK)\d*",
@@ -83,6 +85,12 @@ def pin_issues(spec):
                     issue("PIN_ROLE", f"{p.ref}.{pin}", f"{p.symbol} 期望 {role}，实际 {net or 'NC'}")
         if p.symbol == "Audio:MAX98357A" and p.pins.get("7") != p.pins.get("8"):
             issue("SPLIT_SUPPLY", p.ref, "功放两个 VDD 引脚异网")
+        if p.symbol == "Converter_DCDC:TSR_1-2433":
+            vin = p.pins.get("1", "")
+            volts = re.fullmatch(r"\+?(\d+(?:[.V]\d+)?)V?", vin.upper())
+            out_of_range = volts and not 4.75 <= float(volts[1].replace("V", ".")) <= 36
+            if out_of_range or matches("3V3", vin) or matches("GND", vin) or vin == p.pins.get("3"):
+                issue("VOLTAGE_RANGE", f"{p.ref}.1", "TSR 1-2433 输入应为 4.75–36 V，须与输出分开")
         if p.symbol == "Battery_Management:DW01A":
             neg = p.pins.get("6")
             if neg and neg == p.pins.get("5"):

@@ -122,6 +122,7 @@ const form = reactive({
   statusTouched: false,
   sortOrder: 0,
   enabled: true,
+  featured: true,
 });
 
 const customDeliverable = ref("");
@@ -249,6 +250,7 @@ function resetForm(): void {
     form.statusTouched = true;
     form.sortOrder = source.sort_order ?? 0;
     form.enabled = source.enabled === 1;
+    form.featured = source.featured === undefined ? true : source.featured === 1;
   } else {
     editingId.value = null;
     form.name = "";
@@ -281,6 +283,7 @@ function resetForm(): void {
     form.statusTouched = false;
     form.sortOrder = 0;
     form.enabled = true;
+    form.featured = true;
     originalStatus.value = "draft";
   }
   if (props.prefill) applyDraft(props.prefill);
@@ -346,6 +349,7 @@ function applyDraft(draft: ProductTemplateInput): void {
   form.status = "published";
   form.statusTouched = false;
   form.enabled = true;
+  form.featured = draft.featured ?? true;
   if (draft.sortOrder !== undefined && draft.sortOrder !== null) {
     form.sortOrder = draft.sortOrder;
   }
@@ -595,6 +599,7 @@ function buildPayload(status: "draft" | "published" | "deprecated"): ProductTemp
     prompt: form.prompt.trim(),
     sortOrder: form.sortOrder,
     enabled: form.enabled,
+    featured: form.featured,
   };
 }
 
@@ -1068,13 +1073,14 @@ watch(
                 :min="1"
                 placeholder="产品 ID（可留空）"
               />
-              <span class="tw-hint">填写跑通的产品 ID 后，详情页会展示它的真实产物</span>
+              <span class="tw-hint">填写已跑通且含软件 / 硬件产物的产品 ID 后，详情页会展示并允许下载真实产物</span>
             </el-form-item>
 
             <el-form-item label="版本/排序">
               <el-input-number v-model="form.version" :min="1" />
               <el-input-number v-model="form.sortOrder" :min="0" :step="10" style="margin-left: 12px" />
               <el-switch v-model="form.enabled" style="margin-left: 12px" active-text="启用" />
+              <el-switch v-model="form.featured" style="margin-left: 12px" active-text="首页精选" />
             </el-form-item>
           </el-form>
         </div>

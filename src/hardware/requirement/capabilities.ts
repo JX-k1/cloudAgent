@@ -1,5 +1,8 @@
 import type { Inventory } from "./inventory";
 import type { BuiltDesignPart } from "../kicadDesignBuild";
+import { dcRails, TSR_2433, TSR_2433_LIMITS } from "../electricalGraph";
+import { isGroundNet } from "../designDomain";
+import { wroomCode } from "./controllerModel";
 
 type Signal = Exclude<Inventory["interfaces"][number]["type"],"PWM_OR_GPIO">;
 export type Route = Readonly<{
@@ -17,12 +20,17 @@ type Controller = {
   forbidden?: string[];
   output?: string;
   logic?: number;
+  pwmChannels?: number;
   routes: Route[];
 };
 
 const pair = (type: Signal, channel: string, ...pins:string[]):Route => ({type,channel,pins});
 const individual = (type:Signal, ...pins:string[]) => pins.map(p => pair(type,p,p));
 const pwm = (channel:string, pin:string) => pair("PWM",channel,pin);
+// LEDC can be routed through the GPIO matrix. Exclude boot straps, UART0
+// and the pads reserved by octal PSRAM. Pin numbers here are module pads.
+const s3Outputs = ["4","5","6","7","8","9","10","11","12","13","14","17","18","19","20","21","22",
+  "23","24","25","31","32","33","34","35","38","39"];
 const controllers: Controller[] = [
   {
     symbol:"ci03t:CI-03T",models:["CI-03T"],source:"docs/ci03t-module.md",
@@ -61,9 +69,13 @@ const controllers: Controller[] = [
   },
   {
     symbol:"RF_Module:ESP32-S3-WROOM-1",models:["ESP32-S3-WROOM-1"],
-    source:"KiCad RF_Module:ESP32-S3-WROOM-1",supply:["2"],ground:["1","40","41"],
-    routes:[pair("UART","0","37","36"),...individual("GPIO","4","5","6","7","8","9","10","11","12",
-      "15","17","18","19","20","21","22","23","24","25","26","27","31","32","33","34","35","38","39")],
+    source:"https://documentation.espressif.com/esp32-s3-wroom-1_wroom-1u_datasheet_en.pdf#page=11",
+    supply:["2"],ground:["1","40","41"],logic:3.3,pwmChannels:8,
+    // ADC1 only. Keep the strapping pin IO3 out of automatic assignments.
+    routes:[pair("UART","0","37","36"),
+      ...["39","38",null,"4","5","6","7","12","17","18"].flatMap((pin, ch) =>
+        pin ? [pair("ADC","ADC1_CH" + ch,pin)] : []),
+      ...individual("GPIO",...s3Outputs), ...individual("PWM",...s3Outputs)],
   },
   {
     // DS5319 table 5. Default AF assignments only, no implied remap.
@@ -86,13 +98,24 @@ const controllers: Controller[] = [
 const normalize = (s:string) => s.toUpperCase().replace(/[-_ ]/g,"");
 const bySymbol = new Map(controllers.map(c => [c.symbol, c]));
 const byModel = new Map(controllers.flatMap(c => c.models.map(m => [normalize(m),c] as const)));
-export const controllerCapability = (symbol:string) => bySymbol.get(symbol);
-export const modelCapability = (model:string) => byModel.get(normalize(model));
+export function controllerCapability(symbol:string, value?:unknown) {
+  const cap = bySymbol.get(symbol);
+  if (cap && symbol === "RF_Module:ESP32-S3-WROOM-1" && typeof value === "string" &&
+      /R(?:8|16VA)$/.test(wroomCode(value) ?? "")) return {...cap,forbidden:["28","29","30"]};
+  return cap;
+}
+export function modelCapability(model:string) {
+  const code = wroomCode(model);
+  return code?.startsWith("ESP32-S3-WROOM-1-") ? controllerCapability("RF_Module:ESP32-S3-WROOM-1",code)
+    : byModel.get(normalize(model));
+}
 
 // A shared KiCad symbol identifies a package, not an ordering code. Require the
 // exact part number in the BOM as well, never trust an arbitrary value alone.
 export function documentedMatch(symbol:string, value:unknown, model:string) {
   const cap = modelCapability(model);
+  const code = wroomCode(model);
+  if (code) return cap?.symbol === symbol && typeof value === "string" && wroomCode(value) === code;
   return !!cap && cap.symbol === symbol &&
     (cap.models.some(m => normalize(m) === normalize(symbol.split(":")[1])) ||
       normalize(String(value ?? "")) === normalize(model));
@@ -100,9 +123,11 @@ export function documentedMatch(symbol:string, value:unknown, model:string) {
 
 export function capabilityPrompt(inv:Inventory):string {
   const entries = inv.controllers.flatMap(c => {
-    const cap = modelCapability(c.model);
+    const family = c.match === "family" && ["ESP32S3", "ESP32S3WROOM"].includes(normalize(c.model));
+    const cap = modelCapability(family ? "ESP32-S3-WROOM-1" : c.model);
     if (!cap) return [];
-    return [{symbol:cap.symbol,value:c.model,supply:cap.supply,ground:cap.ground,NC:cap.forbidden,
+    return [{symbol:cap.symbol,value:family ? cap.models[0] : c.model,supply:cap.supply,ground:cap.ground,NC:cap.forbidden,
+      pwmChannels:cap.pwmChannels,
       output3V3:cap.output, routes:cap.routes.filter(r=>inv.interfaces.some(i=>
         i.type === r.type || (i.type === "PWM_OR_GPIO" && (r.type === "PWM" || r.type === "GPIO"))))}];
   });
@@ -110,8 +135,13 @@ export function capabilityPrompt(inv:Inventory):string {
 }
 
 export type PowerDevice = { input:string; output:string; ground?:string; enable?:string; voltage?:number;
+  synchronousBoost?: { switchPin:string; secondGround:string };
   kind:"regulator"|"charger"|"diode"; source:string };
 const devices = new Map<string,PowerDevice>([
+  ["Regulator_Switching:LTC3525-5",{input:"3",output:"4",ground:"2",enable:"1",voltage:5,
+    kind:"regulator",synchronousBoost:{switchPin:"6",secondGround:"5"},
+    source:"https://www.analog.com/media/en/technical-documentation/data-sheets/3525fc.pdf#page=8"}],
+  [TSR_2433,{input:"1",output:"3",ground:"2",voltage:3.3,kind:"regulator",source:TSR_2433_LIMITS.source}],
   ["Battery_Management:MCP73831-2-OT",{input:"4",output:"3",ground:"2",kind:"charger",source:"MCP73831 DS20001984H"}],
   ["Regulator_Linear:AP2112K-3.3",{input:"1",output:"5",enable:"3",ground:"2",voltage:3.3,kind:"regulator",source:"KiCad Regulator_Linear:AP2112K-3.3"}],
   ...["Device:D","Device:D_Schottky"].map(id => [id,{input:"2",output:"1",kind:"diode",source:"KiCad "+id}] as [string,PowerDevice]),
@@ -120,9 +150,32 @@ export function powerDevice(part:BuiltDesignPart):PowerDevice | undefined {
   const exact = devices.get(part.libId);
   if (exact) return exact;
   if (!part.libId.startsWith("Regulator_")) return;
-  const inputs = part.pins.filter(p => ["VIN","IN","VI"].includes(p.name));
-  const outputs = part.pins.filter(p => ["OUT","VO","VOUT"].includes(p.name));
-  const grounds = part.pins.filter(p=>p.name==="GND");
+  // KiCad symbols spell these pins as VIN, V_{IN}, IN, ...
+  const inputs = part.pins.filter(p => ["VIN","IN","VI"].includes(pinName(p)));
+  const outputs = part.pins.filter(p => ["OUT","VO","VOUT","VREG"].includes(pinName(p)));
+  const grounds = part.pins.filter(p => ["GND","VSS"].includes(pinName(p)));
   if (inputs.length === 1 && outputs.length === 1 && grounds.length === 1)
     return {input:inputs[0].number,output:outputs[0].number,ground:grounds[0].number,kind:"regulator",source:part.libId};
+}
+
+const pinName = (pin: BuiltDesignPart["pins"][number]) =>
+  pin.name.toUpperCase().replace(/[_${}\s]/g, "");
+
+// Switching boost regulators such as LM2731/LM27313 expose a switch node and
+// rectify externally; they have no VOUT pin. Recognize that stage only when a
+// real diode carries the switch net to a distinct non-ground rail.
+export function boostStage(part: BuiltDesignPart, parts: BuiltDesignPart[]) {
+  if (!part.libId.startsWith("Regulator_")) return;
+  const inputs = part.pins.filter(p => ["VIN","IN","VI"].includes(pinName(p)));
+  const grounds = part.pins.filter(p => ["GND","VSS"].includes(pinName(p)));
+  const switches = part.pins.filter(p => ["SW","LX"].includes(pinName(p)) || p.type === "output");
+  if (inputs.length !== 1 || grounds.length !== 1 || switches.length !== 1) return;
+  const sw = switches[0];
+  const group = dcRails(parts, true)(sw.net);
+  for (const diode of parts) {
+    if (diode === part || diode.pins.length !== 2 || !/^(?:Diode:|Device:D(?:_|$))/.test(diode.libId)) continue;
+    const k = diode.pins.find(p => /^K$/i.test(p.name)), a = diode.pins.find(p => /^A$/i.test(p.name));
+    if (!k || !a || k.net === a.net || !group.has(a.net) || group.has(k.net) || isGroundNet(k.net)) continue;
+    return { inputPin: inputs[0].number, groundPin: grounds[0].number, railNet: k.net, diodeRef: diode.ref };
+  }
 }

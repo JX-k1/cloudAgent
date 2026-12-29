@@ -280,7 +280,7 @@ async function restoreRepairProject(id: string, work: string, yaml: string) {
       quality.issues.length || quality.drcTypes.some(t => t !== "unconnected_items"))
     throw new Error("补线基准工程校验失败");
   for (const entry of Object.values(zip.files)) {
-    if (entry.dir || entry.name === "quality.json") continue;
+    if (entry.dir || entry.name === "quality.json" || entry.name === "accessories.csv") continue;
     if (/[\\:]/.test(entry.name) || entry.name.split("/").some(s => !s || s === "." || s === "..") ||
         !/^(?:libs\/.+|sym-lib-table|fp-lib-table|[^/]+\.kicad_(?:pro|pcb|sch|dru|prl))$/.test(entry.name))
       throw new Error("补线基准工程文件名无效");
@@ -548,6 +548,10 @@ async function buildPreview(
   const checksPassed = report.ok === true && passesChecks(quality);
   const policy = hooks?.requirementIR?.reviewPolicy;
   const passed = allowProduction(checksPassed, policy);
+  if (policy?.diagnosticOnly) {
+    for (const detail of policy.notes.filter(note => note.startsWith("待确认")))
+      quality.notes.push({ code: "PENDING_REQUIREMENT", target: "需求复核", detail });
+  }
   if (checksPassed && hooks?.review) {
     log("独立复核 · 对照需求、供电和布局证据");
     quality.review = await hooks.review(yaml, structuredClone(quality));

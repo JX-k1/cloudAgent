@@ -6,13 +6,14 @@ import type { BuiltDesign, BuiltDesignPart } from "../kicadDesignBuild";
 import type { RequirementCheck as Check } from "../qualityTypes";
 import type { Inventory } from "./inventory";
 import type { RequirementIR } from "./ir";
-import { controllerCapability, powerDevice } from "./capabilities";
+import { boostStage, controllerCapability, powerDevice } from "./capabilities";
 
 export type Binding = {
   source: Inventory["input"] | "regulated" | "output";
   part: BuiltDesignPart;
   net: string;
   voltage: number | null;
+  protectedReturn?: string;
 };
 type Edge = { to:string; ref:string; voltage?:number; ground?:string };
 const at = (p:BuiltDesignPart,n:string) => p.pins.find(x=>x.number===n)?.net;
@@ -22,6 +23,7 @@ const at = (p:BuiltDesignPart,n:string) => p.pins.find(x=>x.number===n)?.net;
 // a direct supply or reverse-isolation path. No path is inferred through a FET.
 export function powerGraph(built:BuiltDesign) {
   const rails = dcRails(built.parts,true);
+  const wires = dcRails(built.parts);
   const key = (net:string)=>[...rails(net)][0];
   const edges = new Map<string,Edge[]>();
   const reasons = new Map<string,string>();
@@ -29,10 +31,34 @@ export function powerGraph(built:BuiltDesign) {
   const ground = (net:string)=>[...rails(net)].some(isGroundNet);
   for (const part of built.parts) {
     const device = powerDevice(part);
+    const boost = device ? undefined : boostStage(part, built.parts);
+    if (!device && !boost) continue;
+    if (boost) {
+      const input = at(part, boost.inputPin), output = boost.railNet, gnd = at(part, boost.groundPin);
+      if (!input || ground(input) || ground(output) || key(input) === key(output) || !gnd || !ground(gnd)) {
+        reasons.set(part.ref, "升压开关、外部二极管、输入或参考地接线未核实");
+        continue;
+      }
+      const list = edges.get(key(input)) ?? [];
+      list.push({ to: key(output), ref: part.ref, ground: gnd });
+      edges.set(key(input), list);
+      continue;
+    }
     if (!device) continue;
     const input=at(part,device.input), output=at(part,device.output);
     const gnd=device.ground && at(part,device.ground);
     const enable=device.enable && at(part,device.enable);
+    if (device.synchronousBoost) {
+      // SW and VIN must be linked through an inductor, not shorted together.
+      const sw = at(part,device.synchronousBoost.switchPin);
+      const otherGround = at(part,device.synchronousBoost.secondGround);
+      if (!input || !sw || !gnd || !otherGround || !wires(gnd).has(otherGround) ||
+          wires(input).has(sw) || !built.parts.some(l => l.libId === "Device:L" && l.pins.length === 2 &&
+            l.pins.some(p => wires(input).has(p.net)) && l.pins.some(p => wires(sw).has(p.net)))) {
+        reasons.set(part.ref,"同步升压器输入与 SW 间的电感或双地脚接线未核实");
+        continue;
+      }
+    }
     if (!input || !output || ground(input) || ground(output) || key(input)===key(output) ||
         (device.ground && (!gnd || !ground(gnd))) ||
         (device.enable && (!enable || key(enable)!==key(input)))) {
@@ -66,7 +92,9 @@ export function topologyChecks(ir:RequirementIR,built:BuiltDesign,bindings:Bindi
   const graph=powerGraph(built);
   const checks:Check[]=[];
   const inputs=bindings.filter(b=>b.source!=="regulated" && b.source!=="output");
-  const sharedGround=(source:Binding,n:string)=>source.part.pins.some(p=>graph.ground(p.net) && graph.key(n)===graph.key(p.net));
+  const sharedGround=(source:Binding,n:string)=>
+    source.protectedReturn ? graph.key(source.protectedReturn)===graph.key(n) :
+    source.part.pins.some(p=>graph.ground(p.net) && graph.key(n)===graph.key(p.net));
   const supplyPath=(input:Binding,to:string)=>{
     const trail=graph.trace(input.net,to);
     return trail?.every(e=>!e.ground || sharedGround(input,e.ground)) ? trail : undefined;
@@ -105,7 +133,7 @@ export function topologyChecks(ir:RequirementIR,built:BuiltDesign,bindings:Bindi
   if (supplyRequests.length && (!main || controllers.filter(c=>matchesController(c,main,ir.interfaces.controllerMatch)).length!==1))
     check("owner","UNKNOWN",[],"多路供电无法定位唯一目标主控");
   for (const part of controllers) {
-    const cap=controllerCapability(part.libId);
+    const cap=controllerCapability(part.libId,part.value);
     const primary=main && matchesController(part,main,ir.interfaces.controllerMatch);
     const supply=cap?.supply ?? part.pins.filter(p=>p.type!=="power_out" &&
       ["VIN","VDD","VCC","VDDA","3V3"].includes(p.name.toUpperCase())).map(p=>p.number);

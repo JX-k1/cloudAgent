@@ -4,11 +4,12 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { getHardwareSettingsSync, isReviewMode, REVIEW_MODES } from "../src/db/hardwareSettings";
-import { applyReviewPolicy, catalogEvidence } from "../src/hardware/requirement/reviewPolicy";
+import { applyReviewPolicy, batteryReviewPrompt, catalogEvidence } from "../src/hardware/requirement/reviewPolicy";
 import { reviewedRequirement, resolveRequirement } from "../src/hardware/requirement/ir";
 import { parseInventory } from "../src/hardware/requirement/inventory";
 import { allowProduction } from "../src/hardware/kicadPreview";
 import { planFunctionalBlocks } from "../src/hardware/kicadSpecPlan";
+import { KicadLibrary } from "../src/hardware/kicadLibrary";
 
 const {requirement, facts, inventory} = JSON.parse(readFileSync("tests/fixtures/jl17t-dual-supply.json","utf8"));
 const inv = parseInventory(JSON.stringify(inventory), requirement);
@@ -48,6 +49,94 @@ test("#68 仅接受已验证、同型号、焊盘齐全且标注天线的器件"
       assert.deepEqual(mixed.inventory.unresolved,[problem]);
     }
   }
+});
+
+test("#71/#76 目录仅有 PA0 名称时用同一 KiCad 符号核实 33 脚的 no_connect 类型", t => {
+  const dir = mkdtempSync(join(tmpdir(), "review-nc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "jl17t.pretty"));
+  const rows = pins.map(p => ({ ...p, type: "" }));
+  rows[32].name = "PA0";
+  const pads = rows.map(p => '(pad "' + p.number + '" smd rect (at 0 1) (size 2.4 1.2))');
+  writeFileSync(join(dir, "jl17t.pretty", "JL-17T1.kicad_mod"), pads.join("\n"));
+  const symbol = rows.map(p => "(pin " + (p.number === "33" ? "no_connect" : "passive") +
+    ' line (name "' + p.name + '") (number "' + p.number + '"))');
+  writeFileSync(join(dir, "jl17t.kicad_sym"), '(kicad_symbol_lib (symbol "JL-17T1" ' + symbol.join("\n") + '))');
+  const library = new KicadLibrary({ symbols: dir, footprints: dir });
+  const source = "主控：JL-17T1；IO_VDD（脚 3）及 17/18/19/31/32/33 等 no_connect 引脚悬空。";
+  const read = (pins_json = rows, lib: KicadLibrary | null = library) =>
+    catalogEvidence(source, [{ ...part, pins_json }], [dir], lib);
+  const evidence = read();
+  assert.equal(evidence[0].pins["33"], "PA0");
+  assert.deepEqual(evidence[0].no_connect, ["33"]);
+  const issue = "原文要求脚 33 悬空且列为 no_connect，而已验证器件数据将脚 33 标为 PA0；引脚定义存在冲突，需确认脚 33 是否必须悬空或允许作为 PA0 使用。";
+  const earlier = "原文要求模组脚 33 属于 no_connect 引脚并悬空，但已核实 catalog 引脚表标注脚 33 为 PA0，存在冲突，需确认。";
+  const audit = { ...inv, unresolved: [issue] };
+  for (const mode of ["standard", "relaxed"] as const) {
+    const remaining = [issue + "电池容量待确认。", issue.replaceAll("33", "32"), issue.replaceAll("PA0", "PA1")];
+    const result = applyReviewPolicy({ ...inv, unresolved: [earlier, issue, ...remaining] }, mode, evidence, source);
+    assert.deepEqual(result.inventory.unresolved, remaining);
+    assert.match(result.notes[0], /33.*PA0.*no_connect/);
+    assert.equal(result.diagnosticOnly, false);
+  }
+  const blocked = (data: typeof evidence, text = source) =>
+    assert.deepEqual(applyReviewPolicy(audit, "standard", data, text).inventory.unresolved, [issue]);
+  blocked(read(rows, null));
+  blocked(read(rows.map(p => p.number === "33" ? { ...p, type: "bidirectional" } : p)));
+  blocked(read(rows.map(p => p.number === "33" ? { ...p, name: "PA1" } : p)));
+  blocked([...evidence, ...evidence]);
+  blocked(evidence, source + "PA0 接按键。");
+  blocked(evidence, source + "脚 33 接 GND。");
+  blocked(evidence, source.replace("/33", "/133"));
+  assert.deepEqual(applyReviewPolicy(audit, "strict", evidence, source).inventory.unresolved, [issue]);
+});
+
+test("#79 单节电池额定参数未核实只出诊断预览，复核漏报也不开放制造", async () => {
+  const battery = "单节 3.7V 1000mAh 锂电池";
+  const charge = "USB-C 接口输入 5V，经通用 5V 线性充电管理电路给单节锂电充电";
+  const feed = "电池正极直连模组 VCC（峰值约 800mA）";
+  const text = ["JL-17T1", battery, charge, feed].join("；");
+  const inputs = [{source:"usb", voltage:5, evidence:charge}, {source:"battery", voltage:3.7, evidence:battery}];
+  const powerPaths = [{source:"usb", to:"battery", evidence:charge}, {source:"battery", to:"controller", evidence:feed}];
+  const draft = { ...facts, power:{inputs, mains:"none", switchesMains:false, evidence:[charge, battery]},
+    powerPaths, display:null, microphone:null, speaker2P:false, ph2Ports:[], button:"unspecified", board:{} };
+  const problems = [
+    "未指定5V线性充电管理电路的具体器件、充电电流及充电截止与保护参数，无法据此完成充电和热设计验收。",
+    "未说明单节1000mAh锂电池的持续及峰值放电能力、是否自带保护板；系统按约800mA峰值取电，存在过放或放电能力不匹配风险。",
+  ];
+  const review = parseInventory(JSON.stringify({
+    kind:"digital", input:"battery", onboardMains:false, switchesMains:false, evidence:charge,
+    powerDomains:inputs.map(p=>({...p,role:p.source==="usb"?"input":"battery"})), powerPaths,
+    controllers:[{model:"JL-17T1",quantity:1,match:"exact",evidence:"JL-17T1"}], interfaces:[],
+    peripherals:{microphone:"none",speaker2P:false,programming:false,displayHeader:false,button:"unspecified"},
+    board:{}, unresolved:problems,
+  }),text);
+  for (const unresolved of [problems, ["充电参数待核实","电池放电与保护参数待核实"], []]) {
+    const result = await planFunctionalBlocks({} as never,text,undefined,undefined,undefined,undefined,{
+      resolveModel:()=>({modelName:"mock"}),
+      invoke:async (_,messages,opts)=>{
+        const label=opts!.modelLabel!;
+        const audit=label==="kicad_requirement_review";
+        if (audit) assert.match(String(messages[0].content), /电池放电与保护参数待核实/);
+        return {model:"mock",content:JSON.stringify(audit ? {...review,unresolved} : {facts:draft,blocks:[{query:"JL-17T1"}]}),
+          usage:{label,model:"mock",inputTokens:1,outputTokens:1,totalTokens:2}};
+      },
+    });
+    assert.equal(result.ir.directBattery,true);
+    assert.equal(result.ir.reviewPolicy?.diagnosticOnly,true);
+    assert.equal(allowProduction(true,result.ir.reviewPolicy),false);
+    assert.deepEqual(result.ir.inventory?.powerPaths,powerPaths);
+    assert.match(result.ir.reviewPolicy!.notes.join(), /充电截止电压.*放电能力.*保护板/);
+  }
+  assert.deepEqual(applyReviewPolicy(review,"strict",[],text).inventory.unresolved,problems);
+  assert.equal(batteryReviewPrompt(requirement),"");
+  for (const other of [{...review,onboardMains:true},{...review,powerPaths:[]},
+    {...review,powerDomains:review.powerDomains.slice(1)}])
+    assert.deepEqual(applyReviewPolicy(other,"standard",[],text).inventory.unresolved,problems);
+  const mixed = [problems[0]+"充电电压冲突","负载电流超过电芯额定值","缺少温度传感器接口"];
+  const policy=applyReviewPolicy({...review,unresolved:[...problems,...mixed]},"standard",[],text);
+  assert.deepEqual(policy.inventory.unresolved,mixed);
+  assert.throws(()=>reviewedRequirement(resolveRequirement(draft,text),policy.inventory),/充电电压冲突/);
 });
 
 test("默认标准，宽松待确认只能预览，电气与主控冲突始终阻断",()=>{

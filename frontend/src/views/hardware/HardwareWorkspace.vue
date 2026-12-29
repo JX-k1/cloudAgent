@@ -278,8 +278,8 @@ onMounted(() => {
         >
           ← 产品空间
         </router-link>
-        <router-link v-else-if="!embedded" class="hw-back-link" :to="{ name: 'home' }">
-          ← 首页
+        <router-link v-else-if="!embedded" class="hw-back-link" :to="{ name: 'my-products' }">
+          ← 我的产品
         </router-link>
         <span class="hw-divider"></span>
         <div class="hw-workspace-heading">

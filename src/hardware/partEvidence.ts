@@ -5,7 +5,7 @@ import { getEnabledSpecPartsSync, type SpecPartRow } from "../db/hardwareSpecPar
 import { readCandidate } from "./kicadPartSearch";
 import type { DesignPartJson } from "./kicadDesignBuild";
 import { assertNotCancelled } from "./cancellation";
-import { CHARGER, CHARGE_LIMITS, DW, DW_INPUT, MIC, MIC_LIMITS } from "./electricalGraph";
+import { CHARGER, CHARGE_LIMITS, DW, DW_INPUT, MIC, MIC_LIMITS, TSR_2433, TSR_2433_LIMITS } from "./electricalGraph";
 
 export type EvidenceDocument = { route: string; sha256: string; excerpts: string[] };
 type Lookup = (name: string, signal?: AbortSignal, link?: string) => Promise<EvidenceDocument | undefined>;
@@ -82,7 +82,8 @@ export async function collectPartEvidence(parts: DesignPartJson[], signal?: Abor
     const row = matches.length === 1 ? matches[0] : undefined;
     const pins = local?.pins.length ? local.pins : catalogPins(row);
     const name = local?.name ?? row?.name;
-    const limits = id === MIC ? MIC_LIMITS : id === DW ? DW_INPUT : id === CHARGER ? CHARGE_LIMITS : undefined;
+    const limits = id === MIC ? MIC_LIMITS : id === DW ? DW_INPUT : id === CHARGER ? CHARGE_LIMITS :
+      id === TSR_2433 ? TSR_2433_LIMITS : undefined;
     let document: EvidenceDocument | undefined;
     if (name && /^U\d+$/i.test(String(part.ref)) && budget-- > 0) {
       try { document = await (deps.lookup ?? lookupDocument)(name, signal, limits?.source ?? local?.datasheet); }

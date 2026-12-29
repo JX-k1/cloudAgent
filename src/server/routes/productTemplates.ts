@@ -1,4 +1,6 @@
-import { Router, json } from "express";
+import { Router, json, type Response } from "express";
+import { readFile } from "node:fs/promises";
+import rateLimit from "express-rate-limit";
 import { requireAdmin } from "../middleware";
 import {
   buildProductTemplateSnapshot,
@@ -24,6 +26,16 @@ import {
 } from "../services/productImageData";
 import { getProductById, listProductFirmware } from "../../db/products";
 import { listProductDesigns } from "../../db/productOverview";
+import { listHardwareArtifacts } from "../../db/hardwareArtifacts";
+import {
+  getSoftwareArtifactByTask,
+  type SoftwareArtifactKind,
+} from "../../db/softwareArtifacts";
+import { readArtifactFile } from "../../hardware/storage/artifacts";
+import { readProductJsonArtifact } from "../../software/productjson/compile";
+import { getProductJsonSettings } from "../../software/productjson/config";
+import { fetchPlatformFirmware } from "../../software/productjson/verifyFirmware";
+import { resolveDocFile } from "../../software/docs/store";
 import {
   assertTemplatePublishable,
   buildTemplateChecks,
@@ -151,6 +163,7 @@ function pickInput(body: unknown): ProductTemplateInput {
   if ("prompt" in raw) input.prompt = String(raw.prompt ?? "");
   if ("sortOrder" in raw) input.sortOrder = Number(raw.sortOrder);
   if ("enabled" in raw) input.enabled = raw.enabled === true;
+  if ("featured" in raw) input.featured = raw.featured === true;
   return input;
 }
 
@@ -164,8 +177,91 @@ function asObject(value: unknown): Record<string, unknown> {
     : {};
 }
 
-/** 模板详情页的示例产物：只暴露图片、指标与固件数量，不暴露用户隐私字段 */
-async function buildDemoProduct(demoProductId: number | null) {
+const DEMO_SOFTWARE_LABELS: Record<string, string> = {
+  firmware: "固件包",
+  product_json: "产品版本 JSON",
+  doc: "协议文档",
+  doc_csv: "指令表",
+  doc_manual: "说明文档",
+};
+
+const DEMO_HARDWARE_LABELS: Record<string, string> = {
+  kicad_project_zip: "KiCad 工程",
+  kicad_gerber_zip: "Gerber 制造文件",
+  kicad_schematic_svg: "原理图",
+  kicad_pcb_png: "PCB 预览图",
+  kicad_netlist_net: "网表",
+  kicad_quality_json: "质量报告",
+};
+
+const DEMO_HARDWARE_ORDER = [
+  "kicad_project_zip",
+  "kicad_gerber_zip",
+  "kicad_pcb_png",
+  "kicad_schematic_svg",
+  "kicad_netlist_net",
+  "kicad_quality_json",
+];
+
+const DEMO_SOFTWARE_KINDS = new Set([
+  "firmware",
+  "product_json",
+  "doc",
+  "doc_csv",
+  "doc_manual",
+]);
+
+const demoDownloadLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "下载过于频繁，请稍后再试" },
+});
+
+function demoFileName(filename: string): string {
+  const ascii = filename.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+  return ascii || "download";
+}
+
+function sendDemoDownload(
+  res: Response,
+  filename: string,
+  contentType: string,
+  content: Buffer,
+): void {
+  res.setHeader("Content-Type", contentType);
+  res.setHeader("Content-Length", String(content.length));
+  res.setHeader(
+    "Content-Disposition",
+    `attachment; filename="${demoFileName(filename)}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+  );
+  res.send(content);
+}
+
+function hardwareContentType(type: string): string {
+  if (type === "kicad_project_zip" || type === "kicad_gerber_zip") return "application/zip";
+  if (type === "kicad_pcb_png") return "image/png";
+  if (type === "kicad_schematic_svg") return "image/svg+xml; charset=utf-8";
+  if (type === "kicad_netlist_net") return "text/plain; charset=utf-8";
+  if (type === "kicad_quality_json") return "application/json; charset=utf-8";
+  return "application/octet-stream";
+}
+
+async function publishedDemoContext(templateId: number) {
+  if (!Number.isInteger(templateId) || templateId <= 0) return null;
+  const template = await getPublishedProductTemplate(templateId);
+  if (!template?.demo_product_id) return null;
+  const product = await getProductById(template.demo_product_id);
+  if (!product) return null;
+  return { template, product };
+}
+
+/**
+ * 模板详情页的示例产物：只暴露图片、指标、产物名称与下载入口，不暴露用户隐私字段。
+ * 下载入口统一走模板侧的示例下载路由，由服务端再次校验产物确实属于当前示例产品。
+ */
+async function buildDemoProduct(demoProductId: number | null, templateId: number) {
   if (!demoProductId) return null;
   const product = await getProductById(demoProductId).catch(() => null);
   if (!product) return null;
@@ -185,11 +281,51 @@ async function buildDemoProduct(demoProductId: number | null) {
       drcErrors: design.metrics?.drcErrors ?? null,
       board: design.board,
     }));
+
+  const hardware = [];
+  for (const design of designs.filter((item) => item.files?.pcb || item.files?.schematic).slice(0, 3)) {
+    if (!design.designId) continue;
+    const artifacts = await listHardwareArtifacts(design.designId).catch(() => []);
+    const sorted = [...artifacts].sort((left, right) => {
+      const leftRank = DEMO_HARDWARE_ORDER.indexOf(left.type);
+      const rightRank = DEMO_HARDWARE_ORDER.indexOf(right.type);
+      return (leftRank < 0 ? 99 : leftRank) - (rightRank < 0 ? 99 : rightRank);
+    });
+    for (const artifact of sorted) {
+      hardware.push({
+        id: artifact.id,
+        type: artifact.type,
+        label: DEMO_HARDWARE_LABELS[artifact.type] || "硬件产物",
+        filename: artifact.filename,
+        sizeBytes: Number(artifact.size || 0) || null,
+        projectName: design.projectName,
+        revision: design.revision,
+        downloadUrl: `/api/product-templates/${templateId}/demo/hardware/${artifact.id}`,
+      });
+    }
+  }
+
+  const software = firmware.slice(0, 20).map((item) => ({
+    kind: item.kind,
+    label: DEMO_SOFTWARE_LABELS[item.kind] || "软件产物",
+    filename:
+      item.filename ||
+      (item.kind === "firmware" ? "平台固件包" : `${item.task_id || "软件产物"}`),
+    sizeBytes: item.size_bytes == null ? null : Number(item.size_bytes),
+    taskName: item.task_name || "软件产物",
+    createdAt: item.created_at || "",
+    downloadUrl: `/api/product-templates/${templateId}/demo/software/${encodeURIComponent(item.kind)}/${encodeURIComponent(item.task_id)}`,
+  }));
+
   return {
     productId: product.id,
     name: product.name,
     designs: items,
     firmwareCount: firmware.length,
+    softwareTotal: firmware.length,
+    hardwareTotal: hardware.length,
+    software,
+    hardware,
   };
 }
 
@@ -231,6 +367,110 @@ router.get("/all", requireAdmin, async (_req, res) => {
   }
 });
 
+/** 模板示例软件产物下载：按模板绑定的示例产品实时校验归属后代理下载 */
+router.get(
+  "/:id/demo/software/:kind/:taskId",
+  demoDownloadLimiter,
+  async (req, res) => {
+    const templateId = parseInt(req.params.id as string, 10);
+    const kind = String(req.params.kind || "");
+    const taskId = String(req.params.taskId || "");
+    if (!Number.isInteger(templateId) || !DEMO_SOFTWARE_KINDS.has(kind) || !taskId) {
+      return res.status(404).json({ error: "示例产物不存在或不可下载" });
+    }
+    try {
+      const context = await publishedDemoContext(templateId);
+      if (!context) return res.status(404).json({ error: "示例产物不存在或不可下载" });
+      const files = await listProductFirmware(context.product.user_id, context.product.id);
+      const item = files.find((file) => file.kind === kind && file.task_id === taskId);
+      if (!item) return res.status(404).json({ error: "示例产物不存在或不可下载" });
+
+      if (kind === "firmware") {
+        if (!item.firmware_link) {
+          return res.status(404).json({ error: "示例产物不存在或不可下载" });
+        }
+        const controller = new AbortController();
+        res.once("close", () => controller.abort());
+        const { bytes, extension } = await fetchPlatformFirmware(
+          item.firmware_link,
+          getProductJsonSettings().base,
+          controller.signal,
+        );
+        const filename =
+          item.filename || `${item.task_name || "firmware"}-firmware.${extension}`;
+        return sendDemoDownload(res, filename, "application/octet-stream", Buffer.from(bytes));
+      }
+
+      if (kind === "product_json") {
+        const text = await readProductJsonArtifact(taskId);
+        const artifact = await getSoftwareArtifactByTask(taskId).catch(() => null);
+        return sendDemoDownload(
+          res,
+          artifact?.filename || `${taskId}-product.json`,
+          "application/json; charset=utf-8",
+          Buffer.from(text, "utf8"),
+        );
+      }
+
+      const artifact = await getSoftwareArtifactByTask(taskId, kind as SoftwareArtifactKind);
+      if (!artifact) return res.status(404).json({ error: "示例产物不存在或不可下载" });
+      const content = await readFile(resolveDocFile(artifact.storage_key));
+      const contentType =
+        kind === "doc_csv" ? "text/csv; charset=utf-8" : "text/markdown; charset=utf-8";
+      return sendDemoDownload(
+        res,
+        artifact.filename || `${taskId}-${kind}`,
+        contentType,
+        content,
+      );
+    } catch {
+      if (!res.headersSent && !res.destroyed) {
+        res.status(404).json({ error: "示例产物不存在或不可下载" });
+      }
+    }
+  },
+);
+
+/** 模板示例硬件产物下载：按模板绑定的示例产品校验产物归属后下载 */
+router.get(
+  "/:id/demo/hardware/:artifactId",
+  demoDownloadLimiter,
+  async (req, res) => {
+    const templateId = parseInt(req.params.id as string, 10);
+    const artifactId = Number(req.params.artifactId);
+    if (!Number.isInteger(templateId) || !Number.isInteger(artifactId) || artifactId <= 0) {
+      return res.status(404).json({ error: "示例产物不存在或不可下载" });
+    }
+    try {
+      const context = await publishedDemoContext(templateId);
+      if (!context) return res.status(404).json({ error: "示例产物不存在或不可下载" });
+      const designs = await listProductDesigns(context.product.user_id, context.product.id);
+      let artifact = null;
+      for (const design of designs) {
+        if (!design.designId) continue;
+        const artifacts = await listHardwareArtifacts(design.designId).catch(() => []);
+        const found = artifacts.find((item) => item.id === artifactId);
+        if (found) {
+          artifact = found;
+          break;
+        }
+      }
+      if (!artifact) return res.status(404).json({ error: "示例产物不存在或不可下载" });
+      const content = await readArtifactFile(artifact.storage_key);
+      return sendDemoDownload(
+        res,
+        artifact.filename,
+        hardwareContentType(artifact.type),
+        content,
+      );
+    } catch {
+      if (!res.headersSent && !res.destroyed) {
+        res.status(404).json({ error: "示例产物不存在或不可下载" });
+      }
+    }
+  },
+);
+
 /** 导出模板为可迁移 JSON（不含 id / 统计 / 来源信息） */
 router.get("/:id/export", requireAdmin, async (req, res) => {
   const id = parseInt(req.params.id as string, 10);
@@ -270,6 +510,7 @@ router.get("/:id/export", requireAdmin, async (req, res) => {
         prompt: item.prompt,
         status: "draft",
         enabled: false,
+        featured: false,
       },
     };
     res.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -293,6 +534,7 @@ router.post("/import", requireAdmin, async (req, res) => {
     const input = pickInput(raw);
     input.status = "draft";
     input.enabled = false;
+    input.featured = false;
     input.version = 1;
     let name = String(input.name ?? "").trim().slice(0, 60);
     if (!name) return res.status(400).json({ error: "模板 JSON 缺少 name" });
@@ -322,7 +564,7 @@ router.get("/:id", async (req, res) => {
               item.product_family === template.product_family)),
       )
       .slice(0, 3);
-    const demo = await buildDemoProduct(template.demo_product_id);
+    const demo = await buildDemoProduct(template.demo_product_id, template.id);
     res.setHeader("Cache-Control", "no-store");
     res.json({ template, related, demo });
   } catch (err: any) {
@@ -404,6 +646,7 @@ router.post("/from-product/:id", requireAdmin, async (req, res) => {
         name: existing.name,
         status: existing.status,
         enabled: existing.enabled === 1,
+        featured: existing.featured === 1,
         version: existing.version + 1,
         sortOrder: existing.sort_order,
       });
@@ -420,6 +663,7 @@ router.post("/from-product/:id", requireAdmin, async (req, res) => {
       name,
       status: "draft",
       enabled: false,
+      featured: false,
       description:
         draft.input.description ||
         `从产品「${name}」提炼，请审核后发布`,
@@ -534,7 +778,9 @@ router.put("/:id", requireAdmin, async (req, res) => {
     const updated = await getProductTemplateById(id);
     if (
       updated &&
-      Object.keys(patch).some((key) => key !== "sortOrder" && key !== "enabled")
+      Object.keys(patch).some(
+        (key) => key !== "sortOrder" && key !== "enabled" && key !== "featured",
+      )
     ) {
       await recordProductTemplateVersion(updated);
     }

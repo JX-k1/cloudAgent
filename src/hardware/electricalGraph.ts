@@ -16,6 +16,9 @@ export const DW = "Battery_Management:DW01A";
 export const MIC_LIMITS = { pin: "5", minV: 1.65, maxV: 3.63,
   source: "https://product.tdk.com/system/files/dam/doc/product/sw_piezo/mic/mems-mic/data_sheet/ds-000069-ics-43434-v1.2.pdf#page=10" };
 export const CHARGER = "Battery_Management:MCP73831-2-OT";
+export const TSR_2433 = "Converter_DCDC:TSR_1-2433";
+export const TSR_2433_LIMITS = { pin: "1", minV: 4.75, maxV: 36, maxMa: 1000,
+  source: "https://www.tracopower.com/products/tsr1.pdf#page=1" };
 export const CHARGE_LIMITS = { pin: "5", maxMa: 500,
   source: "https://www.microchip.com/content/dam/mchp/documents/APID/ProductDocuments/DataSheets/MCP73831-Family-Data-Sheet-DS20001984H.pdf#page=1" };
 export const DW_INPUT = { pin: "5", minOhm: 100, maxOhm: 470,
@@ -66,7 +69,7 @@ export function dcRails(parts: readonly RailPart[], includeInductors = false) {
 /** 输入、使能、反馈接在某条电源网上，不代表稳压器在驱动该网络。 */
 export function regulatorDrives(parts: readonly RailPart[], net: string): boolean {
   const domain = dcRails(parts)(net);
-  return parts.some(part => /^Regulator_/.test(part.libId) && part.pins?.some(pin =>
+  return parts.some(part => (/^Regulator_/.test(part.libId) || part.libId === TSR_2433) && part.pins?.some(pin =>
     domain.has(pin.net) && (pin.type === "power_out" ||
       /^(?:V?OUT|VREG|VO|OUTPUT)\d*$/i.test(pin.name?.trim() ?? "") ||
       (part.libId === "Regulator_Linear:AP2112K-3.3" && pin.number === "5"))));

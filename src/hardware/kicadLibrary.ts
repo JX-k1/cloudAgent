@@ -413,6 +413,15 @@ export class KicadLibrary {
     return result;
   }
 
+  // Exact part identification must not be truncated by fuzzy search ranking.
+  findSymbolNames(matches: (name: string) => boolean): KicadSymbolMeta[] {
+    const found: KicadSymbolMeta[] = [];
+    for (const lib of this.libNames()) {
+      for (const meta of this.metaForLib(lib)) if (matches(meta.name)) found.push(meta);
+    }
+    return found;
+  }
+
   /** 按名称/描述/关键词离线检索（与 traceforge search_symbols 的语义一致） */
   search(query: string, limit = 20): KicadSymbolMeta[] {
     const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -445,6 +454,11 @@ export class KicadLibrary {
     while (block) {
       if (!footprintHint) footprintHint = readProperty(block, "Footprint");
       const pins = extractPins(block);
+      // DS31770 p.1: some KiCad releases inherit half-bridge labels for this common-drain part.
+      if (libId === "Transistor_FET:DMG9926UDM") {
+        const labels = ["S1","D1/D2","S2","G2","D1/D2","G1"];
+        for (const pin of pins) if (/^[1-6]$/.test(pin.number)) pin.name = labels[Number(pin.number)-1];
+      }
       if (pins.length) {
         return {
           libId: `${parts.lib}:${parts.name}`,

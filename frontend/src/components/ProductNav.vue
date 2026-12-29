@@ -62,7 +62,7 @@ function isActive(key: string): boolean {
 <template>
   <header class="product-nav">
     <div class="product-nav-left">
-      <router-link class="product-nav-back" :to="{ name: 'home' }">
+      <router-link class="product-nav-back" :to="{ name: 'my-products' }">
         <svg
           viewBox="0 0 24 24"
           fill="none"
@@ -75,7 +75,7 @@ function isActive(key: string): boolean {
           <path d="M19 12H5"></path>
           <path d="m12 19-7-7 7-7"></path>
         </svg>
-        <span>返回首页</span>
+        <span>返回我的产品</span>
       </router-link>
       <span class="product-nav-divider" aria-hidden="true"></span>
       <strong class="product-nav-name" :title="productName || undefined">{{ productName || "产品空间" }}</strong>

@@ -75,6 +75,23 @@ test("最佳预览随布线改善更新，成功后不再标记诊断", async ()
   assert.deepEqual(checkpoints,[[1,"base"],[2,"better"],[3,undefined]]);
 });
 
+test("#79 电气检查通过但电池规格待核实，保留预览并停止重布线", async () => {
+  const pending = candidate("battery",0);
+  pending.ok = false;
+  pending.pendingReview = true;
+  pending.quality!.status = "review";
+  pending.warnings = ["仅供诊断，禁止投板", "待确认电池规格，禁止投板。"];
+  const { run, strategies, checkpoints } = replay([pending]);
+  const result = await run;
+  assert.equal(result.ok, false);
+  assert.equal(result.degraded, true);
+  assert.equal(result.preview?.id, pending.id);
+  assert.match(result.warning!, /待确认电池规格/);
+  assert.match(result.error!, /禁止投板/);
+  assert.deepEqual(strategies, ["initial"]);
+  assert.deepEqual(checkpoints, [[1, "battery"]]);
+});
+
 test("显式配置三轮时保留最佳候选且不启动第四轮", async () => {
   process.env.KICAD_AUTO_ROUNDS = "3";
   const {run, strategies} = replay([first,new PatchRejectedError("rejected"),

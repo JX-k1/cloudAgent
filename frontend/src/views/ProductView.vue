@@ -302,7 +302,7 @@ async function confirmStatusToggle() {
     if (detail.value) detail.value.product = updated;
     statusConfirmVisible.value = false;
     if (archive) {
-      await router.push({ name: "home" });
+      await router.push({ name: "my-products", query: { status: "archived" } });
     }
   } catch (e) {
     error.value = errMsg(e);
@@ -330,12 +330,12 @@ watch(() => route.hash, scrollToHash);
       <div v-if="loading" class="product-state">正在加载产品…</div>
       <div v-else-if="error && !product" class="product-state is-error">
         <p>{{ error }}</p>
-        <router-link class="product-btn product-btn-ghost" :to="{ name: 'home' }">返回首页</router-link>
+        <router-link class="product-btn product-btn-ghost" :to="{ name: 'my-products' }">返回我的产品</router-link>
       </div>
 
       <template v-else-if="product">
         <div class="product-breadcrumb">
-          <router-link :to="{ name: 'home' }">我的产品</router-link>
+          <router-link :to="{ name: 'my-products' }">我的产品</router-link>
           <span>/</span>
           <span>{{ product.name }}</span>
         </div>

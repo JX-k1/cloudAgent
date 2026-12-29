@@ -11,6 +11,9 @@ export function footprintFailure(types: string[]) {
 
 export function nextRouteStrategy(types: string[], tried: Set<string>, nets: string[], allowPatch = true): RouteStrategy | undefined {
   if (footprintFailure(types)) return;
+  // Several opens confined to the same USB rail need more escape space around the connector.
+  if (!tried.has("space") && types.length > 1 && types.every(t=>t==="unconnected_items") &&
+      nets.length===1 && /^(?:\+?5V|VBUS|USB_5V)$/i.test(nets[0])) return "space";
   const choices: RouteStrategy[] = needsPlacement(types)
     ? ["space", "repack", "fine"] : ["fine", "space", "repack"];
   if (nets.length) {

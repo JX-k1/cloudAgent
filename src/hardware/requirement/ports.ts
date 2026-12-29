@@ -3,7 +3,7 @@ import { isBoardConnector } from "../connectors";
 import { isGroundNet } from "../designDomain";
 import { inferVoltageFromNetName } from "../hardwareDesignRules";
 import { dcRails, parseResistance } from "../electricalGraph";
-import { matchesController } from "../interfaceRequirements";
+import { inspectInterfaces, matchesController } from "../interfaceRequirements";
 import type { BuiltDesign, BuiltDesignPart, BuiltDesignPin } from "../kicadDesignBuild";
 import { resolveModuleProfile } from "../moduleProfiles";
 import type { RequirementCheck as Check } from "../qualityTypes";
@@ -59,6 +59,7 @@ function convertedUart(part: BuiltDesignPart, header: BuiltDesignPart, built: Bu
 type Option = {
   groups: Group[];
   channel:string;
+  pwmChannels?:number;
   refs:string[];
   translated:boolean;
   source:string;
@@ -114,6 +115,15 @@ export function verifyPorts(inv: Inventory, built: BuiltDesign, programming: Har
   const reserved = new Set<Group>();
   const occupied = new Set<string>();
   const main = primary ? targets.find(t=>modelKey(t.model)===modelKey(primary)) : targets[0];
+  // Even without a user-assigned pin number, the display's signals are
+  // occupied. A multiplexed SDA pad cannot also prove an external ADC input.
+  if (display) {
+    const { header } = inspectInterfaces({
+      version:1, controller:primary, controllerMatch:main?.match, display,
+      microphone:"unspecified", speaker2P:false, uart4P:false,
+    }, built.parts);
+    for (const pin of header?.pins ?? []) reserved.add(paths(pin.net));
+  }
   for (const part of main?.parts ?? []) {
     for (const pin of part.pins) {
       if (pin.number===programming?.tx || pin.number===programming?.rx ||
@@ -154,6 +164,7 @@ export function verifyPorts(inv: Inventory, built: BuiltDesign, programming: Har
             continue;
           }
           options.push({groups, channel:part.ref+"."+route.type+"."+route.channel,refs:[part.ref,header.ref],
+            pwmChannels:route.type==="PWM" ? capability?.pwmChannels : undefined,
             translated,source:capability?.source ?? part.libId,level});
           break;
         }
@@ -168,7 +179,8 @@ export function verifyPorts(inv: Inventory, built: BuiltDesign, programming: Har
   const chosen = demands.map(()=>[] as Option[]);
   let best = demands.map(()=>[] as Option[]);
   let score = 0, budget = 12000;
-  const fits = (o:Option)=> !occupied.has(o.channel) && o.groups.every(g=>!reserved.has(g));
+  const fits = (o:Option)=> !occupied.has(o.channel) && o.groups.every(g=>!reserved.has(g)) &&
+    (!o.pwmChannels || [...occupied].filter(key=>key.startsWith(o.refs[0]+".PWM.")).length < o.pwmChannels);
   function search(i:number,start:number,used:number):boolean {
     if (--budget<0) return false;
     if (used>score) {

@@ -103,7 +103,7 @@ onBeforeUnmount(() => {
   document.removeEventListener("keydown", onDocumentKeydown);
 });
 
-async function go(name: "profile" | "account" | "devices" | "admin-overview") {
+async function go(name: "profile" | "account" | "devices" | "my-products" | "admin-overview") {
   close();
   await router.push({ name });
 }
@@ -171,6 +171,20 @@ async function logout() {
         <div class="user-menu-list">
           <button
             ref="firstItemEl"
+            class="user-menu-item"
+            type="button"
+            role="menuitem"
+            @click="go('my-products')"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"></path>
+              <path d="m4.5 7.5 7.5 4.2 7.5-4.2"></path>
+              <path d="M12 11.7V21"></path>
+            </svg>
+            <span>我的产品</span>
+          </button>
+
+          <button
             class="user-menu-item"
             type="button"
             role="menuitem"

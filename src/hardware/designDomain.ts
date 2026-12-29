@@ -138,7 +138,7 @@ const COMMON_BOARD_RULES = [
 const LOW_VOLTAGE_BOARD_RULES = [
   "板级约束：",
   "- 主控优先用需求指定的模组/芯片（例如 CI-03T / SU-03T / CI-95C）；需求没指定时才用 ESP32-S3：PCB 天线用 RF_Module:ESP32-S3-WROOM-1（80x60 起），外部天线用 RF_Module:ESP32-S3-WROOM-1U（60x40 起）；两者 symbol 都是 ESP32-S3-WROOM-1。",
-  "- ESP32 固定引脚（仅在使用 ESP32-S3 时适用）：1 GND, 2 3V3, 3 EN, 27 IO0(BOOT), 40 GND, 41 GND；可用 GPIO 与模块引脚号对应：4:IO4, 5:IO5, 6:IO6, 7:IO7, 12:IO8, 17:IO9, 18:IO10, 19:IO11, 20:IO12, 21:IO13, 22:IO14, 8:IO15, 9:IO16, 10:IO17, 11:IO18, 13:IO19, 14:IO20, 23:IO21, 35:IO42, 34:IO41, 33:IO40, 32:IO39, 31:IO38, 30:IO37, 29:IO36, 28:IO35, 25:IO48, 24:IO47, 38:IO2, 39:IO1；36/37 是 UART0，15/16/26 是 strapping，禁止使用。",
+  "- ESP32 固定引脚（仅在使用 ESP32-S3 时适用）：1 GND, 2 3V3, 3 EN, 27 IO0(BOOT), 40 GND, 41 GND；可用 GPIO 与模块引脚号对应：4:IO4, 5:IO5, 6:IO6, 7:IO7, 12:IO8, 17:IO9, 18:IO10, 19:IO11, 20:IO12, 21:IO13, 22:IO14, 8:IO15, 9:IO16, 10:IO17, 11:IO18, 13:IO19, 14:IO20, 23:IO21, 35:IO42, 34:IO41, 33:IO40, 32:IO39, 31:IO38, 25:IO48, 24:IO47, 38:IO2, 39:IO1；UART0 调试座用 37 TXD0、36 RXD0 和 GND 同座引出，禁止用 36/37 做其他 GPIO，未用时 nc。15/16/26 是 strapping，禁止使用。八线 PSRAM 版本（如 N8R8）的 28/29/30 接内部存储器，必须放进 nc。",
   "- ESP32-S3 最小系统：EN 用 10k 上拉到 +3V3、并 100nF 到 GND，BOOT(IO0) 用 10k 上拉，两个脚各配一个按键到 GND；未用 GPIO 全部 nc。",
   "- 常用电源网络名为 +5V、VCC、+3V3、GND：+5V 是输入连接器/保险丝前，VCC 是保险丝后，+3V3 由稳压器输出且不放进 power_nets。若需求要求两路独立供电，必须使用彼此独立的轨名（如 SERVO_5V、LOGIC_5V、LOGIC_3V3）并按需求分别接到各自输入与负载，禁止合并成公共 VCC。",
   "- 电源输入按需求落地：需求写 2P 排针就用 Connector_Generic:Conn_01x02（2.54mm）；写螺钉端子才用 Connector:Screw_Terminal_01x02 / 01x03；**需求写可插拔/插拔式接线端子时必须用 Connector_Pluggable:Pluggable_Terminal_01x02 / 01x03（Phoenix MCV 1.5 系列 3.5mm 板端针座，官方封装），不能用螺钉端子或排针冒充**。需求没提 USB 就不要加 USB-C 座；只有需求明确要 USB 时，libId 必须写完整：Connector:USB_C_Receptacle_USB2.0_16P（不存在省略后缀的 Connector:USB_C_Receptacle_USB2.0）。",
@@ -147,14 +147,14 @@ const LOW_VOLTAGE_BOARD_RULES = [
   "- 稳压器优先 Regulator_Linear:AP2112K-3.3（SOT-23-5）；除非需求明确要求宽压输入，不要选带散热焊盘/过孔的 QFN/WSON 器件（会触发 annular_width 与布线碰撞）。",
   "- AP2112K 外围：VIN 加 1uF、VOUT 加 1uF 陶瓷到 GND，EN 接 VIN（或经 10k 上拉到 VIN）；LDO 输出不要与电池/USB 直并，需要双电源就各自经肖特基 ORing 到 VCC。",
   "- 单节锂电充电 IC 的 VDD 直接接 +5V（USB 侧），不要接保险丝后的中间网络，否则 ERC 会报 power_pin_not_driven。",
-  "- 充电电流：MCP73831 的 PROG 用 2k 到 GND ≈500mA；PROG 电阻不要小于 1k（>1A 会过热）；有充电 IC 就必须有电池座（Connector_Generic:Conn_01x02，1=BAT+、2=GND），STAT 串 1k + LED 到 +5V。",
-  "- 锂电与 USB 的 ORing 必须双向阻断：电池正极经 D2（SS14，2=A 接 BAT+、1=K 接 VCC）送系统 VCC；USB 5V 经 F1 后若保留 L1 磁珠仅作滤波，必须在 L1 去 VCC 的支路再串 D3（SS14，2=A 接 USB 侧、1=K 接 VCC）。只有 F1/磁珠直通 VCC、没有 USB 侧串联肖特基时，电池会沿被动路径倒灌 VBUS，不能被接受。D2、D3 的阴极都接 VCC，阳极分别接电池与 USB；U2 充电输入仍直接接 +5V。",
+  "- 充电电流：MCP73831 的 PROG 用 2k 到 GND ≈500mA；PROG 电阻不要小于 1k（>1A 会过热）；有充电 IC 就必须有电池座（Connector_Generic:Conn_01x02，1=BAT+、2=电芯负极，板载低侧保护时电芯负极必须与系统地分开）。仅明确要求充电灯才接 STAT 指示支路，否则 STAT 悬空。",
+  "- 仅明确要求 USB 与电池共同供电时采用 ORing，单纯 USB 充电不添加该支路。ORing 必须双向阻断：电池正极经 D2（SS14，2=A 接 BAT+、1=K 接 VCC）送系统 VCC；USB 5V 经 F1 后若保留 L1 磁珠仅作滤波，必须在 L1 去 VCC 的支路再串 D3（SS14，2=A 接 USB 侧、1=K 接 VCC）。只有 F1/磁珠直通 VCC、没有 USB 侧串联肖特基时，电池会沿被动路径倒灌 VBUS，不能被接受。D2、D3 的阴极都接 VCC，阳极分别接电池与 USB；U2 充电输入仍直接接 +5V。",
   "- 需求明确 I2S 数字功放时，选本机真实 Audio:MAX98357A，不要用模拟输入的 PAM8301/PAM8403。MAX98357A：1 DIN→ESP32 的 I2S 播放数据、16 BCLK→I2S_BCLK、14 LRCLK→I2S_LRCLK；2 GAIN_SLOT→GND、4 SD_MODE→VCC、7/8 VDD→VCC、3/11/15/17 GND→GND、9 OUTP→SPK_P、10 OUTN→SPK_N；5/6/12/13 为 nc。麦克风与功放可共享 BCLK/LRCLK，但麦克风 SD 输出与功放 DIN 输入必须使用两条独立数据网，不能把 MIC_SD 接到 DIN 当播放数据。",
   "- USB-C（只有需求明确要 USB 时才加）：CC1、CC2 各用 5.1k 下拉到 GND（sink 身份，缺了主机不供电）；VBUS 加 10uF + 100nF 去耦；只供电时 D+/D-/SBU 全部 nc。",
   "- 每个电源输入/输出都要有去耦电容；每条 net 至少 2 个引脚；每条 I2C 总线要 4.7k 上拉到 +3V3。",
   "- 舵机：每个舵机一个 Motor:Motor_Servo 3pin 接口（1 经 100–330Ω 接模组资料明确标注支持硬件 PWM 的引脚，不得任选普通 GPIO；2 接需求指定的舵机供电轨，3 接对应功率地）。舵机电源必须按需求与逻辑电源分开；若只有一路电源，要明确该轨是否为舵机专用及与逻辑的分支关系。储能电容用 Device:C_Polarized（470–1000uF 按需求/峰值电流）+100nF，必须为可采购的极性电解封装并靠近接口，禁止给 470uF/1000uF 配 0402 封装。",
   "- 电容封装：普通陶瓷去耦才用 Device:C（0402/0603/0805）；100uF 以上的储能/滤波电容须用 Device:C_Polarized 并选择 Capacitor_SMD:CP_Elec_* 或电解直插库中真实封装，同时核对耐压与纹波；不要给极性符号配非极性小尺寸 MLCC 封装。",
-  "- 需求提到的功能块必须各自落到具体器件上（屏幕→I2C OLED；麦克风/咪头→按需求：目标模组 MIC± 直连的 2P 咪头端子（Connector_Generic:Conn_01x02）或 2 脚 ECM；只有需求明确写 I2S/MEMS/数字麦克风时才用 Sensor_Audio:*，libId 必须经 search_parts 确认；写「预留…连接通路/接口/引出」时就是 2P 端子，不要放麦克风器件；每个舵机→1 个 Motor:Motor_Servo 接口；锂电→充电 IC + 电池座 + ORing 肖特基；触摸→按键），不能只留外部接口或以「首版简化」为由省略。",
+  "- 需求提到的功能块必须各自落到具体器件上（外接屏幕按原文放对应连接器，板载屏幕才放屏幕器件；麦克风/咪头→按需求：目标模组 MIC± 直连的 2P 咪头端子（Connector_Generic:Conn_01x02）或 2 脚 ECM；只有需求明确写 I2S/MEMS/数字麦克风时才用 Sensor_Audio:*，libId 必须经 search_parts 确认；写「预留…连接通路/接口/引出」时就是 2P 端子，不要放麦克风器件；每个舵机→1 个 Motor:Motor_Servo 接口；锂电→充电 IC + 电池座，按需添加保护和隔离；主控触摸输入保留触摸电极连接，不得替换为机械按键），不能只留外部接口或以「首版简化」为由省略。",
 ];
 
 const MAINS_BOARD_RULES = [

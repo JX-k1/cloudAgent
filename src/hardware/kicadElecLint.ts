@@ -6,7 +6,8 @@ import { regulatorDrives, analyzeElectricalGraph, parseResistance, CHARGE_LIMITS
 // severity=error 表示这块板在电气上站不住（会进修复轮）；
 // warning 表示能过但建议人工确认（只记录，不阻塞）。
 
-import type { BuiltDesign, DesignJson } from "./kicadDesignBuild";
+import type { BuiltDesign, BuiltDesignPart, DesignJson } from "./kicadDesignBuild";
+import { isBoardConnector } from "./connectors";
 import { isGroundNet, isProtectiveEarth, type DesignDomain } from "./designDomain";
 
 export interface LintIssue {
@@ -35,6 +36,29 @@ const FORBIDDEN_ESP32_PINS = new Map([
   ["16", "IO46 strapping"],
   ["26", "IO45 strapping"],
 ]);
+
+// The programming UART is reserved for its own header. Verify both paths
+// (direct or through one series resistor) and the return, not just net names.
+function hasUart0Header(built: BuiltDesign, part: BuiltDesignPart): boolean {
+  if (part.libId !== "RF_Module:ESP32-S3-WROOM-1") return false;
+  const endpoint = (number: string, name: string) => {
+    const pin = part.pins.find(p => p.number === number && p.name === name);
+    if (!pin) return;
+    const peer = (net: string, from: string) => {
+      if (isGroundNet(net) || built.powerNets.includes(net) || built.nets[net]?.length !== 2) return;
+      const other = built.nets[net].find(p => p.ref !== from);
+      return built.parts.find(p => p.ref === other?.ref);
+    };
+    const first = peer(pin.net, part.ref);
+    if (first?.libId !== "Device:R") return first;
+    const output = first.pins.find(p => p.net !== pin.net);
+    if (output && parseResistance(first.value) !== null) return peer(output.net, first.ref);
+  };
+  const rx = endpoint("36", "RXD0");
+  return !!rx && isBoardConnector(rx) && !rx.libId.startsWith("Connector:USB") &&
+    rx === endpoint("37", "TXD0") && rx.pins.some(p => isGroundNet(p.net) &&
+      part.pins.some(g => isGroundNet(g.name) && g.net === p.net));
+}
 
 export { parseResistance } from "./electricalGraph";
 
@@ -488,7 +512,7 @@ export function lintDesign(built: BuiltDesign, options: LintOptions = {}): LintI
   for (const part of parts) {
     for (const pin of part.pins) {
       const batteryReturn = part.libId === "Battery_Management:DW01A" && pin.number === "6";
-      const grounded = batteryReturn ? /^(V?BAT|CELL|B)(_?(N|NEG|MINUS)|-)$/i.test(pin.net)
+      const grounded = batteryReturn ? /^(?:V_?)?(?:BATT?|CELL|B)(?:_?(?:N|NEG|MINUS)|-)$/i.test(pin.net)
         : mains ? isGroundNet(pin.net) : pin.net === "GND";
       if (batteryReturn && !grounded) {
         add("error", "BATTERY_RETURN", part.ref + ".6 保护器地必须参考电芯负极，核对 BAT_N 与系统 GND");
@@ -531,9 +555,11 @@ export function lintDesign(built: BuiltDesign, options: LintOptions = {}): LintI
   // 2) ESP32 禁用引脚
   for (const part of parts) {
     if (!ESP32_LIB.test(part.libId)) continue;
+    const uart0 = hasUart0Header(built, part);
     for (const pin of part.pins) {
       const reason = FORBIDDEN_ESP32_PINS.get(pin.number);
       if (!reason) continue;
+      if (uart0 && (pin.number === "36" || pin.number === "37")) continue;
       add(
         "error",
         "STRAPPING_PIN",

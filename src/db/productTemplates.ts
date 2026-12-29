@@ -41,6 +41,7 @@ export interface ProductTemplateRow {
   prompt: string;
   sort_order: number;
   enabled: number;
+  featured: number;
   created_at: string;
   updated_at: string;
 }
@@ -78,6 +79,7 @@ export interface ProductTemplateInput {
   prompt?: string;
   sortOrder?: number;
   enabled?: boolean;
+  featured?: boolean;
 }
 
 const DEFAULT_TEMPLATES: Array<{
@@ -330,8 +332,8 @@ export async function createProductTemplate(
         version, status, reference_mode, description, cover_url, highlights_json,
         gallery_json, acceptance_json, faq_json, tags_json, author, published_at,
         demo_product_id, source_product_id, source_user_id, derived_at,
-        prompt, sort_order, enabled)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        prompt, sort_order, enabled, featured)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       name,
       normalizeIcon(input.icon),
@@ -367,6 +369,7 @@ export async function createProductTemplate(
       prompt,
       normalizeSortOrder(input.sortOrder),
       input.enabled === false ? 0 : 1,
+      input.featured === false ? 0 : 1,
     ],
   );
   return (await getProductTemplateById(result.insertId))!;
@@ -502,6 +505,10 @@ export async function updateProductTemplate(
   if (input.enabled !== undefined) {
     sets.push("enabled = ?");
     params.push(input.enabled ? 1 : 0);
+  }
+  if (input.featured !== undefined) {
+    sets.push("featured = ?");
+    params.push(input.featured ? 1 : 0);
   }
 
   if (sets.length === 0) return true;

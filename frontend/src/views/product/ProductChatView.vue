@@ -43,7 +43,7 @@ watch(productId, async (id, _, onCleanup) => {
     <div v-if="loading" class="product-state" role="status">正在加载产品…</div>
     <div v-else-if="error" class="product-state is-error" role="alert">
       <p>{{ error }}</p>
-      <router-link :to="{ name: 'home' }">返回首页</router-link>
+      <router-link :to="{ name: 'my-products' }">返回我的产品</router-link>
     </div>
     <div v-else class="product-chat-body">
       <ChatView :key="productId" :workspace-product-id="productId" :initial-product="product || undefined" />

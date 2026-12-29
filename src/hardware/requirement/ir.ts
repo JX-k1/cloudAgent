@@ -1,87 +1,143 @@
 import { defaultMicSocket } from "../audioRequirements";
 import { capabilityPrompt } from "./capabilities";
-import { checkDedicated, dedicated, sharedRules, powerPaths, pathsPrompt, ph2Ports, ph2Prompt, inputSource, discrepancies, modelKey, type Inventory } from "./inventory";
+import { checkDedicated, checkPowerPathEvidence, dedicated, sharedRules, powerPaths, pathsPrompt, ph2Ports, ph2Prompt, inputSource, discrepancies, modelKey, optionalField, type Inventory } from "./inventory";
 import { z } from "zod";
 import type { InterfaceRequirements } from "../interfaceRequirements";
 import type { DesignDomain } from "../designDomain";
 import { extractTargetModule, type ModulePeripheralProfile } from "../moduleProfiles";
-import { HARDWARE_SCOPE_NOTE } from "../requirementScope";
+import { citationPrompt, resolveCitation, cleanSource } from "./evidence";
+import { requiresPumpSwitch } from "./pump";
+import { controllerModel, controllerOptions, groundedModel, resolveControllerReference } from "./controllerModel";
 
 const quote = z.string().trim().min(1).max(500);
 const positive = z.number().finite().positive();
 const pin = z.string().trim().regex(/^[A-Za-z0-9_]{1,20}$/);
 const port = pin.transform(s => s.toUpperCase().replace(/^(P[A-Z])0+(\d+)$/, "$1$2"));
 const mic = z.enum(["external2P", "onboardECM", "digital"]);
-const ports = z.object({
-  SDA: port.optional(), SCL: port.optional(), DC: port.optional(), CS: port.optional(),
-}).strict();
+const portsShape = {
+  SDA: optionalField(port), SCL: optionalField(port), DC: optionalField(port), CS: optionalField(port),
+};
+const ports = z.object(portsShape).strip().transform(value =>
+  Object.fromEntries(Object.entries(value).filter(([, pin]) => pin !== undefined)) as typeof value);
+const powerInputShape = { source: inputSource, voltage: positive.nullable(), evidence: quote };
+const powerShape = {
+  input: optionalField(inputSource),
+  inputs: optionalField(z.array(z.object(powerInputShape).strip()).min(1).max(32)),
+  voltage: positive.nullable().optional(),
+  mains: z.enum(["on_board", "external", "none", "unknown"]),
+  switchesMains: z.boolean().nullable(),
+  evidence: z.array(quote).min(1).max(6),
+};
+const boardShape = {
+  layers: optionalField(positive.int()), maxWidthMm: optionalField(positive), maxHeightMm: optionalField(positive),
+};
+const microphoneShape = {
+  allowed: z.array(mic).min(1).max(3),
+  preferred: optionalField(mic), channel: optionalField(z.enum(["M1", "M2"])),
+  biasOhm: optionalField(positive), evidence: quote,
+};
+const controlOutputShape = {
+  allowed: z.array(z.enum(["PWM", "GPIO"])).min(1).max(2),
+  ground: z.boolean(), evidence: quote,
+};
+const portCountShape = {
+  type: z.enum(["PWM","GPIO","PWM_OR_GPIO","UART","I2C","SPI","ADC","CAN","DAC"]),
+  quantity: positive.int().max(256),
+};
+const programmingShape = { tx: pin, rx: pin, evidence: quote };
+const displayShape = {
+  headerPins: optionalField(positive.int().max(99)), size: optionalField(positive.int().max(99)), pitch: optionalField(positive), spi: z.boolean(),
+  evidence: optionalField(quote), ports: z.preprocess(value => value == null ? {} : value, ports),
+  supply: z.enum(["module3V3", "3V3", "unspecified"]),
+};
 
 // Facts are model output. A model cannot set the resolved domain or selected implementation.
-export const factsSchema = z.object({
-  dedicated: dedicated.optional(),
-  power: z.object({
-    input: inputSource,
-    inputs: z.array(z.object({ source: inputSource, voltage: positive.nullable(), evidence: quote }).strict()).min(1).max(32).optional(),
-    voltage: positive.nullable(),
-    mains: z.enum(["on_board", "external", "none", "unknown"]),
-    switchesMains: z.boolean().nullable(),
-    evidence: z.array(quote).min(1).max(6),
-  }).strict(),
-  board: z.object({
-    layers: positive.int().optional(), maxWidthMm: positive.optional(), maxHeightMm: positive.optional(),
-  }).strict(),
-  controller: z.string().trim().regex(/^[A-Za-z0-9_-]{2,40}$/).nullable(),
-  microphone: z.object({
-    allowed: z.array(mic).min(1).max(3),
-    preferred: mic.optional(), channel: z.enum(["M1", "M2"]).optional(),
-    biasOhm: positive.optional(), evidence: quote,
-  }).strict().nullable(),
+const factsShape = {
+  dedicated: optionalField(dedicated),
+  power: z.object(powerShape).strip().transform((power, ctx) => {
+    // Older plans supply a compatibility summary. Never mix a source from
+    // one row with the voltage of another or change the rows under review.
+    const { inputs, input, voltage } = power;
+    if (!inputs && input !== undefined && voltage !== undefined)
+      return { ...power, input, voltage };
+    if (!inputs) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "缺少逐路供电输入 power.inputs" });
+      return z.NEVER;
+    }
+    // The summary is optional and has no priority semantics. A legacy
+    // source hint can be used only if it identifies a single input.
+    const candidates = inputs.filter(s => s.source === input);
+    const row = input === undefined ? inputs[0] :
+      candidates.length === 1 ? candidates[0] : candidates.find(s => s.voltage === voltage);
+    if (!row || (voltage != null && !inputs.some(s => s.voltage === voltage))) {
+      const details = inputs.map(s => s.source + " " + (s.voltage ?? "未知") + "V").join("、");
+      ctx.addIssue({ code: z.ZodIssueCode.custom,
+        message: "供电摘要 " + (input ?? "未指定") + " " + (voltage ?? "未知") +
+          "V 与 power.inputs 不符（" + details + "），请核对各路供电并省略摘要" });
+      return z.NEVER;
+    }
+    return { ...power, input: row.source, voltage: row.voltage };
+  }),
+  board: z.object(boardShape).strip(),
+  controller: controllerModel.nullable(),
+  microphone: z.object(microphoneShape).strip().nullable(),
   button: z.enum(["required", "forbidden", "unspecified"]),
-  controlOutput: z.object({
-    allowed: z.array(z.enum(["PWM", "GPIO"])).min(1).max(2),
-    ground: z.boolean(), evidence: quote,
-  }).strict().nullable(),
-  regulatedVoltages: z.array(positive.nullable()).max(32).optional(),
-  portCounts: z.array(z.object({
-    type: z.enum(["PWM","GPIO","PWM_OR_GPIO","UART","I2C","SPI","ADC","CAN","DAC"]),
-    quantity: positive.int().max(256),
-  }).strict()).max(64).optional(),
-  powerPaths: powerPaths.optional(),
-  ph2Ports: ph2Ports.optional(),
+  controlOutput: z.object(controlOutputShape).strip().nullable(),
+  regulatedVoltages: optionalField(z.array(positive.nullable()).max(32)),
+  portCounts: optionalField(z.array(z.object(portCountShape).strip()).max(64)),
+  powerPaths: optionalField(powerPaths),
+  ph2Ports: optionalField(ph2Ports),
   speaker2P: z.boolean(),
   uart4P: z.boolean(),
-  programming: z.object({ tx: pin, rx: pin, evidence: quote }).strict().nullable(),
-  display: z.object({
-    headerPins: positive.int().max(99).optional(), size: positive.int().max(99).optional(), pitch: positive.optional(), spi: z.boolean(),
-    evidence:quote.optional(), ports, supply: z.enum(["module3V3", "3V3", "unspecified"]),
-  }).strict().refine(d => (d.headerPins ?? d.size) !== undefined &&
+  programming: z.object(programmingShape).strip().nullable(),
+  display: z.object(displayShape).strip().refine(d => (d.headerPins ?? d.size) !== undefined &&
     (d.headerPins === undefined || d.size === undefined || d.size === d.headerPins), "请填写排母针数 headerPins")
     .transform(({headerPins, ...display}) => ({...display, size:headerPins ?? display.size!})).nullable(),
   conflicts: z.array(quote).max(8),
-}).strict();
+};
+export const factsSchema = z.object(factsShape).strict();
+const FACTS_FIELDS = [
+  "顶层只允许 " + Object.keys(factsShape).join("、"),
+  "power 只允许 " + Object.keys(powerShape).join("、"),
+  "power.inputs 项只允许 " + Object.keys(powerInputShape).join("、"),
+  "board 只允许 " + Object.keys(boardShape).join("、"),
+  "microphone 只允许 " + Object.keys(microphoneShape).join("、"),
+  "controlOutput 只允许 " + Object.keys(controlOutputShape).join("、"),
+  "portCounts 项只允许 " + Object.keys(portCountShape).join("、"),
+  "programming 只允许 " + Object.keys(programmingShape).join("、"),
+  "display 只允许 " + Object.keys(displayShape).join("、"),
+  "display.ports 只允许 " + Object.keys(portsShape).join("、"),
+].join("；");
 
 export type HardwareFacts = z.infer<typeof factsSchema>;
 export type RequirementIR = Readonly<{
   reviewPolicy?: { mode: import("../../db/hardwareSettings").ReviewMode; notes: string[]; diagnosticOnly: boolean };
   facts: HardwareFacts;
   directBattery?: boolean;
+  batteryProtection?: boolean;
+  pumpSwitch?: boolean;
+  noIndicators?: boolean;
   domain: DesignDomain;
   interfaces: InterfaceRequirements;
 } & ({version: 1; inventory?: never} | {version: 2; inventory: Inventory})>;
 
 export const FACTS_PROMPT = [
   "同一个 JSON 的顶层必须有 blocks 和 facts。只提取用户对本 PCB 的事实，忽略范围说明、模组资料中的示例及软件功能。禁止自行输出设计域。不要杜撰参数。",
-  'facts 格式（所有顶层键必填）：{"dedicated":{},"power":{"input":"dc","voltage":5,"inputs":[{"source":"dc","voltage":5,"evidence":"原文供电短句"}],"mains":"none","switchesMains":false,"evidence":["原文供电短句"]},"board":{},"controller":null,"microphone":null,"button":"unspecified","portCounts":[],"regulatedVoltages":[],"controlOutput":null,"powerPaths":[],"ph2Ports":[],"speaker2P":false,"uart4P":false,"programming":null,"display":null,"conflicts":[]}',
-  'button=required/forbidden/unspecified 只描述本板实体按键。明确要求引出单独的 PWM 或 GPIO 控制端子时填 controlOutput={"allowed":["PWM","GPIO"],"ground":true,"evidence":"原文"}，只保留允许的信号类型，ground 表示必须同座引出地，其余情况 null。',
-  'portCounts 必填，按原文列出所有必须独立引出的信号端口及数量，例如 [{"type":"PWM","quantity":4},{"type":"UART","quantity":2}]。type=PWM/GPIO/PWM_OR_GPIO(二选一)/UART/I2C/SPI/ADC/CAN/DAC。并列要求分列。只要求存在、未写数量时最低为 1，PWM/GPIO 记为 PWM_OR_GPIO，UART 按 TX/RX 对计。烧录、音频和屏幕排母不重复统计，无则 []。',
+  citationPrompt,
+  "conflicts 仅列无法同时满足的明确要求，逐项指出相互矛盾的两条原文依据。缺少选型细节不代表冲突，未提供的参数保持未指定，关键参数缺失由独立复核列出。无矛盾时 conflicts 必须为 []。",
+  'facts 格式（所有顶层键必填）：{"dedicated":{},"power":{"inputs":[{"source":"dc","voltage":5,"evidence":"@1"}],"mains":"none","switchesMains":false,"evidence":["@1"]},"board":{},"controller":null,"microphone":null,"button":"unspecified","portCounts":[],"regulatedVoltages":[],"controlOutput":null,"powerPaths":[],"ph2Ports":[],"speaker2P":false,"uart4P":false,"programming":null,"display":null,"conflicts":[]}',
+  "字段名必须与下面的 schema 一致：" + FACTS_FIELDS + "。不得新增未列出的字段。",
+  'button=required/forbidden/unspecified 只描述本板实体按键。明确要求引出单独的 PWM 或 GPIO 控制端子时填 controlOutput={"allowed":["PWM","GPIO"],"ground":true,"evidence":"@1"}，只保留允许的信号类型，ground 表示必须同座引出地，其余情况 null。',
+  'portCounts 必填，按原文列出所有必须独立引出的信号端口及数量，例如 [{"type":"PWM","quantity":4},{"type":"UART","quantity":2}]。type=PWM/GPIO/PWM_OR_GPIO(二选一)/UART/I2C/SPI/ADC/CAN/DAC。并列要求分列。只要求存在、未写数量时最低为 1，PWM/GPIO 记为 PWM_OR_GPIO，UART 按 TX/RX 对计。已填 programming 的烧录口、音频和屏幕专用信号不重复统计，无则 []。',
   "regulatedVoltages 逐路列出明确要求本板独立稳压产生的内部电源轨，例如 5V 输入、稳压 3.3V 给 MCU 填 [3.3]。未明电压填 null，模组自带 LDO 或模组输出、电平、禁止的稳压器不计，无则 []。",
-  "power.inputs 必填，逐路列出本板所有独立输入，source=dc/usb/battery/ac_mains/unknown，voltage 是各路标称伏数或 null，evidence 逐字引用。含供电兼充电、备用等，共用 VCC 也要分列，如 USB 5V 和锂电池 3.7V 需分列 usb 和 battery。模组允许范围和内部输出不算外部输入。power.input 和 voltage 只作兼容摘要，取其中一路，不推断优先级。mains=on_board(本板接入、转换或开断市电，包括低压供电但触点接市电)/external(明确在别板)/none(普通低压且无本板市电)/unknown(归属不明)。switchesMains 是本板直接开断市电 true/false，无法确定 null。向外板发控制信号不算开断。不能仅凭整机用途推断。矛盾写入 conflicts。",
-  "evidence 必须逐字摘录用户原文，power.evidence 数组分别包含供电和市电归属依据。board 仅填明确 layers、maxWidthMm、maxHeightMm 数字。controller 填原文明确指定的主控型号或系列，包括通用 MCU、STM32、ESP32 等，多个主控时填主控之一，未指定填 null。",
-  '本板无咪头要求则 microphone=null，否则例如 {"allowed":["external2P"],"channel":"M1","biasOhm":2200,"evidence":"原文"}。allowed 只列允许的实现：外接咪头座 external2P、板载驻极体 onboardECM、数字麦 digital，二选一保留两项。仅明确时填 preferred、channel(M1/M2)、biasOhm。',
+  "power.inputs 必填，逐路列出本板所有独立输入，source=dc/usb/battery/ac_mains/unknown，voltage 是各路标称伏数或 null，evidence 填原文编号。含供电兼充电、备用等，共用 VCC 也要分列，如 USB 5V 和锂电池 3.7V 需分列 usb 和 battery。模组允许范围和内部输出不算外部输入。只在 inputs 各项内填写来源与电压，不另列摘要，不推断优先级。mains=on_board(本板接入、转换或开断市电，包括低压供电但触点接市电)/external(明确在别板)/none(普通低压且无本板市电)/unknown(归属不明)。switchesMains 是本板直接开断市电 true/false，无法确定 null。向外板发控制信号不算开断。不能仅凭整机用途推断。矛盾写入 conflicts。",
+  "未指定的可选字段直接省略（空对象填 {}），不要用 null 代替字符串、数字、数组或对象；只有明确允许为空的字段（如 controller、microphone、programming、display、controlOutput，或电压未知时的 voltage）才填 null。",
+  "power.evidence 数组分别包含供电和市电归属依据的编号。board 仅填明确 layers、maxWidthMm、maxHeightMm 数字。controller 填原文明确指定的主控型号或系列，包括通用 MCU、STM32、ESP32 等，多个主控时填主控之一，未指定填 null。",
+  '本板无咪头要求则 microphone=null，否则例如 {"allowed":["external2P"],"channel":"M1","biasOhm":2200,"evidence":"@1"}。allowed 只列允许的实现：外接咪头座 external2P、板载驻极体 onboardECM、数字麦 digital，二选一保留两项。仅明确时填 preferred、channel(M1/M2)、biasOhm。',
   "facts." + sharedRules,
   "facts." + pathsPrompt,
   "facts." + ph2Prompt,
-  'speaker2P 仅独立 SPK± 二针喇叭座。uart4P 仅明确 TX/RX/GND 加空脚。指定主控烧录口脚号时 programming={"tx":"18","rx":"19","evidence":"原文"}，否则 null。明确屏幕排母才填 display={"headerPins":8,"pitch":2.54,"spi":true,"ports":{"SDA":"PA1"},"supply":"unspecified"}，headerPins 是排母针数（如 2.0 寸屏的 8P 排母填 8），pitch 是针距 mm 可省，ports 仅 SDA/SCL/CS/DC，supply=module3V3/3V3/unspecified。',
+  'speaker2P 仅独立 SPK± 二针喇叭座。uart4P 仅明确 TX/RX/GND 加空脚。指定主控烧录口脚号时 programming={"tx":"18","rx":"19","evidence":"@1"}，否则 null。明确针数的屏幕排针或排母才填 display={"headerPins":8,"pitch":2.54,"spi":true,"ports":{"SDA":"PA1"},"supply":"unspecified"}，headerPins 是排母针数（如 2.0 寸屏的 8P 排母填 8），pitch 是针距 mm 可省，ports 仅填原文明示的 SDA/SCL/CS/DC 脚号，未指定的信号省略（不得填 null），全部未指定时 ports 填 {}，supply=module3V3/3V3/unspecified。',
 ].join("\n");
 
 type ReviewCode = "MISSING_PARAMETER" | "UNSUPPORTED_FEATURE" | "EXTRACTION_MISMATCH" | "ELECTRICAL_CONFLICT";
@@ -93,14 +149,12 @@ export class RequirementConflict extends Error {
 
 function resolveDomain(p: HardwareFacts["power"]): DesignDomain {
   const sources = p.inputs ?? [{source:p.input, voltage:p.voltage}];
-  if (!sources.some(s => s.source === p.input && s.voltage === p.voltage))
-    throw new Error("供电摘要必须对应 inputs 中的同一路来源和电压");
   if (sources.some(s => s.source === "unknown")) throw new RequirementConflict("请明确本板各路输入电源");
   const direct = sources.some(s => s.source === "ac_mains") || p.switchesMains === true;
   if (direct && (p.mains === "none" || p.mains === "external"))
     throw new RequirementConflict("市电归属冲突，请明确本板是否接入或开断市电");
   if (direct || p.mains === "on_board") return "mains";
-  if (p.input === "unknown" || p.mains === "unknown" || p.switchesMains === null)
+  if (p.mains === "unknown" || p.switchesMains === null)
     throw new RequirementConflict("请明确本板输入电源以及市电负载是否完全由外板处理");
   // 低压生成器不覆盖高压直流板，不能仅因 input=dc 就放行。
   if (sources.some(s => s.voltage !== null && s.voltage > 60))
@@ -114,11 +168,20 @@ export function resolveRequirement(raw: unknown, source: string, profile?: Modul
   if (!parsed.success) throw new Error("硬件需求字段无效：" + parsed.error.issues.slice(0, 5)
     .map(i => i.path.join(".") + " " + i.message).join("；"));
   const facts = parsed.data;
-  if (source.endsWith(HARDWARE_SCOPE_NOTE)) source = source.slice(0, -HARDWARE_SCOPE_NOTE.length).trimEnd();
-  const { power, microphone: m, controller, display, programming } = facts;
-  for (const evidence of [...power.evidence, ...(facts.powerPaths ?? []).map(p=>p.evidence), ...(power.inputs ?? []).map(s => s.evidence), m?.evidence, display?.evidence, programming?.evidence, facts.controlOutput?.evidence]) {
-    if (evidence && !source.includes(evidence)) throw new Error("需求依据必须逐字引用用户原文：" + evidence);
+  const cite = resolveCitation(source);
+  source = cleanSource(source);
+  const options = controllerOptions(source);
+  if (facts.controller) {
+    const model = resolveControllerReference(facts.controller,options);
+    facts.controller = groundedModel(model,source);
+  } else if (Object.keys(options).length && /(?:^|\n)目标芯片[\/／]模组[：:]/.test(source)) {
+    throw new Error("规划遗漏原文明确指定的目标主控，请核对 controllerOptions 并填写对应编号");
   }
+  const { power, microphone: m, controller, display, programming } = facts;
+  power.evidence = power.evidence.map(cite);
+  for (const item of [...(facts.powerPaths ?? []), ...(power.inputs ?? []), m, display, programming, facts.controlOutput])
+    if (item?.evidence) item.evidence = cite(item.evidence);
+  checkPowerPathEvidence(facts.powerPaths);
   if (facts.conflicts.length) throw new RequirementConflict("需求冲突：" + facts.conflicts.join("；"));
   const domain = resolveDomain(power);
   checkDedicated(source, facts.dedicated);
@@ -137,7 +200,6 @@ export function resolveRequirement(raw: unknown, source: string, profile?: Modul
   if (controller && canonical(controller) === "CI03T" && programming &&
       (programming.tx !== "18" || programming.rx !== "19"))
     throw new RequirementConflict("CI-03T 烧录口应为 TX 18、RX 19，请核对引脚");
-  if (controller && !canonical(source).includes(canonical(controller))) throw new Error("主控型号缺少原文依据");
   if (programming && programming.tx === programming.rx) throw new Error("烧录 TX/RX 引脚冲突");
   if (display) {
     const assigned = Object.values(display.ports);
@@ -166,7 +228,11 @@ export function resolveRequirement(raw: unknown, source: string, profile?: Modul
     channel: m?.channel, speaker2P: facts.speaker2P, uart4P: facts.uart4P, display: header,
   };
   const directBattery = /(?:^|[，。；：\n\s])电池正极直连(?:模组|主控)\s*VCC\b/i.test(source);
-  return freezeSnapshot({ version: 1 as const, facts, domain, interfaces, ...(directBattery ? {directBattery} : {}) });
+  const batteryProtection = /(?:电池经(?:过)?(?:电池|电芯)?保护电路|(?:需包含|必须包含|板载|需设计|需增加)(?:充电管理[与和、])?(?:电池|电芯)保护电路)/.test(source);
+  const noIndicators = /(?:不配置|不使用|不放|不要|不设|不需要|无需|禁止|不得|不加|不装)(?:用户未要求的)?(?:屏幕|按键|显示屏|实体按键|、|和|及|\s)*(?:充电|状态|电源|LED)?指示灯/i.test(source);
+  return freezeSnapshot({ version: 1 as const, facts, domain, interfaces, ...(directBattery ? {directBattery} : {}),
+    ...(requiresPumpSwitch(source) ? {pumpSwitch:true} : {}),
+    ...(batteryProtection ? {batteryProtection} : {}), ...(noIndicators ? {noIndicators} : {}) });
 }
 
 export function reviewedRequirement(plan: RequirementIR, inventory: Inventory): RequirementIR {
@@ -208,12 +274,19 @@ function freezeSnapshot<T>(value: T): T {
 export function decisionPrompt(ir: RequirementIR): string {
   const { power, board, programming, microphone } = ir.facts;
   const battery = ir.inventory?.powerDomains.some(p => p.role === "battery" && p.voltage !== null);
+  const rated3V3 = ir.inventory?.powerDomains.some(p => p.role === "regulated" && p.voltage === 3.3 &&
+    p.minCurrentMa !== undefined && p.minCurrentMa >= 500 && p.minCurrentMa <= 1000);
   const d = ir.facts.dedicated;
-  return (ir.directBattery ? "电池正极与主控 VCC 必须同网，不能串联二极管。未要求 USB 直供主控时，USB 仅供充电管理，禁止另加 USB 到主控的供电支路。\n" : "") +
-    (ir.interfaces.speakerOutput ? "喇叭功能必需，选型时保留喇叭或独立 2P 喇叭座，直接接 SPK+、SPK-，两脚不得悬空。\n" : "") +
+  return (ir.noIndicators ? "禁止添加指示灯、充电 LED 和对应限流支路，MCP73831 的 STAT 标 nc。\n" : "") +
+    (ir.pumpSwitch ? "水泵外接两针端子，一脚接 +5V，另一脚接 N 沟道 MOSFET 漏极，源极接 GND。栅极经电阻接独立 GPIO 并下拉到 GND。续流二极管 K 接 +5V、A 接漏极。可用 Transistor_FET:AO3400A 和 Diode:SS14 做诊断，额定电流和温升必须另核。\n" : "") +
+    (ir.batteryProtection ? "单节电池板载保护采用 DW01A 和 DMG9926UDM。电池座正极与 MCP73831 脚3 同网，负极 BAT_NEG 仅接 DW01A 脚6、滤波电容负端和 MOS 脚3。MOS 脚1 接系统 GND，2/5 共漏同网，4 接 DW 脚1 OD，6 接 DW 脚3 OC。DW 脚2 经 1k 接系统 GND，脚5 经 100Ω 接电池正极并以 100nF 接 BAT_NEG，脚4 悬空。禁止短接 BAT_NEG 与系统地。\n" : "") +
+    (ir.directBattery ? "电池正极与主控 VCC 必须同网，不能串联二极管。未要求 USB 直供主控时，USB 仅供充电管理，禁止另加 USB 到主控的供电支路。\n" : "") +
+    (ir.interfaces.speakerOutput ? "原文允许喇叭或 2P 喇叭插座，选用独立 Connector_Generic:Conn_01x02 喇叭座，1 接 SPK+、2 接 SPK-，不得悬空。喇叭外接，不另检索或导入喇叭本体。\n" : "") +
     (d?.swd4P ? "独立 4P SWD 座接主控 SWDIO、SWCLK、3V3、GND。\n" : "") +
     (d?.relayComNo ? "继电器 COM、NO 分别接独立负载端子，保留触点额定值、驱动与保护要求。\n" : "") +
     (d?.spiDisplay ? "屏接口应实际引出 SCK、MOSI 及指定控制线，按确认的屏幕针序连接。\n" : "") +
+    (rated3V3 && power.voltage === 5 && (power.inputs?.length ?? 1) === 1 ?
+      "5V 输入、3.3V 大电流稳压输出：若工艺、拓扑和尺寸允许，优先检索 Converter_DCDC:TSR_1-2433，value 用 TSR 1-2433，直插模块 1 接 +5V、2 接 GND、3 接 +3V3。输入最低 4.75V，必须复核启动压降。不要再并联 LDO。\n" : "") +
     (ir.inventory ? capabilityPrompt(ir.inventory) : "") + (battery ? "电池端子 value 必须标明需求中的标称电压，电池正极网名用 BAT+ 或 VBAT，不能把标称电压写成充电截止电压。\n" : "") +
     "已确定的板级约束，保持不变：" + JSON.stringify({
     ...(ir.inventory ? { kind: ir.inventory.kind,

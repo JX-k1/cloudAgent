@@ -243,6 +243,33 @@ def _paren_block(text: str, start: int) -> int:
     return length
 
 
+def normalize_dmg9926_labels(sch: Path, pcb: Path) -> None:
+    """DS31770 p.1. Correct legacy half-bridge labels without moving any pad or net."""
+    text = sch.read_text(encoding="utf-8")
+    start = text.find('(symbol "Transistor_FET:DMG9926UDM"')
+    if start < 0:
+        return
+    end = _paren_block(text, start)
+    symbol = text[start:end]
+
+    def corrected(block: str) -> str:
+        for field in ("name", "pinfunction"):
+            block = block.replace(f'({field} "D1"', f'({field} "S1"')
+            block = block.replace(f'({field} "S1/D2"', f'({field} "D1/D2"')
+        return block
+
+    if '(name "S1/D2"' in symbol:
+        sch.write_text(text[:start] + corrected(symbol) + text[end:], encoding="utf-8")
+    board = pcb.read_text(encoding="utf-8")
+    for item in reversed(list(re.finditer(r'\(footprint\s+"', board))):
+        start = item.start()
+        end = _paren_block(board, start)
+        block = board[start:end]
+        if '"DMG9926UDM"' in block and '(pinfunction "S1/D2"' in block:
+            board = board[:start] + corrected(block) + board[end:]
+    pcb.write_text(board, encoding="utf-8")
+
+
 def write_custom_power_library(project_root: Path, official_symbols: Path | None) -> list[str]:
     """把 Traceforge 生成的「非标准电源符号」（如 power:VCC_F）落到工程本地库。
 
@@ -1118,6 +1145,7 @@ def main() -> int:
         )
         return 1
 
+    normalize_dmg9926_labels(sch, pcb)
     report["files"]["schematic"] = str(sch)
     report["files"]["pcb"] = str(pcb)
     from antenna import install

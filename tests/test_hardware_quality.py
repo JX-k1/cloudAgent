@@ -8,7 +8,7 @@ from types import SimpleNamespace as NS
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy/kicad-generator"))
 from datasheet import extract
 from topology import resistance
-from quality import pin_issues
+from quality import pin_issues, matches
 from generate import adapt_wroom_drills, write_custom_power_library, write_project_lib_tables
 from placement import bounds, overlaps, repack, outside, check_outline, PlacementError, shifted
 from generate import check_drills, repair_display_courtyards
@@ -162,6 +162,15 @@ class DeviceRules(unittest.TestCase):
         spec = NS(parts=[p], all_nets=lambda: {n: ["U1", "J1"] for n in pins.values()})
         return {(i["code"], i["target"]) for i in pin_issues(spec)}
 
+    def test_tsr_2433_positive_output_pinout(self):
+        device = "Converter_DCDC:TSR_1-2433"
+        self.assertFalse(self.defects(device, {1: "+5V", 2: "GND", 3: "+3V3"}))
+        self.assertIn(("PIN_ROLE", "U1.2"), self.defects(device, {1: "+5V", 2: "+3V3", 3: "GND"}))
+        self.assertIn(("PIN_ROLE", "U1.3"), self.defects(device, {1: "+3V3", 2: "GND", 3: "+5V"}))
+        self.assertIn(("VOLTAGE_RANGE", "U1.1"), self.defects(device, {1: "+3V3", 2: "GND", 3: "+3V3"}))
+        for net in ("+4V5", "+4.74V", "+48V"):
+            self.assertIn(("VOLTAGE_RANGE", "U1.1"), self.defects(device, {1: net, 2: "GND", 3: "+3V3"}))
+
     def test_cell_return_is_separate(self):
         device = "Battery_Management:DW01A"
         self.assertFalse(self.defects(device, {5: "BAT_P", 6: "BAT_N"}))
@@ -219,6 +228,12 @@ class DeviceRules(unittest.TestCase):
             self.assertEqual(adapt_wroom_drills(pcb), 1)
             self.assertEqual(pcb.read_text(encoding="utf-8").count("(drill 0.2)"), 4)
             self.assertEqual(adapt_wroom_drills(pcb), 0)
+
+    def test_cell_negative_alias_accepts_batt_names(self):
+        for name in ("BATT-", "BATT_N", "BAT_NEG", "B_NEG", "BAT-"):
+            self.assertTrue(matches("CELL-", name), name)
+        for name in ("GND", "BAT+", "VBAT"):
+            self.assertFalse(matches("CELL-", name), name)
 
     def test_preserve_custom_group(self):
         self.assertIsNone(caption("My Group (U1)", {"U1": NS(group="My Group")}))

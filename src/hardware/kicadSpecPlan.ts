@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { getHardwareSettingsSync } from "../db/hardwareSettings";
-import { applyReviewPolicy, catalogEvidence } from "./requirement/reviewPolicy";
+import { applyReviewPolicy, batteryReviewPrompt, catalogEvidence, peripheralReviewPrompt } from "./requirement/reviewPolicy";
 import { checkDedicated } from "./requirement/inventory";
+import { sourceExcerpts } from "./requirement/evidence";
+import { controllerOptions } from "./requirement/controllerModel";
 import { modelCapability } from "./requirement/capabilities";
 import { isBoardConnector } from "./connectors";
 import { INVENTORY_PROMPT, parseInventory, cleanSource, type BoardKind } from "./requirement/inventory";
@@ -48,7 +50,7 @@ export const KICAD_PLAN_SYSTEM_PROMPT = [
   "- 只拆需要真实器件的功能块：主控/MCU、屏幕、麦克风/音频、传感器、舵机/电机、电源与电池充电、对外接口、人机交互等；",
   "- 电阻/电容/LED/按键/排针/测试点/电池本体/电池座这类通用件不要拆成功能块，生成阶段会按需补；",
   "- query 用英文，1-2 个词，优先用器件类别而不是冷门型号（OLED、servo、microphone MEMS、lithium charger、motor driver、USB-C receptacle、buck boost regulator）；只有很有把握 KiCad 库里有这个型号时才写具体型号；",
-  "- minPins 是该功能块器件的最少引脚数（连接器类填 2-3，主控填 8）；",
+  "- minPins 是该功能块器件的最少引脚数。主控未指定最少引脚数时填 1，不能漏掉小封装主控；",
   "- 需求写「咪头/喇叭/串口走端子、排针、插座外接」时不要拆成器件功能块（连接器属于通用件）；只有需求要求板上放麦克风/功放/传感器本体时才拆；",
   "- 安装孔/机械孔不是功能块：不要为 mounting hole / 螺丝孔 / 安装孔 拆功能块（生成阶段用 board.mounting_holes 表达四角孔）；",
   "- 最多 8 个功能块，按重要性排序。",
@@ -92,13 +94,19 @@ export async function planFunctionalBlocks(
   moduleProfile?: ModulePeripheralProfile | null,
   preferredModel?: string,
   deps = { invoke: invokeHardwareModel, resolveModel: designModel },
+  onLog?: (message: string) => void,
 ): Promise<{ ir: RequirementIR; blocks: FunctionalBlock[]; model: string; usage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } }> {
   const { modelName } = deps.resolveModel(preferredModel);
   const mode = getHardwareSettingsSync().reviewMode;
   const source = cleanSource(requirement);
+  const excerpts = sourceExcerpts(requirement);
+  const input = {requirement:excerpts, controllerOptions:controllerOptions(source)};
   const catalog = mode === "strict" ? [] : catalogEvidence(source);
   const reviewPrompt = mode === "strict" ? INVENTORY_PROMPT : INVENTORY_PROMPT +
-    "\n仅复核用户需求。catalog 是按原文型号检索的已验证器件数据，不是额外需求。已核实的引脚、焊盘及天线标注无需用户重复提供。未指定的普通阻容封装、通用连接器选型和自由板框由设计阶段按规格和布局决定。保留真实缺失、冲突、截断、负载和安全问题。";
+    "\n仅复核用户需求。catalog 是按原文型号检索的已验证器件数据，不是额外需求。已核实的引脚、焊盘及天线标注无需用户重复提供。" +
+    "pins 仅给出引脚名称，no_connect 列出经符号核实必须悬空的脚号。即使名称像 GPIO，要求这些脚悬空也与器件一致，要求接线则必须报冲突。" +
+    "未指定的普通阻容封装、通用连接器选型和自由板框由设计阶段按规格和布局决定。保留真实缺失、冲突、截断、负载和安全问题。" +
+    batteryReviewPrompt(source) + peripheralReviewPrompt(source);
   // 模组内部已集成的功能不要再拆成功能块（否则工具循环会被迫去检索一颗重复的麦克风/功放）
   const planSystem = [KICAD_PLAN_SYSTEM_PROMPT, ...renderModuleGuidance(moduleProfile)]
     .filter(Boolean)
@@ -109,7 +117,7 @@ export async function planFunctionalBlocks(
   for (let attempt = 0; attempt < 2; attempt++) {
     const result = await deps.invoke(
       config,
-      [new SystemMessage(planSystem), new HumanMessage(`用户需求：\n${requirement}` + reason)],
+      [new SystemMessage(planSystem), new HumanMessage(JSON.stringify({ ...input, formatError: reason }))],
       { temperature: 0, maxTokens: 3000, timeoutMs: 180_000, modelCandidates: [modelName],
         modelLabel: "kicad_plan", signal, onUsage },
     );
@@ -121,6 +129,7 @@ export async function planFunctionalBlocks(
       break;
     } catch (error) {
       if (attempt || error instanceof RequirementConflict) throw error;
+      onLog?.("首次需求规划格式校验未通过，将按原文重试。原因 " + String(error).slice(0, 300));
       reason = "\n上次规划无效，请重读原文并返回完整 JSON。不得猜测以消除冲突。诊断：" + String(error).slice(0, 500);
     }
   }
@@ -140,7 +149,7 @@ export async function planFunctionalBlocks(
   for (let attempt = 0; attempt < 2; attempt++) {
     const result = await deps.invoke(config, [
       new SystemMessage(reviewPrompt),
-      new HumanMessage(JSON.stringify({ requirement: source, formatError: reason, ...(catalog.length ? {catalog} : {}) })),
+      new HumanMessage(JSON.stringify({ ...input, formatError: reason, ...(catalog.length ? {catalog} : {}) })),
     ], { temperature: 0, maxTokens: 3200, timeoutMs: 300_000, modelCandidates: [modelName],
       modelLabel: "kicad_requirement_review", signal, onUsage });
     usage.inputTokens += result.usage.inputTokens ?? 0;
@@ -211,8 +220,9 @@ export async function planFunctionalBlocks(
           if (!additions.size) throw error;
           const correction = await deps.invoke(config, [
             new SystemMessage(planSystem),
-            new HumanMessage("用户需求：" + requirement + "\n重读原文，核对可能遗漏的 " +
-              [...additions].join("、") + "。仅补全原文明确要求，保留其他字段和功能块，返回完整 JSON。上次规划：" + JSON.stringify(plan.ir.facts)),
+            new HumanMessage(JSON.stringify({ ...input, previousFacts: plan.ir.facts,
+              correction: "重读原文，核对可能遗漏的 " + [...additions].join("、") +
+                "。仅补全原文明确要求，保留其他字段和功能块，返回完整 JSON。" })),
           ], { temperature: 0, maxTokens: 3000, timeoutMs: 180_000, modelCandidates: [modelName],
             modelLabel: "kicad_plan", signal, onUsage });
           usage.inputTokens += correction.usage.inputTokens ?? 0;
@@ -232,7 +242,7 @@ export async function planFunctionalBlocks(
         if (!attempt && review && canRecheckOmission(review, cleanSource(requirement))) {
           previous = error;
           recheckOmission = true;
-          reason = "独立重读原文，逐条核对充电路径和主控取电路径，区分可选与强制接口。保留逐字依据和全部未决问题。";
+          reason = "独立重读原文，逐条核对充电路径和主控取电路径，区分可选与强制接口。保留原文编号和全部未决问题。";
           continue;
         }
         // Blind retry only for signal ownership. Never reveal the expected counts.
@@ -243,7 +253,9 @@ export async function planFunctionalBlocks(
         reason = "仅重新核对接口归属。逐项区分独立引出与外设专用信号，不遗漏独立控制端子或调试座，不改动电气要求。";
         continue;
       }
-      reason = String(error).slice(0, 500);
+      reason = "上次独立复核输出无效，请严格按系统提示返回完整 JSON，只使用规定字段，不得新增字段或遗漏必填字段；" +
+        "不得猜测以消除冲突。诊断：" + String(error).slice(0, 500);
+      if (!attempt) onLog?.("首次独立复核格式校验未通过，将按原文重试。原因 " + reason.slice(0, 300));
     }
   }
   if (previous) throw previous;
@@ -358,7 +370,7 @@ export function augmentBlocks(
     const other = adapted.blocks.filter(b =>
       normalized(b.query) !== normalized(id) && !["main", "mcu", "controller", "主控", "主控模组"].includes(b.block.toLowerCase()));
     const query = modelCapability(id)?.symbol.split(":")[1] ?? id;
-    adapted.blocks = [{ block: "controller", need: "指定主控 " + id, query, minPins: 8 }, ...other];
+    adapted.blocks = [{ block: "controller", need: "指定主控 " + id, query, minPins: 1 }, ...other];
   }
   for (const line of adapted.changes) {
     try {

@@ -139,10 +139,11 @@ function describeBoard(preview: KicadPreviewResult): string {
   return `${preview.metrics.board.width}×${preview.metrics.board.height}`;
 }
 
-/**
- * 降级结果：没有全部通过 ERC/DRC，但前面某一轮编译成功过。
- * 与其让用户等十几分钟拿到空白，不如返回最佳一版并明确标注，由工程师复核。
- */
+function pendingWarning(preview: KicadPreviewResult) {
+  return preview.warnings.filter(w => w.startsWith("待确认")).join("；") || "需求待确认，仅供诊断，禁止投板。";
+}
+
+/** 已编译但需求待确认或工程检查未通过，保留诊断预览。 */
 export function buildDegradedResult(
   preview: KicadPreviewResult | null,
   yaml: string,
@@ -162,7 +163,7 @@ export function buildDegradedResult(
     attempts,
     error,
     degraded: true,
-    warning: preview.pendingReview ? "需求尚待确认，仅供诊断，禁止投板。"+preview.warnings.filter(w=>w.startsWith("待确认")).join("；") :
+    warning: preview.pendingReview && preview.quality?.status === "review" ? pendingWarning(preview) :
       `未通过工程检查（ERC ${m.ercErrors} / DRC ${m.drcErrors} / 未连接 ${m.unconnected}），` +
       `返回最佳一版：${m.board.width}×${m.board.height}、${m.parts} 器件。仅供诊断，禁止投板。`,
   };
@@ -284,7 +285,7 @@ export async function autoGenerateKicad(
     // Only the requirement is sent for review. A plain YAML preview stays offline.
     await reportPhase(hooks, "spec");
     const plan = await planFunctionalBlocks(config, requirement, hooks?.signal,
-      call => reportTokenUsage(hooks, call), undefined, hooks?.modelName);
+      call => reportTokenUsage(hooks, call), undefined, hooks?.modelName, undefined, line => reportLog(hooks,line));
     requirementIR = plan.ir;
     for (const note of plan.ir.reviewPolicy?.notes ?? []) reportLog(hooks, note);
     hooks?.onRequirement?.(plan.ir);
@@ -361,6 +362,12 @@ export async function autoGenerateKicad(
       if (preview.ok) {
         await reportPhase(hooks, "done");
         return { ok: true, preview, yaml, model, usage, attempts };
+      }
+      if (preview.pendingReview && !m.ercErrors && !m.drcErrors && !m.unconnected &&
+          preview.quality?.status === "review" && !preview.quality.issues.length) {
+        // A missing rating cannot be fixed by rerouting or changing the circuit.
+        await reportPhase(hooks, "done");
+        return buildDegradedResult(preview, yaml, model, usage, attempts, pendingWarning(preview));
       }
       // AI 修复后比已有最佳候选更差（典型：ERC 1 → 3 且没有减少工程问题），
       // 不允许继续拿更差的 YAML 连烧数轮模型调用；保留最佳一版并停止。

@@ -754,8 +754,8 @@ function closeSaveDialog() {
 
     <template v-if="preview">
       <div v-if="!preview.ok || result?.degraded" class="hw-kicad-degraded" role="alert">
-        <strong>工程检查未通过，仅供诊断</strong>
-        <span>{{ result?.warning || preview.warnings[0] || "禁止投板，请根据报告修正设计。" }}</span>
+        <strong>{{ preview.pendingReview && preview.quality?.status === "review" ? "需求参数待确认，仅供诊断" : "工程检查未通过，仅供诊断" }}</strong>
+        <span>{{ result?.warning || preview.warnings.find(w => w.startsWith("待确认")) || preview.warnings[0] || "禁止投板，请根据报告修正设计。" }}</span>
       </div>
 
       <div class="hw-kicad-chips">

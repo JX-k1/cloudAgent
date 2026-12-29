@@ -499,7 +499,7 @@
 }
 [data-theme="dark"] .conv-item:hover,
 [data-theme="dark"] .conv-item.active {
-  background: var(--bg-secondary);
+  background: #373e66;
 }
 .conv-item .title {
   font-size: 13px;
@@ -2097,9 +2097,6 @@
 .composer-actions .stop-execution:disabled {
   opacity: .7;
   cursor: wait;
-}
-.composer-actions .stop-execution + #send-btn {
-  margin-left: 0;
 }
 .composer-actions #send-btn {
   margin-left: auto;

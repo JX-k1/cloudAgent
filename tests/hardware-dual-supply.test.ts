@@ -6,13 +6,53 @@ import { resolveRequirement, reviewedRequirement, decisionPrompt } from "../src/
 import { evaluateAcceptance, labelBatteryPort } from "../src/hardware/requirement/acceptance";
 import { CHARGER } from "../src/hardware/electricalGraph";
 import { applyConnectorFootprints, decodeDesign, validateElectrical } from "../src/hardware/designQuality";
-import type { BuiltDesign, BuiltDesignPart } from "../src/hardware/kicadDesignBuild";
+import { buildDesignYaml, type BuiltDesign, type BuiltDesignPart } from "../src/hardware/kicadDesignBuild";
+import { getPartLibrary } from "../src/hardware/kicadPartSearch";
+import { repairGeneratedDesign } from "../src/hardware/requirement/repair";
 
 const {requirement, facts, inventory} = JSON.parse(readFileSync("tests/fixtures/jl17t-dual-supply.json","utf8"));
 const plan = resolveRequirement(facts,requirement);
 const audit = parseInventory(JSON.stringify(inventory),requirement);
 const ir = reviewedRequirement(plan,audit);
 const [usb,cell] = audit.powerDomains;
+
+test("#80 仅在原文允许替代且 SPK± 独占、极性正确时把未核实的导入喇叭换成 2P 座", t => {
+  const library = getPartLibrary()!;
+  const read = library.read.bind(library);
+  const imported = "huaqiu_TEST:UNVERIFIED";
+  const footprint = "huaqiu_TEST:UNVERIFIED_fp";
+  const resolve = library.resolveFootprint.bind(library);
+  const has = library.hasFootprint.bind(library);
+  t.mock.method(library, "resolveFootprint", (id: string) => id === footprint ? id : resolve(id));
+  t.mock.method(library, "hasFootprint", (id: string) => id === footprint || has(id));
+  const template = read("Connector_Generic:Conn_01x02")!;
+  t.mock.method(library, "read", (id: string) => id === imported ? {
+    ...template, libId: imported, name: "UNVERIFIED",
+    footprintHint: footprint,
+    pins: [{number:"1", name:"+", type:"passive"}, {number:"2", name:"-", type:"passive"}],
+  } : read(id));
+  const draft = decodeDesign(readFileSync("tests/fixtures/jl17t-default-headers.yaml","utf8"));
+  const speaker = draft.parts.find(p => p.ref === "J5")!;
+  Object.assign(speaker, {ref:"LS1", symbol:imported, footprint, value:"UNVERIFIED"});
+  const target = {...ir, interfaces:{...ir.interfaces, speakerOutput:true, speaker2P:false, ph2Ports:[]}};
+  const fix = (design: typeof draft, allowed = true) => repairGeneratedDesign(
+    {...target, interfaces:{...target.interfaces, speakerOutput:allowed}}, design, () => {});
+  assert.match(decisionPrompt(target), /SPK\+、2 接 SPK-/);
+  assert.equal(fix(draft, false), draft);
+  const fixed = fix(draft);
+  const built = buildDesignYaml(fixed);
+  assert.deepEqual(built.errors, []);
+  assert.equal(speaker.symbol, imported);
+  const socket = built.parts.find(p => p.value === "SPK_2P")!;
+  assert.equal(socket.libId, "Connector_Generic:Conn_01x02");
+  assert.deepEqual(socket.pins.map(p => p.net), ["SPK_P","SPK_N"]);
+  assert.equal(repairGeneratedDesign(target, fixed, () => {}), fixed);
+  const shared = structuredClone(draft);
+  shared.parts.push({...speaker, ref:"LS2"});
+  assert.equal(fix(shared), shared);
+  speaker.pins = {1:"SPK_N", 2:"SPK_P"};
+  assert.equal(fix(draft), draft);
+});
 
 test("#66 连接器名称写 PH2.0 但实际为排针时拒绝，仅按音频接线匹配并更换封装",()=>{
   const yaml=readFileSync("tests/fixtures/jl17t-default-headers.yaml","utf8");
@@ -40,6 +80,29 @@ test("#66 同一份原文，主输入摘要不同且顺序相反，保留两路�
   assert.throws(()=>resolveRequirement({...facts,display:{...facts.display,headerPins:2}},requirement),/针数/);
   assert.throws(()=>reviewedRequirement(plan,{...audit,peripherals:{...audit.peripherals,displayPins:2}}),/针数/);
   assert.throws(()=>parseInventory(JSON.stringify({...inventory,peripherals:{...inventory.peripherals,displayPins:undefined}}),requirement),/displayPins/);
+});
+
+test("#75/#78 摘要由同一路输入派生，兼容旧规划，不能改写逐路证据", () => {
+  const { input, voltage, ...power } = facts.power;
+  const parse = (summary: object) => resolveRequirement({ ...facts, power: { ...power, ...summary } }, requirement);
+  for (const [summary, expected] of [
+    [{}, [input, voltage]],
+    [{ input: "battery", voltage: 5 }, ["battery", 3.7]],
+    [{ input: "usb", voltage: 3.7 }, ["usb", 5]],
+    [{ input: "battery", voltage: null }, ["battery", 3.7]],
+    [{ inputs: [...power.inputs].reverse() }, ["battery", 3.7]],
+  ] as const) {
+    const checked = reviewedRequirement(parse(summary), audit);
+    const p = checked.facts.power;
+    assert.deepEqual([p.input, p.voltage], expected);
+    assert.deepEqual(p.inputs, "inputs" in summary ? summary.inputs : power.inputs);
+    assert.deepEqual(checked.facts.powerPaths, facts.powerPaths);
+  }
+  for (const bad of [{ input: "ac_mains", voltage: 220 }, { input, voltage: 9 }, { inputs: undefined }])
+    assert.throws(() => parse(bad), /power.inputs/);
+  const swapped = power.inputs.map((p: object, i: number) => ({ ...p, voltage: power.inputs[1-i].voltage }));
+  assert.throws(() => reviewedRequirement(parse({ inputs: swapped }), audit), /供电输入类型、数量或电压不一致/);
+  assert.throws(() => reviewedRequirement(parse({ inputs: [power.inputs[0]] }), audit), /供电输入/);
 });
 
 test("漏路、重复、对调电压、替换输入类型仍阻断，原因与市电冲突分开",()=>{

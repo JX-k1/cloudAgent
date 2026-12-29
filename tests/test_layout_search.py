@@ -13,6 +13,7 @@ from traceforge.kicad.pcb import Footprint, Pad
 from layout_search import Settings, Search, congestion, propose, refine_signals, net_span
 from layout_trials import choose, route_trial
 from layout_labels import improves
+from layout_rules import pair_caps
 from placement import bounds, overlaps, shifted
 
 
@@ -47,6 +48,29 @@ CFG = Settings(20, 175, 9)
 
 
 class LayoutTests(unittest.TestCase):
+    def test_switched_load_bulk_cap_requires_an_unambiguous_return_path(self):
+        board, spec = example()
+        board.footprints.clear()
+        spec.parts.clear()
+
+        def add(ref, symbol, nets):
+            fp = footprint(ref, 10, 10, nets)
+            board.footprints.append(fp)
+            spec.parts.append(NS(ref=ref, symbol=symbol, pins={p.number: p.net for p in fp.pads}))
+            return fp
+
+        header = add("J4", "Connector_Generic:Conn_01x02", ["+5V", "SW"])
+        diode = add("D1", "Diode:SS14", ["+5V", "SW"])
+        add("Q1", "Transistor_FET:AO3400A", ["GATE", "GND", "SW"])
+        cap = add("C8", "Device:C_Polarized", ["+5V", "GND"])
+        self.assertEqual(list(pair_caps(board, spec)), [(header, header.pads[0], cap)])
+        with patch.object(diode.pads[0], "net", "OTHER"):
+            self.assertEqual(list(pair_caps(board, spec)), [])
+        with patch.dict(cap.fields, dnp="yes"):
+            self.assertEqual(list(pair_caps(board, spec)), [])
+        add("C9", "Device:C_Polarized", ["+5V", "GND"])
+        self.assertEqual(list(pair_caps(board, spec)), [])
+
     def test_local_signal_repair_respects_targets_and_anchors(self):
         board, spec = example()
         moves = refine_signals(board, spec, {"J1"}, ["CLK"])

@@ -355,6 +355,7 @@ export interface ProductTemplate {
   prompt: string;
   sort_order: number;
   enabled: number;
+  featured?: number;
   created_at: string;
   updated_at: string;
 }

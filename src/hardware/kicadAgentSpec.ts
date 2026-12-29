@@ -1,6 +1,7 @@
 import { parseDesignJson, type DesignPartJson } from "./kicadDesignBuild";
 import { readCandidate } from "./kicadPartSearch";
-import { checkTargetModule, interfacePrompt, parseInterfaceRequirements, type InterfaceRequirements } from "./interfaceRequirements";
+import { controllerDiagnostic, lookupControllers } from "./requirement/controllerLibrary";
+import { checkTargetModule, interfacePrompt, matchesController, parseInterfaceRequirements, type InterfaceRequirements } from "./interfaceRequirements";
 import { SELECTION_ONLY } from "./designStages";
 // 器件选型：让模型自己调工具（search_parts / get_part）——这是唯一的选型路径。
 //
@@ -433,6 +434,12 @@ export async function runPartSelectionAgent(
   } as never);
 
   const interfaces = options.interfaces ?? parseInterfaceRequirements(requirement);
+  // Tools may have imported a symbol since the initial local lookup.
+  const selectionError = (reason: string) => {
+    if (!interfaces.controller || interfaces.controllerMatch === "family") return new Error(reason);
+    const [row] = lookupControllers([{model:interfaces.controller,match:"exact"}]);
+    return new Error(row && row.status !== "found" ? "器件选型未完成。"+controllerDiagnostic(row)+"。"+reason : reason);
+  };
   const messages: BaseMessage[] = [
     new SystemMessage(
       buildAgentSystemPrompt(options.domain ?? "low-voltage", {
@@ -523,7 +530,7 @@ export async function runPartSelectionAgent(
         continue;
       }
       if (searchCalls === 0) {
-        throw new Error("器件检索始终没有有效命中，无法完成选型");
+        throw selectionError("器件检索始终没有有效命中，无法完成选型");
       }
       // 收尾输出不是 JSON（模型爱写方案/表格）时，先把格式掰回来再决定是否回退
       if (shouldNudgeForJson(textOf(response), jsonNudges)) {
@@ -537,7 +544,7 @@ export async function runPartSelectionAgent(
       if (selection && Array.isArray(selection.parts)) {
         const mismatch = checkTargetModule(interfaces, selection.parts as DesignPartJson[]);
         if (mismatch.length) {
-          if (retriedTarget) throw new Error(mismatch[0]);
+          if (retriedTarget) throw selectionError(mismatch[0]);
           retriedTarget = true;
           emitLog(mismatch[0], "warn");
           messages.push(new HumanMessage(mismatch[0] + " 请重新精确检索并提交完整选型。"));
@@ -555,6 +562,9 @@ export async function runPartSelectionAgent(
             JSON.stringify(missing.slice(0, 8))));
           continue;
         }
+        if (missing.length && interfaces.controller && (selection.parts as DesignPartJson[]).some(p=>
+          missing.includes(String(p.libId ?? p.symbol)) && matchesController(p,interfaces.controller!,interfaces.controllerMatch)))
+          throw selectionError("主控引脚表或封装仍不完整，未开始接线。");
       }
       return {
         content: textOf(response),
