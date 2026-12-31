@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy/kicad-gener
 from datasheet import extract
 from topology import resistance
 from quality import pin_issues, matches
-from generate import adapt_wroom_drills, write_custom_power_library, write_project_lib_tables
+from generate import adapt_thermal_drills, write_custom_power_library, write_project_lib_tables
 from placement import bounds, overlaps, repack, outside, check_outline, PlacementError, shifted
 from generate import check_drills, repair_display_courtyards
 from layout_rules import layout_audit
@@ -100,9 +100,9 @@ class PlacementRegression(unittest.TestCase):
             pcb = Path(td) / "c3.kicad_pcb"
             pcb.write_text('(kicad_pcb (footprint "RF_Module:ESP32-C3-WROOM-02" ' +
                            pad*12 + pad.replace('"19"', '"18"') + '))', encoding="utf-8")
-            self.assertEqual(adapt_wroom_drills(pcb), 12)
+            self.assertEqual(adapt_thermal_drills(pcb), 12)
             self.assertEqual(pcb.read_text().count("(drill 0.2)"), 1)
-            self.assertEqual(adapt_wroom_drills(pcb), 0)
+            self.assertEqual(adapt_thermal_drills(pcb), 0)
 
     def test_display_only_small_gaps(self):
         points = [(0,0),(0,5),(1,5),(1,6),(4,6),(4,5),(5,5),(5,0)]
@@ -225,9 +225,24 @@ class DeviceRules(unittest.TestCase):
             pcb.write_text('(kicad_pcb (footprint "RF_Module:ESP32-S3-WROOM-1" ' + pad +
                            pad.replace('"41"', '"1"') + pad.replace("0.6", "0.5") +
                            ') (footprint "Other:IC" ' + pad + ') (via (drill 0.2)))', encoding="utf-8")
-            self.assertEqual(adapt_wroom_drills(pcb), 1)
+            self.assertEqual(adapt_thermal_drills(pcb), 1)
             self.assertEqual(pcb.read_text(encoding="utf-8").count("(drill 0.2)"), 4)
-            self.assertEqual(adapt_wroom_drills(pcb), 0)
+            self.assertEqual(adapt_thermal_drills(pcb), 0)
+
+    def test_soic_thermal_drills_keep_annular_ring_and_skip_other_holes(self):
+        fp = "Package_SO:SOIC-8-1EP_3.9x4.9mm_P1.27mm_EP2.41x3.3mm_ThermalVias"
+        pad = '(pad "9" thru_hole circle (size 0.5 0.5) (drill 0.2) (property pad_prop_heatsink))'
+        with tempfile.TemporaryDirectory() as td:
+            pcb = Path(td) / "test.kicad_pcb"
+            pcb.write_text(f'(kicad_pcb (footprint "{fp}" ' + pad * 6 +
+                           pad.replace('"9"', '"8"') + pad.replace("pad_prop_heatsink", "other") +
+                           pad.replace("0.5", "0.4") + ') (footprint "Other:IC" ' + pad + '))', encoding="utf-8")
+            self.assertEqual(adapt_thermal_drills(pcb), 6)
+            result = pcb.read_text(encoding="utf-8")
+            self.assertEqual(result.count("(drill 0.3)"), 6)
+            self.assertEqual(result.count("(size 0.6 0.6)"), 6)
+            self.assertEqual(result.count("(drill 0.2)"), 4)
+            self.assertEqual(adapt_thermal_drills(pcb), 0)
 
     def test_cell_negative_alias_accepts_batt_names(self):
         for name in ("BATT-", "BATT_N", "BAT_NEG", "B_NEG", "BAT-"):

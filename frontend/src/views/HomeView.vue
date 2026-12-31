@@ -43,72 +43,6 @@ interface ShowcaseItem {
   template?: ProductTemplate;
 }
 
-const inspirationItems: ShowcaseItem[] = [
-  {
-    key: "idea-env",
-    title: "桌面环境站",
-    tag: "智能硬件",
-    description: "温度、湿度、空气质量，一屏掌握。",
-    art: "env",
-    prompt:
-      "做一个桌面环境站：OLED 显示温度、湿度和空气质量，超过阈值时蜂鸣器提醒，支持按键切换页面。",
-  },
-  {
-    key: "idea-garden",
-    title: "自动养护盆栽",
-    tag: "植物养护",
-    description: "检测土壤湿度，缺水时自动浇水。",
-    art: "garden",
-    prompt:
-      "做一个自动养护盆栽：检测土壤湿度，低于阈值自动浇水，屏幕显示当前状态，并提醒我补充水箱。",
-  },
-  {
-    key: "idea-robot",
-    title: "AI 桌面伙伴",
-    tag: "AI 伙伴",
-    description: "会说话、有表情的桌面小机器人。",
-    art: "robot",
-    prompt:
-      "做一个 AI 桌面伙伴机器人：支持语音对话和触摸互动，屏幕显示动态表情，可以转头和摆动手臂。",
-  },
-  {
-    key: "idea-health",
-    title: "智能健康提醒盒",
-    tag: "健康关怀",
-    description: "按时提醒服药，记录每一次完成。",
-    art: "health",
-    prompt:
-      "做一个智能健康提醒盒：到点提醒服药，屏幕显示下次服药时间，按键确认后记录完成情况。",
-  },
-  {
-    key: "idea-home",
-    title: "全屋中控屏",
-    tag: "智能家居",
-    description: "灯光、空调、窗帘，一块屏统一控制。",
-    art: "home",
-    prompt:
-      "做一个智能家居中控屏：触摸控制灯光、空调和窗帘，显示室内温湿度，并支持定时场景。",
-  },
-  {
-    key: "idea-weather",
-    title: "户外微型气象站",
-    tag: "户外工具",
-    description: "风速、雨量、温湿度，随身可查。",
-    art: "outdoor",
-    prompt:
-      "做一个户外微型气象站：采集风速、雨量、温度和湿度，屏幕实时显示，并支持无线上报数据。",
-  },
-  {
-    key: "idea-audio",
-    title: "便携 AI 音箱",
-    tag: "音频设备",
-    description: "语音问答、音乐播放，装进口袋。",
-    art: "audio",
-    prompt:
-      "做一个便携 AI 音箱：支持语音唤醒和对话、音乐播放，屏幕显示状态，电池供电并支持按键音量调节。",
-  },
-];
-
 const templates = ref<ProductTemplate[]>([]);
 const failedCovers = ref<Set<string>>(new Set());
 
@@ -189,8 +123,18 @@ const showcaseItems = computed<ShowcaseItem[]>(() => {
       cover: template.cover_url || null,
       template,
     }));
-  return [...fromTemplates, ...inspirationItems];
+  // 首次加载配置前不展示默认卡片，避免已停用的灵感短暂出现。
+  if (!branding.loaded) return fromTemplates;
+  const inspirations = branding.productInspirations.map((item, index) => ({
+    ...item,
+    key: `idea-${index}-${item.cover}`,
+  }));
+  return [...fromTemplates, ...inspirations];
 });
+
+const hasShowcase = computed(() =>
+  featuredTemplates.value.length > 0 || showcaseItems.value.length > 0,
+);
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -485,7 +429,7 @@ onMounted(() => {
                 </svg>
                 我的产品
               </router-link>
-              <a v-else class="home-btn home-btn-ghost home-btn-lg" href="#showcase">
+              <a v-else-if="hasShowcase" class="home-btn home-btn-ghost home-btn-lg" href="#showcase">
                 看看能做什么
               </a>
             </div>
@@ -685,7 +629,7 @@ onMounted(() => {
         </div>
       </section>
 
-      <section id="showcase" class="home-template-band">
+      <section v-if="hasShowcase" id="showcase" class="home-template-band">
         <div class="home-showcase">
         <div class="home-showcase-head">
           <div>

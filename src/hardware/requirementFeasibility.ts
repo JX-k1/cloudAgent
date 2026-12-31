@@ -52,6 +52,13 @@ function voltagesIn(text: string): number[] {
   return values;
 }
 
+// 只去掉“不使用外部 3.3V LDO 或 3.3V 电源”中明确排除的电源。
+// “不用 LDO 直接接 3.3V”和“不用 5V 而使用 3.3V”仍需核对实际输入。
+const voltageSource = String.raw`(?:(?:外部|外置|外接|外加|板载|独立|额外)的?\s*)?\+?\d+(?:\.\d+)?\s*V(?:\s*(?:LDO|稳压器|电源))?`;
+const excludedSources = new RegExp(
+  String.raw`不(?:使用|采用|用|以)\s*${voltageSource}(?:\s*(?:或|和|与|/)\s*${voltageSource})*`, "gi",
+);
+
 /** 从一句供电要求里取出稳压器实际输出到目标的电压，而不是它的上游输入电压。 */
 function regulatedOutputVoltages(clause: string): number[] {
   const text = normalizeVoltageText(clause);
@@ -83,7 +90,8 @@ export function findRequirementConflicts(
   const conflicts: RequirementConflict[] = [];
   const seen = new Set<string>();
 
-  for (const clause of clauses) {
+  for (const rawClause of clauses) {
+    const clause = rawClause.replace(excludedSources, " ");
     if (!mentionsProfile(clause, profile)) continue;
     // “不要用 3.3V 给 VCC”本身是正确提醒，不是冲突要求。
     if (/(?:不要|不能|不得|不可|不应|无需|不需要|禁止|切勿|避免|勿|取消|不再|改为|改用|替换为)[^，,。；;\n]{0,24}(?:给|供|接|输入|供电|使用)/.test(clause)) {

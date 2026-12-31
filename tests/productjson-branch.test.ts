@@ -14,8 +14,10 @@ import {
 import {
   applyVoicePreference,
   buildVoiceOptions,
+  describeVoicePreference,
   validateVoicePreference,
 } from "../src/software/productjson/voiceOptions";
+import { buildProductManual } from "../src/software/docs/productManual";
 import { compileProductJson, productJsonFileName, validateProductJsonDoc } from "../src/software/productjson/compile";
 import { englishVoiceSpec } from "../src/software/productjson/englishVoice";
 import { hasOnlineContext, looksLikeOfflineVoiceRequirement } from "../src/software/productjson/defaultModule";
@@ -782,6 +784,7 @@ test("生成前语音配置：唤醒词三个默认、音色取自模组库、�
     ),
   );
   assert.equal(suOptions.defaults?.speaker, "kiyo");
+  assert.equal(suOptions.defaults.volume, 100);
 
   const ci03t = modules.find((item) => item.name === "CI-03T");
   assert.ok(ci03t);
@@ -836,11 +839,34 @@ test("生成前语音配置：非法音色/唤醒词要拦下", async () => {
   );
 });
 
-test("用户选定的语音配置会覆盖 spec 里的唤醒词/音色/开机播报", async () => {
+test("播报音量按模组预填，只接受 0–100 的整数，旧请求保留原配置", async () => {
+  const module = (await listProductJsonModules()).find((item) => item.name === "JL-17T")!;
+  const capability = await getModuleCapability(module.name);
+  const { defaults } = buildVoiceOptions(module, capability);
+  assert.equal(defaults.volume, 50);
+  assert.equal(buildVoiceOptions(module, { ...capability, default_voice: { volume: 0 } }).defaults.volume, 0);
+  for (const volume of [0, 37, 100]) {
+    const voice = { ...defaults, volume };
+    assert.deepEqual(validateVoicePreference(module, capability, voice), []);
+    assert.equal(applyVoicePreference({ voice: { volume: 80 } }, voice).voice.volume, volume);
+  }
+  for (const volume of [-1, 101, 2.5, NaN, "50", null, false]) {
+    const errors = validateVoicePreference(module, capability, { ...defaults, volume: volume as number });
+    assert.match(errors.join("；"), /音量/);
+  }
+  const legacy = { ...defaults, volume: undefined };
+  assert.deepEqual(validateVoicePreference(module, capability, legacy), []);
+  assert.equal(applyVoicePreference({ voice: { volume: 80 } }, legacy).voice.volume, 80);
+  assert.ok(!("volume" in applyVoicePreference({}, legacy).voice));
+  assert.doesNotMatch(describeVoicePreference(legacy), /音量/);
+});
+
+test("用户选定的唤醒词、音色、静音和开机播报会写入产品版本 JSON", async () => {
   const voice = {
     language: "cn",
     wakeupWord: "你好小云",
     speaker: "lingling",
+    volume: 0,
     welcome: "台灯已启动",
   };
   const spec = applyVoicePreference(
@@ -848,6 +874,7 @@ test("用户选定的语音配置会覆盖 spec 里的唤醒词/音色/开机播
       product: { name: "智能台灯", language: "cn", module: "SU-63T" },
       version: { date: "20261208" },
       wakeup: { words: ["你好小美"], replies: ["我在"] },
+      voice: { volume: 85, speed: 42 },
       behaviors: [
         { action: "TurnOn", trigger: ["cmd"], words: ["打开台灯"], reply: "好的", controls: [{ type: "play", texts: ["开灯"] }] },
       ],
@@ -860,6 +887,10 @@ test("用户选定的语音配置会覆盖 spec 里的唤醒词/音色/开机播
   assert.deepEqual(wake.wakeupWord.map((item: any) => item.word), ["你好小云"]);
   const customVoice = JSON.parse((compiled.doc as any)._ver_list[0].custom_voice);
   assert.equal(customVoice.speaker.name_pinyin, "lingling");
+  assert.equal(customVoice.volume, 0);
+  assert.equal(customVoice.speed, 42);
+  assert.match(describeVoicePreference(voice), /音量 0%/);
+  assert.match(buildProductManual(compiled.doc).markdown, /播报音量 \| 0%/);
   const other = JSON.parse((compiled.doc as any)._ver_list[0].other_config);
   assert.equal(other.welcome, "custom");
   assert.equal(other.text, "台灯已启动");
@@ -1071,7 +1102,7 @@ test("JL-17T 玩具跨轮确认：目录元件映射为平台模组，明确外�
   const brief = makeBrief({
     userMessage: "生成软件",
     summary: "儿童桌宠",
-    softwareRequirement: "本地唤醒词与云端大模型语音对话，百度/京东/京东体验版，双眼圆屏自定义屏幕表情，舵机与触摸",
+    softwareRequirement: "本地唤醒词与云端大模型语音对话，百度/京东/体验版，双眼圆屏自定义屏幕表情，舵机与触摸",
     recommendations: [{kind: "component", catalogId: "part:jl17t:JL-17T1", name: "JL-17T1 离线语音+大模型模组", required: true, source: "catalog"}],
   });
   const target = resolveTargetChipFromBrief(brief);

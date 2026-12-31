@@ -2,6 +2,7 @@ import { API_BASE, TOKEN_KEY } from "@/config";
 
 export interface SseOptions {
   method?: string;
+  headers?: Record<string, string>;
   body?: unknown;
   signal?: AbortSignal;
 }
@@ -16,7 +17,7 @@ export async function readSse<T = unknown>(
   opts: SseOptions = {},
 ): Promise<void> {
   const token = localStorage.getItem(TOKEN_KEY);
-  const headers: Record<string, string> = { Accept: "text/event-stream" };
+  const headers: Record<string, string> = { ...opts.headers, Accept: "text/event-stream" };
   if (token) headers["x-auth-token"] = token;
   let body: string | undefined;
   if (opts.body !== undefined) {

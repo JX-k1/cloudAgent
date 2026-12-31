@@ -1,17 +1,17 @@
-import { CHARGER, DW, DW_INPUT, parseResistance } from "../electricalGraph";
+import { CHARGER, chargerPins, DW, DW_INPUT, parseResistance } from "../electricalGraph";
 import { module3V3IsWired, resolveModuleProfile } from "../moduleProfiles";
 import { isGroundNet } from "../designDomain";
 import { matchesController } from "../interfaceRequirements";
-import { buildDesignYaml, type BuiltDesign, type DesignJson, type DesignPartJson } from "../kicadDesignBuild";
+import { buildDesignYaml, MAX_BUILT_PARTS, type BuiltDesign, type DesignJson, type DesignPartJson } from "../kicadDesignBuild";
 import { inferVoltageFromNetName } from "../hardwareDesignRules";
-import { lintDesign } from "../kicadElecLint";
+import { lintDesign, parseCapacitance } from "../kicadElecLint";
 import { readCandidate } from "../kicadPartSearch";
 import { isBoardConnector } from "../connectors";
 import { controllerCapability } from "./capabilities";
 import { blockers, evaluateAcceptance, labelBatteryPort } from "./acceptance";
 import type { RequirementIR } from "./ir";
 import { modelKey } from "./inventory";
-import { DUAL_FET, protectedCell } from "./protectedCell";
+import { DUAL_FET, isProtectionFet, protectedCell } from "./protectedCell";
 import { restoreMicConnector } from "./verify";
 
 type Proposal = {purpose:string; nets:string[]; test?:boolean};
@@ -97,13 +97,14 @@ function repairBatteryProtection(ir: RequirementIR, design: DesignJson, built: B
   if (!ir.batteryProtection && !built.parts.some(p => p.libId === DW)) return;
   if (built.errors.length || protectedCell(built)) return;
   const dws = built.parts.filter(p => p.libId === DW && p.value === "DW01A");
-  const fets = built.parts.filter(p => p.libId === DUAL_FET && p.value === "DMG9926UDM");
-  const chargers = built.parts.filter(p => p.libId === CHARGER);
+  const fets = built.parts.filter(isProtectionFet);
+  const chargers = built.parts.filter(p => chargerPins(p.libId));
   if (dws.length !== 1 || fets.length > 1 || chargers.length !== 1) return;
   const dw = dws[0], charger = chargers[0];
   const dwOd = dw.pins.find(pin => pin.number === "1")?.net;
   const dwOc = dw.pins.find(pin => pin.number === "3")?.net;
-  const discrete = built.parts.filter(p => p.libId === "Transistor_FET:AO3400A" && p.value === "AO3400A");
+  const discrete = built.parts.filter(p => p.libId === "Transistor_FET:AO3400A" && p.value === "AO3400A" &&
+    p.pins.some(pin => pin.number === "1" && (pin.net === dwOd || pin.net === dwOc)));
   if (discrete.length >= 2) return;
   let fet = fets[0];
   let replacedFet = false;
@@ -116,7 +117,8 @@ function repairBatteryProtection(ir: RequirementIR, design: DesignJson, built: B
   }
   const net = (p: BuiltDesign["parts"][number], number: string) =>
     p.pins.find(pin => pin.number === number)?.net;
-  const positive = net(charger, "3"), ground = net(charger, "2");
+  const pins = chargerPins(charger.libId)!;
+  const positive = net(charger, pins.output), ground = net(charger, pins.ground);
   const negative = net(dw, "6");
   if (!positive || !ground || !negative || !isGroundNet(ground) || isGroundNet(negative) ||
       positive === negative) return;
@@ -151,12 +153,12 @@ function repairBatteryProtection(ir: RequirementIR, design: DesignJson, built: B
   const privateNets = [negative, od, oc, common, supply, cs];
   // Reuse one 100nF decoupling cap that already returns to the cell negative;
   // other caps on that private net are ordinary BAT+ decoupling and stay on GND.
-  const caps = built.parts.filter(p => p.libId === "Device:C" && p.pins.length === 2);
-  const bypass = caps.find(p => p.pins.some(pin => pin.net === supply) && p.pins.some(pin => pin.net === negative))
-    ?? caps.find(p => p.pins.some(pin => pin.net === negative));
-  const resistors = built.parts.filter(p => p.libId === "Device:R" && p.pins.length === 2);
   const between = (part: BuiltDesign["parts"][number], a: string, b: string) =>
     part.pins.some(pin => pin.net === a) && part.pins.some(pin => pin.net === b);
+  const caps = built.parts.filter(p => p.libId === "Device:C" && p.pins.length === 2 &&
+    parseCapacitance(p.value) === 0.1);
+  const bypass = caps.find(p => between(p,supply,negative)) ?? caps.find(p => between(p,positive,negative));
+  const resistors = built.parts.filter(p => p.libId === "Device:R" && p.pins.length === 2);
   const inputMatches = resistors.filter(p => between(p, positive, supply));
   const senseMatches = resistors.filter(p => between(p, cs, ground));
   if (inputMatches.length > 1 || senseMatches.length > 1) return;
@@ -177,8 +179,7 @@ function repairBatteryProtection(ir: RequirementIR, design: DesignJson, built: B
     if (keep.has(part.ref)) continue;
     const touching = part.pins.filter(pin => privateNets.includes(pin.net));
     if (!touching.length) continue;
-    if (part.libId === "Device:C" && part.pins.length === 2 && touching.every(pin => pin.net === negative) &&
-        part.pins.some(pin => pin.net !== negative)) continue;
+    if (part.libId === "Device:C" && part.pins.length === 2 && between(part,positive,negative)) continue;
     return;
   }
   const rawParts = Array.isArray(design.parts) ? design.parts as DesignPartJson[] : [];
@@ -192,21 +193,18 @@ function repairBatteryProtection(ir: RequirementIR, design: DesignJson, built: B
         nc: [...new Set([...(Array.isArray(part.nc) ? part.nc.map(String) : []), "4"])] };
     }
     if (ref === fet.ref) {
+      if (fet.libId !== DUAL_FET && !replacedFet) return part;
       return { ...part, libId: DUAL_FET, symbol: DUAL_FET, value: "DMG9926UDM",
         footprint: "Package_TO_SOT_SMD:SOT-23-6",
         pins: { "1": negative, "2": common, "3": ground, "4": oc, "5": common, "6": od }, nc: [] };
     }
-    if (ref === port.ref) {
-      const keys = Object.keys(pins);
-      if (keys.length !== 2) return part;
-      return { ...part, pins: { ...pins, [keys[0]]: positive, [keys[1]]: negative } };
-    }
+    // The port already spans positive and negative. Preserve its actual polarity.
     if (bypass && ref === bypass.ref) {
       return { ...part, pins: { ...pins, "1": supply, "2": negative } };
     }
     if (ref === inputRef && inputWrong) return { ...part, value: "100R" };
     if (ref === senseRef && senseWrong) return { ...part, value: "1k" };
-    if (part.libId === "Device:C" && Object.keys(pins).length === 2) {
+    if ((part.libId ?? part.symbol) === "Device:C" && Object.keys(pins).length === 2) {
       const keys = Object.keys(pins);
       if (keys.some(key => pins[key] === negative)) {
         const moved = keys.filter(key => pins[key] === negative);
@@ -219,7 +217,7 @@ function repairBatteryProtection(ir: RequirementIR, design: DesignJson, built: B
   const powerNets = Array.isArray(design.power_nets)
     ? [...new Set([...(design.power_nets as string[]), supply])] : design.power_nets;
   const candidate: DesignJson = { ...design, power_nets: powerNets, parts: [...parts, ...additions] };
-  if ((candidate.parts as unknown[]).length > 48) return;
+  if ((candidate.parts as unknown[]).length > MAX_BUILT_PARTS) return;
   const rebuilt = buildDesignYaml(candidate);
   if (rebuilt.errors.length || rebuilt.substitutions.length || !protectedCell(rebuilt)) return;
   return { design: candidate, messages: [
@@ -331,7 +329,7 @@ function repairConnections(ir:RequirementIR, original:DesignJson, notify:(line:s
     built=buildDesignYaml(design);
     messages.push("已按需求补充电池端子标称电压，实际电池规格仍需核对");
   }
-  if (original===design || !Array.isArray(design.parts) || design.parts.length>48 ||
+  if (original===design || !Array.isArray(design.parts) || design.parts.length>MAX_BUILT_PARTS ||
       built.errors.length || built.substitutions.length) return original;
   const before=buildDesignYaml(original);
   if (!before.errors.length && added.length) {
@@ -346,7 +344,7 @@ function repairConnections(ir:RequirementIR, original:DesignJson, notify:(line:s
   }
   const profile=resolveModuleProfile(ir.interfaces.controller ?? "");
   const failures=(b:typeof built)=>[
-    ...blockers(evaluateAcceptance(ir,b)),
+    ...blockers(evaluateAcceptance(ir,b),ir),
     ...lintDesign(b,{domain:ir.domain,module3V3:module3V3IsWired(b,profile)}).filter(i=>i.severity==="error").map(i=>i.code+" "+i.message),
   ];
   const after=failures(built);

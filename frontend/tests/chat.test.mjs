@@ -12,6 +12,137 @@ after(() => vite.close());
 const { http } = await vite.ssrLoadModule("/src/api/client.ts");
 const { useChatAttachments } = await vite.ssrLoadModule("/src/composables/useChatAttachments.ts");
 const { useVoicePreference } = await vite.ssrLoadModule("/src/composables/useVoicePreference.ts");
+const { renderMarkdown } = await vite.ssrLoadModule("/src/utils/markdown.ts");
+const { firmwareReplies, hardwareNextStep } = await vite.ssrLoadModule("/src/utils/firmwareReplies.ts");
+
+test("固件完成后引导生成硬件，重载和追加草稿都沿用实际完成的任务", async t => {
+  const { createPinia } = await import("pinia");
+  const { useChatStore } = await vite.ssrLoadModule("/src/stores/chat.ts");
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => null } });
+  t.after(() => {
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else delete globalThis.localStorage;
+  });
+  const brief = {
+    id: "firmware-brief", status: "confirmed", taskName: "桌宠狗载板",
+    feasibility: { level: "blocked", softwareOnly: false, hardwareOnly: false },
+  };
+  const task = { taskId: "pj-dog", name: "固件生成", status: "completed" };
+  const frames = [{ brief }, { task }, { task_completed: { taskId: task.taskId, result: "固件已生成" } }];
+  t.mock.method(globalThis, "fetch", async () => new Response(
+    frames.map(f => "data: " + JSON.stringify(f) + "\n\n").join("") + "data: [DONE]\n\n",
+  ));
+  const store = useChatStore(createPinia());
+  await store.confirmBrief(brief.id, 1, "software");
+  assert.equal(hardwareNextStep(store.items)?.brief.id, brief.id);
+  assert.equal(hardwareNextStep(store.items)?.hasDraft, false);
+  const rows = [
+    { id: 1, role: "system", content: JSON.stringify({ type: "requirement_brief", brief, softwareTaskId: task.taskId }) },
+    { id: 2, role: "system", content: JSON.stringify({ type: "task_progress", task }) },
+    { id: 3, role: "ai", content: "固件已生成" },
+    { id: 4, role: "human", content: "硬件呢？" },
+    { id: 5, role: "system", content: JSON.stringify({ type: "requirement_brief",
+      brief: { ...brief, id: "draft", status: "awaiting_confirmation" } }) },
+  ];
+  t.mock.method(http, "get", async url => ({ data: url.includes("/feedback/batch") ? {} : rows }));
+  const restored = useChatStore(createPinia());
+  await restored.loadMessages(1);
+  assert.equal(hardwareNextStep(restored.items)?.brief.id, brief.id);
+  assert.equal(hardwareNextStep(restored.items)?.hasDraft, true);
+  // 后端发现硬件项目后不再标记为待接续。
+  rows[0].content = JSON.stringify({ type: "requirement_brief", brief });
+  await restored.loadMessages(1);
+  assert.equal(hardwareNextStep(restored.items), null);
+});
+
+test("失败、运行中、文档、纯软件或任务不匹配时不推荐生成硬件", () => {
+  const task = { kind: "task", taskId: "pj-1", status: "completed" };
+  const brief = { id: "b1", status: "confirmed", questions: [], feasibility: { softwareOnly: false, hardwareOnly: false } };
+  const item = { kind: "brief", brief, softwareTaskId: task.taskId };
+  for (const status of ["running", "pending", "failed", "timeout"]) {
+    assert.equal(hardwareNextStep([item, { ...task, status }]), null);
+  }
+  assert.equal(hardwareNextStep([item, task, { ...task, taskId: "other" }]), null);
+  assert.equal(hardwareNextStep([{ ...item, softwareTaskId: "pd-1" }, { ...task, taskId: "pd-1" }]), null);
+  for (const feasibility of [{ softwareOnly: true }, { softwareOnly: false, hardwareOnly: true }]) {
+    assert.equal(hardwareNextStep([{ ...item, brief: { ...brief, feasibility } }, task]), null);
+  }
+});
+
+test("聊天页根据产品范围、开关和未确认草稿展示正确的硬件入口", async t => {
+  const { createSSRApp } = await import("vue");
+  const { renderToString } = await import("vue/server-renderer");
+  const { createPinia } = await import("pinia");
+  const { createRouter, createMemoryHistory } = await import("vue-router");
+  const { default: View } = await vite.ssrLoadModule("/src/views/ChatView.vue");
+  const { useChatStore } = await vite.ssrLoadModule("/src/stores/chat.ts");
+  const { useConversationsStore } = await vite.ssrLoadModule("/src/stores/conversations.ts");
+  const { useBrandingStore } = await vite.ssrLoadModule("/src/stores/branding.ts");
+  const { normalizeBrief } = await vite.ssrLoadModule("/src/utils/brief.ts");
+  for (const [key, value] of Object.entries({
+    localStorage: { getItem: () => null },
+    document: { documentElement: { getAttribute: () => null }, querySelector: () => ({ setAttribute() {} }) },
+  })) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
+  }
+  for (const mode of ["both", "draft", "software", "archived", "disabled", "kicad_project"]) {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/product/:id", component: View, name: "product-chat" }] });
+    await router.push("/product/1");
+    const pinia = createPinia();
+    const product = { id: 1, name: "测试", product_scope: mode === "software" ? "software" : "both",
+      status: mode === "archived" ? "archived" : "active", reference_mode: mode === "kicad_project" ? mode : "ai" };
+    const app = createSSRApp(View, { workspaceProductId: 1, initialProduct: product });
+    app.use(pinia).use(router);
+    const store = useChatStore(pinia);
+    const conversations = useConversationsStore(pinia);
+    conversations.list = [{ id: 1, product_id: 1, title: "测试" }];
+    conversations.currentId = 1;
+    useBrandingStore(pinia).conversationHardwareEnabled = mode !== "disabled";
+    const brief = normalizeBrief({ id: "confirmed", taskName: "测试硬件", status: "confirmed", summary: "固件和电路板",
+      feasibility: { level: "blocked", softwareOnly: false, hardwareOnly: false } });
+    store.items = [
+      { kind: "brief", brief, softwareTaskId: "pj1" },
+      { kind: "task", name: "固件", taskId: "pj1", status: "completed", result: "已完成", phases: [] },
+      { kind: "message", role: "assistant", content: "已完成" },
+    ];
+    if (mode === "draft") store.items.push({ kind: "brief", brief: { ...brief, id: "draft", status: "awaiting_confirmation" } });
+    const html = await renderToString(app);
+    assert.equal(html.includes("下一步硬件设计"), mode === "draft" || mode === "both", mode);
+    assert.equal(html.includes("按原简报开始硬件设计"), mode === "draft");
+  }
+});
+
+test("智能体入口和下载对应本轮版本，不跨用户消息，也支持仅生成 JSON 的回复", () => {
+  const task = { kind: "task", status: "completed", taskId: "a", result: "",
+    firmwareLink: "https://example.com/home/download/getFirmware?id=1" };
+  const reply = { kind: "message", role: "assistant", content: "生成成功" };
+  const entries = firmwareReplies([
+    task, reply, reply,
+    task, { kind: "message", role: "user", content: "下一轮" }, reply,
+    { ...task, taskId: "b", firmwareLink: "", result: "云端智能体待扫码绑定。" }, reply,
+    { ...task, taskId: "c", firmwareLink: "/other.bin" }, reply,
+  ]);
+  assert.deepEqual([...entries.keys()], [1, 7, 9]);
+  assert.equal(entries.get(1).showAgent, true);
+  assert.deepEqual(entries.get(7), { firmwareTaskId: "b", firmwareLink: "", showAgent: true });
+  assert.equal(entries.get(9).showAgent, false);
+});
+
+test("平台网址后的中文右括号和说明保留为正文", () => {
+  assert.equal(
+    renderMarkdown("智能公元平台（https://smartpi.cn/）里用自己账号继续改配置、重新生成，把这份 JSON 导入即可。"),
+    '<p>智能公元平台（<a href="https://smartpi.cn/">https://smartpi.cn/</a>）里用自己账号继续改配置、重新生成，把这份 JSON 导入即可。</p>\n',
+  );
+});
+
+test("裸链接保留中文路径和查询参数，显式链接允许中文标点", () => {
+  const html = renderMarkdown("http://example.com/文档?v=1，参见[说明](https://example.com/a，b)");
+  assert.match(html, /文档\?v=1<\/a>，参见/);
+  assert.ok(html.includes('<a href="https://example.com/a%EF%BC%8Cb">说明</a>'));
+});
 
 function attachments(count) {
   const notices = [];
@@ -51,6 +182,37 @@ test("失败后重试复用原文件，移除后忽略迟到的响应", async t 
   await flush();
   assert.equal(state.readyAttachments.value.length, 0);
   assert.equal(state.drafts.value.length, 0);
+});
+
+test("固定表情接口仅发送实际换图的字段，默认三张无需上传文件", async t => {
+  const { uploadToyImages } = await vite.ssrLoadModule("/src/api/software.ts");
+  const fields = [];
+  const keys = ["a", "b", "c"];
+  t.mock.method(http, "post", async (url, form) => {
+    assert.equal(url, "/chat/toy-images/brief");
+    const data = await new Response(form).formData();
+    fields.push([...data.keys()]);
+    if (data.has("normal")) assert.equal(data.get("normal").name, "normal.png");
+    return { data: { keys } };
+  });
+  const images = ["happy", "normal", "sleep"].map(key => ({ key, png: null }));
+  const signal = new AbortController().signal;
+  assert.deepEqual(await uploadToyImages("brief", images, signal), keys);
+  images[1].png = new Blob(["replacement"], { type: "image/png" });
+  assert.deepEqual(await uploadToyImages("brief", images, signal), keys);
+  assert.deepEqual(fields, [[], ["normal"]]);
+});
+
+test("可编辑表情接口保留名称和顺序，上传结果缺图时停止生成", async t => {
+  const { uploadToyImages } = await vite.ssrLoadModule("/src/api/software.ts");
+  const slots = [{ key: "sleep", label: "晚安" }, { key: "face1", label: "惊讶" }];
+  const images = [{ key: "sleep", png: null }, { key: "face1", png: new Blob(["png"], { type: "image/png" }) }];
+  t.mock.method(http, "post", async (_, form) => {
+    assert.deepEqual([...form.keys()], ["slots", "face1"]);
+    assert.deepEqual(JSON.parse(form.get("slots")), slots);
+    return { data: { keys: ["a"] } };
+  });
+  await assert.rejects(uploadToyImages("brief", images, new AbortController().signal, slots), /上传未完成/);
 });
 
 test("卸载聊天页时解除语音配置等待", { timeout: 3000 }, async t => {

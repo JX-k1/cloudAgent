@@ -166,11 +166,13 @@ export type {
 export {
   ensurePlatformSettings,
   getPlatformSettings,
+  getAdminPlatformSettings,
   getPublicPlatformSettings,
   updatePlatformIdentity,
   updatePlatformLogo,
   updatePlatformScope,
   updatePlatformStarterIdeas,
+  updateProductInspirations,
 } from "./platformSettings";
 export type {
   PlatformSettingsRow,

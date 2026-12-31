@@ -1,11 +1,13 @@
 import { Router, json } from "express";
 import { requireAdmin } from "../middleware";
 import {
+  getAdminPlatformSettings,
   getPublicPlatformSettings,
   updatePlatformIdentity,
   updatePlatformLogo,
   updatePlatformScope,
   updatePlatformStarterIdeas,
+  updateProductInspirations,
 } from "../../db/platformSettings";
 import { isConversationHardwareEnabled } from "../../db/hardwareSettings";
 
@@ -34,7 +36,7 @@ platformAdminRouter.use(json({ limit: "2mb" }));
 platformAdminRouter.get("/", async (_req, res) => {
   try {
     res.setHeader("Cache-Control", "no-store");
-    res.json(await getPublicPlatformSettings());
+    res.json(await getAdminPlatformSettings());
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : "加载平台配置失败",
@@ -58,6 +60,16 @@ platformAdminRouter.put("/starter-ideas", async (req, res) => {
   } catch (err) {
     res.status(400).json({
       error: err instanceof Error ? err.message : "保存首页「试试」失败",
+    });
+  }
+});
+
+platformAdminRouter.put("/product-inspirations", async (req, res) => {
+  try {
+    res.json(await updateProductInspirations(req.body?.items));
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : "保存产品灵感失败",
     });
   }
 });

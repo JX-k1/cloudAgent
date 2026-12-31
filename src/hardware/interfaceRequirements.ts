@@ -1,4 +1,5 @@
 import { defaultMicSocket } from "./audioRequirements";
+import { hardwarePortName, pinHasPort } from "./portNames";
 import { documentedMatch } from "./requirement/capabilities";
 import { modelKey, wroomCode } from "./requirement/controllerModel";
 import { isBoardConnector } from "./connectors";
@@ -55,10 +56,6 @@ export type InterfaceRequirements = Readonly<{
   display?: Display;
 }>;
 
-function normalizePort(name: string) {
-  return name.toUpperCase().replace(/^(P[A-Z])0+(\d+)$/, "$1$2");
-}
-
 function parseDisplay(text: string): Display | undefined {
   const header = /(\d{1,2})\s*P\s*(?:(\d+(?:\.\d+)?)\s*(?:mm)?)?\s*排母(?:[，,]\s*插接)?[^；;。\n，,]{0,55}(?:屏|显示|LCD|OLED|ST7789)/i;
   const section = text.split(/[。；;\n]/).find(line => header.test(line) && !/(?:不要|取消|无需|不装|不使用)[^，,]{0,12}排母/.test(line));
@@ -67,7 +64,7 @@ function parseDisplay(text: string): Display | undefined {
   const ports: Partial<Record<Signal, string>> = {};
   for (const m of section.matchAll(/(SDA|SCL|CS|DC)\s*[=＝:：]\s*(P[A-Z]\d+)\b/gi)) {
     const label = m[1].toUpperCase() as Signal;
-    const pin = normalizePort(m[2]);
+    const pin = hardwarePortName(m[2]);
     if (ports[label] && ports[label] !== pin) throw new Error("屏幕引脚要求冲突：" + label + " 指定了多个端口");
     ports[label] = pin;
   }
@@ -159,8 +156,7 @@ function displayIssue(p: Part, display: Display, endpoints: Pin[], rails: Return
   for (const label of Object.keys(signals) as Signal[]) {
     const port = display.ports[label];
     if (!display.spi && !port) continue;
-    const endpoint = port && endpoints.find(pin =>
-      pin.name?.split(/[^A-Za-z0-9]+/).some(name => normalizePort(name) === port));
+    const endpoint = port && endpoints.find(pin => pinHasPort(pin.name, port));
     const eligible = (net: string) => !used.has(net) && !ground.test(net) && !rail.test(net);
     const net = pins.find(({net}) => eligible(net) &&
       (port ? endpoint && endpoint.net === net &&

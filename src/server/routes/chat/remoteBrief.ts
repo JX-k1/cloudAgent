@@ -1,5 +1,6 @@
 import { STOP_REASON, type ChatRun } from "../../services/chatRuns";
 import { briefOutcome } from "../../services/briefOutcome";
+import { hardwareCompletionHint } from "../../services/hardwareContinuation";
 import { addMessage, updateMessage, createTask, updateTaskStatus, getTask } from "../../../db";
 import { invalidateMessages, invalidateConversationList } from "../../../redis";
 import { startRemoteTask } from "../../../executors/dispatch";
@@ -131,7 +132,8 @@ export async function runRemoteBrief({
     try { invalidateMessages(session.userId, convId); } catch {}
   }
 
-  const text = briefOutcome(task.status, task?.result);
+  const text = briefOutcome(task.status, task?.result) +
+    (task.status === "completed" ? await hardwareCompletionHint(session.userId, productId, brief) : "");
   safeWrite(`data: ${JSON.stringify({ text })}\n\n`);
   await addMessage(convId, "ai", text).catch(() => {});
   try { invalidateMessages(session.userId, convId); } catch {}

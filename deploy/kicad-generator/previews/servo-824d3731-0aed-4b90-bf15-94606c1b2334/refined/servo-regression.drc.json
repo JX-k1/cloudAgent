@@ -1,0 +1,152 @@
+{
+    "$schema": "https://schemas.kicad.org/drc.v1.json",
+    "coordinate_units": "mm",
+    "date": "2026-12-22T10:41:52",
+    "ignored_checks": [
+        {
+            "description": "Footprint has no courtyard defined",
+            "key": "missing_courtyard"
+        },
+        {
+            "description": "Track endpoint not centered on via",
+            "key": "track_not_centered_on_via"
+        },
+        {
+            "description": "Tuning profile track geometries",
+            "key": "tuning_profile_track_geometries"
+        },
+        {
+            "description": "Footprint doesn't match symbol's footprint filters",
+            "key": "footprint_filters_mismatch"
+        },
+        {
+            "description": "Footprint component type doesn't match footprint pads",
+            "key": "footprint_type_mismatch"
+        }
+    ],
+    "included_severities": [
+        "error",
+        "warning"
+    ],
+    "kicad_version": "10.0.8",
+    "schematic_parity": [],
+    "source": "servo-regression.kicad_pcb",
+    "unconnected_items": [],
+    "violations": [
+        {
+            "description": "Silkscreen clearance",
+            "items": [
+                {
+                    "description": "R4 的参考字段",
+                    "pos": {
+                        "x": 111.18,
+                        "y": 127.1
+                    },
+                    "uuid": "26b2f4a8-fbd8-458a-8597-1b08fada1125"
+                },
+                {
+                    "description": "M4 的参考字段",
+                    "pos": {
+                        "x": 111.68,
+                        "y": 126.65
+                    },
+                    "uuid": "8a524162-1a70-4904-a17a-5cbf57e7b576"
+                }
+            ],
+            "severity": "warning",
+            "type": "silk_overlap"
+        },
+        {
+            "description": "Silkscreen clearance",
+            "items": [
+                {
+                    "description": "M4 的参考字段",
+                    "pos": {
+                        "x": 111.68,
+                        "y": 126.65
+                    },
+                    "uuid": "8a524162-1a70-4904-a17a-5cbf57e7b576"
+                },
+                {
+                    "description": "R4 的 线段, 位于 F.Silkscreen",
+                    "pos": {
+                        "x": 111.97,
+                        "y": 127.253641
+                    },
+                    "uuid": "8e9936b3-5e50-403e-8490-7bdf9642ed69"
+                }
+            ],
+            "severity": "warning",
+            "type": "silk_overlap"
+        },
+        {
+            "description": "Silkscreen clearance",
+            "items": [
+                {
+                    "description": "R4 的参考字段",
+                    "pos": {
+                        "x": 111.18,
+                        "y": 127.1
+                    },
+                    "uuid": "26b2f4a8-fbd8-458a-8597-1b08fada1125"
+                },
+                {
+                    "description": "M4 的 线段, 位于 F.Silkscreen",
+                    "pos": {
+                        "x": 110.68,
+                        "y": 125.27
+                    },
+                    "uuid": "3c6bed75-e86e-4707-a6f6-ead81c08f892"
+                }
+            ],
+            "severity": "warning",
+            "type": "silk_overlap"
+        },
+        {
+            "description": "Silkscreen clipped by solder mask",
+            "items": [
+                {
+                    "description": "M4 的参考字段",
+                    "pos": {
+                        "x": 111.68,
+                        "y": 126.65
+                    },
+                    "uuid": "8a524162-1a70-4904-a17a-5cbf57e7b576"
+                },
+                {
+                    "description": "F.Cu 上 R4 的焊盘 1 [SERVO_PWM4_MCU]",
+                    "pos": {
+                        "x": 112.35,
+                        "y": 127.61
+                    },
+                    "uuid": "eefea066-66d1-485b-9dac-c5aa3f188a4a"
+                }
+            ],
+            "severity": "warning",
+            "type": "silk_over_copper"
+        },
+        {
+            "description": "Silkscreen clipped by solder mask",
+            "items": [
+                {
+                    "description": "M4 的参考字段",
+                    "pos": {
+                        "x": 111.68,
+                        "y": 126.65
+                    },
+                    "uuid": "8a524162-1a70-4904-a17a-5cbf57e7b576"
+                },
+                {
+                    "description": "F.Cu 上 R4 的焊盘 2 [SERVO_PWM4]",
+                    "pos": {
+                        "x": 112.35,
+                        "y": 126.59
+                    },
+                    "uuid": "34deb39b-def3-4cd1-8f4f-def1ab1c132b"
+                }
+            ],
+            "severity": "warning",
+            "type": "silk_over_copper"
+        }
+    ]
+}

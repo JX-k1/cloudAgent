@@ -4,6 +4,7 @@ import { isGroundNet } from "../designDomain";
 import { inferVoltageFromNetName } from "../hardwareDesignRules";
 import { dcRails, parseResistance } from "../electricalGraph";
 import { inspectInterfaces, matchesController } from "../interfaceRequirements";
+import { pinHasPort } from "../portNames";
 import type { BuiltDesign, BuiltDesignPart, BuiltDesignPin } from "../kicadDesignBuild";
 import { resolveModuleProfile } from "../moduleProfiles";
 import type { RequirementCheck as Check } from "../qualityTypes";
@@ -64,6 +65,7 @@ type Option = {
   translated:boolean;
   source:string;
   level?:number;
+  half?: "2H" | "2L";
 };
 
 // Older symbols sometimes publish alternate functions directly. Keep that
@@ -127,7 +129,7 @@ export function verifyPorts(inv: Inventory, built: BuiltDesign, programming: Har
   for (const part of main?.parts ?? []) {
     for (const pin of part.pins) {
       if (pin.number===programming?.tx || pin.number===programming?.rx ||
-          (display && Object.values(display.ports).includes(pin.name.split("/")[0])))
+          (display && Object.values(display.ports).some(port => port && pinHasPort(pin.name, port))))
         reserved.add(paths(pin.net));
     }
   }
@@ -164,6 +166,9 @@ export function verifyPorts(inv: Inventory, built: BuiltDesign, programming: Har
             continue;
           }
           options.push({groups, channel:part.ref+"."+route.type+"."+route.channel,refs:[part.ref,header.ref],
+            ...(part.libId === "jl17t:JL-17T1" && route.type === "PWM" && route.channel === "2" &&
+                ["6","7"].includes(route.pins[0]) && header.pins.length === 3 && /舵机|servo/i.test(port.evidence)
+              ? {half:route.pins[0] === "6" ? "2L" as const : "2H" as const} : {}),
             pwmChannels:route.type==="PWM" ? capability?.pwmChannels : undefined,
             translated,source:capability?.source ?? part.libId,level});
           break;
@@ -224,6 +229,20 @@ export function verifyPorts(inv: Inventory, built: BuiltDesign, programming: Har
   for (const {port,index,knownRole,uncertain,ambiguous,options} of demands) {
     const selection=best[index];
     const count=selection.length;
+    // JL-17T1 has PWMCH2L and PWMCH2H on separate pads with a shared clock.
+    // Two physical signal paths do not prove independent servo timing.
+    if (count + 1 === port.quantity && port.type === "PWM" && !ambiguous && budget > 0) {
+      const sibling = options.find(o => o.half && o.groups.every(g => !reserved.has(g)) &&
+        selection.some(s => s.channel === o.channel && s.half && s.half !== o.half) &&
+        selection.every(s => s.refs[1] !== o.refs[1]));
+      if (sibling) {
+        sibling.groups.forEach(g => reserved.add(g));
+        checks.push({id:"interface."+index,refs:[...new Set([...selection,sibling].flatMap(o=>o.refs))],
+          status:"UNKNOWN", pendingVerification:"pwmTiming",
+          detail:`已核对 ${port.quantity} 路舵机接线，JL-17T1 焊盘 6/7 使用 PWM2L/2H，共用时基，须实测独立脉宽控制`});
+        continue;
+      }
+    }
     const conflict=!complete && count<port.quantity;
     const unknown=conflict && (uncertain || !knownRole || budget<=0);
     const evidence=[...new Set(selection.map(o=>o.source))].join("、");

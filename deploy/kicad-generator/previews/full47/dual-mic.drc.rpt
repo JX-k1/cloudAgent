@@ -1,0 +1,115 @@
+** Found 35 DRC violations **
+[track_dangling]: Track has unconnected end; warning
+    @{'x': 123.2, 'y': 122.105}: 走线 [MIC1_P] (F.Cu), 长度: 2.6778 mm
+[track_dangling]: Track has unconnected end; warning
+    @{'x': 119.0778, 'y': 121.495}: 走线 [MIC1_N] (F.Cu), 长度: 3.6778 mm
+[track_dangling]: Track has unconnected end; warning
+    @{'x': 111.2, 'y': 118.105}: 走线 [MIC2_P] (F.Cu), 长度: 0.5657 mm
+[track_dangling]: Track has unconnected end; warning
+    @{'x': 109.4, 'y': 119.095}: 走线 [MIC2_N] (F.Cu), 长度: 0.5657 mm
+[silk_edge_clearance]: Silkscreen clipped by board edge; warning
+    @{'x': 100.0, 'y': 100.0}: Edge.Cuts 上的 矩形
+    @{'x': 129.71, 'y': 127.9}: R1 的参考字段
+[silk_edge_clearance]: Silkscreen clipped by board edge; warning
+    @{'x': 100.0, 'y': 100.0}: Edge.Cuts 上的 矩形
+    @{'x': 130.08, 'y': 101.65}: R2 的参考字段
+[silk_edge_clearance]: Silkscreen clipped by board edge; warning
+    @{'x': 100.0, 'y': 100.0}: Edge.Cuts 上的 矩形
+    @{'x': 99.91, 'y': 126.5}: R6 的参考字段
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 102.2, 'y': 106.87}: J1 的 线段, 位于 F.Silkscreen
+    @{'x': 103.19, 'y': 106.4}: D1 的参考字段
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 103.58, 'y': 105.87}: J1 的参考字段
+    @{'x': 103.19, 'y': 106.4}: D1 的参考字段
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 104.25, 'y': 105.15}: R7 的参考字段
+    @{'x': 103.19, 'y': 106.4}: D1 的参考字段
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 103.885, 'y': 106.085}: D1 的 线段, 位于 F.Silkscreen
+    @{'x': 103.58, 'y': 105.87}: J1 的参考字段
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 103.885, 'y': 103.8}: D1 的 线段, 位于 F.Silkscreen
+    @{'x': 104.25, 'y': 105.15}: R7 的参考字段
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 103.885, 'y': 103.8}: D1 的 线段, 位于 F.Silkscreen
+    @{'x': 103.58, 'y': 105.87}: J1 的参考字段
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 104.25, 'y': 105.15}: R7 的参考字段
+    @{'x': 103.58, 'y': 105.87}: J1 的参考字段
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 103.31, 'y': 125.907936}: F1 的 线段, 位于 F.Silkscreen
+    @{'x': 103.39, 'y': 125.71}: D2 的参考字段
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 106.05, 'y': 122.91}: F1 的参考字段
+    @{'x': 106.05, 'y': 123.7}: Q3 的参考字段
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 127.34, 'y': 112.76}: Q1 的 线段, 位于 F.Silkscreen
+    @{'x': 127.82, 'y': 112.6}: C3 的参考字段
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 124.78, 'y': 113.6}: Q1 的参考字段
+    @{'x': 125.426359, 'y': 114.15}: R4 的 线段, 位于 F.Silkscreen
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 125.426359, 'y': 113.39}: R4 的 线段, 位于 F.Silkscreen
+    @{'x': 124.78, 'y': 113.6}: Q1 的参考字段
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 125.58, 'y': 115.0}: R4 的参考字段
+    @{'x': 125.82, 'y': 116.14}: Q2 的 线段, 位于 F.Silkscreen
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 125.82, 'y': 115.14}: Q2 的 线段, 位于 F.Silkscreen
+    @{'x': 125.58, 'y': 115.0}: R4 的参考字段
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 125.58, 'y': 118.1}: R5 的参考字段
+    @{'x': 125.82, 'y': 118.26}: Q2 的 线段, 位于 F.Silkscreen
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 126.42, 'y': 102.37}: J4 的参考字段
+    @{'x': 126.07, 'y': 101.803641}: R2 的 线段, 位于 F.Silkscreen
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 126.83, 'y': 101.803641}: R2 的 线段, 位于 F.Silkscreen
+    @{'x': 126.42, 'y': 102.37}: J4 的参考字段
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 129.02, 'y': 101.65}: R3 的参考字段
+    @{'x': 130.08, 'y': 101.65}: R2 的参考字段
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 125.58, 'y': 118.1}: R5 的参考字段
+    @{'x': 127.34, 'y': 118.26}: Q2 的 线段, 位于 F.Silkscreen
+[silk_over_copper]: Silkscreen clipped by solder mask; warning
+    @{'x': 103.19, 'y': 106.4}: D1 的参考字段
+    @{'x': 103.02, 'y': 105.66}: F.Cu 上 R7 的焊盘 1 [BIAS_B1]
+[silk_over_copper]: Silkscreen clipped by solder mask; warning
+    @{'x': 104.25, 'y': 105.15}: R7 的参考字段
+    @{'x': 104.62, 'y': 105.3875}: F.Cu 上 D1 的焊盘 1 [LED1_K]
+[silk_over_copper]: Silkscreen clipped by solder mask; warning
+    @{'x': 103.58, 'y': 105.87}: J1 的参考字段
+    @{'x': 103.02, 'y': 105.66}: F.Cu 上 R7 的焊盘 1 [BIAS_B1]
+[silk_over_copper]: Silkscreen clipped by solder mask; warning
+    @{'x': 103.39, 'y': 125.71}: D2 的参考字段
+    @{'x': 104.22, 'y': 125.11}: F.Cu 上 F1 的焊盘 1 [+5V]
+[silk_over_copper]: Silkscreen clipped by solder mask; warning
+    @{'x': 127.82, 'y': 112.6}: C3 的参考字段
+    @{'x': 127.5175, 'y': 112.15}: F.Cu 上 Q1 的焊盘 1 [Q1_B]
+[silk_over_copper]: Silkscreen clipped by solder mask; warning
+    @{'x': 124.78, 'y': 113.6}: Q1 的参考字段
+    @{'x': 122.5, 'y': 113.0}: F.Cu 上 U1 的焊盘 18 [unconnected-(U1-PB5/TX-Pad18)]
+[silk_over_copper]: Silkscreen clipped by solder mask; warning
+    @{'x': 124.78, 'y': 113.6}: Q1 的参考字段
+    @{'x': 125.07, 'y': 113.77}: F.Cu 上 R4 的焊盘 1 [LED1_K]
+[silk_over_copper]: Silkscreen clipped by solder mask; warning
+    @{'x': 126.42, 'y': 102.37}: J4 的参考字段
+    @{'x': 126.45, 'y': 102.16}: F.Cu 上 R2 的焊盘 1 [PA3_LED]
+[silk_over_copper]: Silkscreen clipped by solder mask; warning
+    @{'x': 124.62, 'y': 119.87}: J2 的参考字段
+    @{'x': 125.07, 'y': 119.27}: F.Cu 上 R5 的焊盘 1 [LED2_K]
+** Found 4 unconnected pads **
+[unconnected_items]: Missing connection between items; error
+    @{'x': 100.0, 'y': 100.0}: 填充区 'plane GND F.Cu' [GND]在 F.Cu 上, 优先级 0
+    @{'x': 100.0, 'y': 100.0}: 填充区 'plane GND B.Cu' [GND]在 B.Cu 上, 优先级 0
+[unconnected_items]: Missing connection between items; error
+    @{'x': 126.42, 'y': 122.25}: J2 的PTH 焊盘 1 [MIC1_P]
+    @{'x': 123.2, 'y': 122.105}: 走线 [MIC1_P] (F.Cu), 长度: 2.6778 mm
+[unconnected_items]: Missing connection between items; error
+    @{'x': 127.33, 'y': 119.61}: F.Cu 上 R8 的焊盘 2 [MIC2_P]
+    @{'x': 118.8, 'y': 112.6}: 走线 [MIC2_P] (B.Cu), 长度: 3.9598 mm
+[unconnected_items]: Missing connection between items; error
+    @{'x': 126.45, 'y': 101.14}: F.Cu 上 R2 的焊盘 2 [Q2_B]
+    @{'x': 127.5175, 'y': 117.65}: F.Cu 上 Q2 的焊盘 1 [Q2_B]

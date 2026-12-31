@@ -1,0 +1,162 @@
+{
+  "issues": [],
+  "powerTraces": [
+    {
+      "net": "+5V",
+      "minMm": 0.5,
+      "targetMm": 0.5,
+      "narrowMm": 0,
+      "longestSegmentMm": 0
+    },
+    {
+      "net": "GND",
+      "minMm": 0.5,
+      "targetMm": 0.5,
+      "narrowMm": 0,
+      "longestSegmentMm": 0
+    }
+  ],
+  "planes": [
+    {
+      "net": "GND",
+      "name": "plane GND F.Cu",
+      "layers": [
+        "F.Cu"
+      ],
+      "filled": true
+    },
+    {
+      "net": "GND",
+      "name": "plane GND B.Cu",
+      "layers": [
+        "B.Cu"
+      ],
+      "filled": true
+    }
+  ],
+  "parity": [],
+  "conflictPads": [],
+  "notes": [
+    {
+      "target": "U1",
+      "code": "UNVERIFIED_IC",
+      "detail": "缺少独立型号引脚校验，需按实物手册核对"
+    }
+  ],
+  "bypass": [
+    {
+      "target": "U1.1",
+      "net": "+5V",
+      "cap": "C1",
+      "mm": 3.0
+    }
+  ],
+  "edges": [],
+  "layout": {
+    "weight": 0,
+    "reason": "disabled",
+    "selected": "reference",
+    "candidates": [
+      {
+        "name": "reference",
+        "lengthMm": 454.41,
+        "vias": 14,
+        "narrowMm": 0,
+        "warnings": 1,
+        "cost": 498.41,
+        "unconnected": 0,
+        "errors": 0,
+        "violations": [],
+        "filled": 2
+      }
+    ]
+  },
+  "drcTypes": [],
+  "build": {
+    "kicad": "10.0.8",
+    "traceforge": "1.0.1",
+    "inputSha256": "6597521a328b87c361f2183a026fa3d5f896efbea576306ed3af80c66b0980aa",
+    "retry": "targeted",
+    "refill": "cli"
+  },
+  "version": 1,
+  "status": "review",
+  "checks": {
+    "erc_messages": 0,
+    "erc_errors": 0,
+    "erc_warnings": 0,
+    "drc_violations": 1,
+    "drc_errors": 0,
+    "drc_warnings": 1,
+    "unconnected_pads": 0
+  },
+  "score": 98,
+  "dimensions": [
+    {
+      "name": "电气连接",
+      "max": 25,
+      "points": 25,
+      "evidence": "ERC 错误 0，警告 0，引脚诊断 0"
+    },
+    {
+      "name": "供电与回流",
+      "max": 15,
+      "points": 15,
+      "evidence": "供电阻断 0，去耦提示 0，线宽提示 0"
+    },
+    {
+      "name": "网表一致性",
+      "max": 15,
+      "points": 15,
+      "evidence": "KiCad 一致性记录 0，规格差异 0"
+    },
+    {
+      "name": "布局与机械",
+      "max": 15,
+      "points": 15,
+      "evidence": "外框重叠 0，机械与天线提示 0"
+    },
+    {
+      "name": "布线",
+      "max": 10,
+      "points": 10,
+      "evidence": "DRC 错误 0，未接 0"
+    },
+    {
+      "name": "封装与型号",
+      "max": 10,
+      "points": 9,
+      "evidence": "封装库诊断 0，待核型号 1"
+    },
+    {
+      "name": "图纸可读性",
+      "max": 5,
+      "points": 5,
+      "evidence": "10 个分区，标签锚点重合 0，长连线 0"
+    },
+    {
+      "name": "可制造性",
+      "max": 5,
+      "points": 4,
+      "evidence": "丝印或阻焊诊断 1，孔径及孔距诊断 0"
+    }
+  ],
+  "schematic": {
+    "sheets": 1,
+    "groups": 10,
+    "styled": 10,
+    "labels": 21,
+    "overlaps": 0,
+    "longWires": 0
+  },
+  "profiles": [],
+  "unverified": [
+    "U1"
+  ],
+  "pending": [
+    "供应商封装与物料",
+    "供电切换、载流与温升",
+    "回流路径与电磁兼容",
+    "结构装配与样板实测"
+  ]
+}

@@ -895,7 +895,7 @@ def build_direct(design: Path, out: Path, *, route: bool, kicad_version: int, la
     functions = {(p.ref, pin.number): pin.name for p in spec.parts if p.ref.startswith("U")
                  for pin in generator.libs.symbol(p.symbol).pins}
     pcb = Path(result.pcb)
-    drills = adapt_wroom_drills(pcb) if fix_drills and spec.fab == "jlcpcb" else 0
+    drills = adapt_thermal_drills(pcb) if fix_drills and spec.fab == "jlcpcb" else 0
     courtyards = repair_display_courtyards(pcb)
     anchors = {p.ref for p in spec.parts if p.at is not None}
     retry = os.environ.get("KICAD_ROUTE_RETRY")
@@ -1013,18 +1013,24 @@ def repair_display_courtyards(pcb: Path) -> int:
     return count
 
 
-def adapt_wroom_drills(pcb: Path) -> int:
-    """Apply the existing JLCPCB adjustment only to the specified module's thermal pads."""
+def adapt_thermal_drills(pcb: Path) -> int:
+    """Keep a 0.15 mm annular ring on known thermal vias. Other holes go to preflight unchanged."""
     from traceforge import sexpr
     from traceforge.sexpr import Sym, find, find_all, value
     from layout_rules import WROOM
 
+    thermal_pads = {
+        WROOM: ("41", 0.6),
+        "RF_Module:ESP32-C3-WROOM-02": ("19", 0.6),
+        "Package_SO:SOIC-8-1EP_3.9x4.9mm_P1.27mm_EP2.41x3.3mm_ThermalVias": ("9", 0.5),
+    }
     root = sexpr.parse(pcb.read_text(encoding="utf-8"))
     count = 0
     for fp in find_all(root, "footprint"):
-        number = {WROOM: "41", "RF_Module:ESP32-C3-WROOM-02": "19"}.get(str(fp[1]))
-        if not number:
+        spec = thermal_pads.get(str(fp[1]))
+        if not spec:
             continue
+        number, diameter = spec
         for pad in find_all(fp, "pad"):
             if list(map(str, pad[1:4])) != [number, "thru_hole", "circle"]:
                 continue
@@ -1032,7 +1038,8 @@ def adapt_wroom_drills(pcb: Path) -> int:
                 continue
             size, drill = find(pad, "size"), find(pad, "drill")
             if (size and drill and len(drill) == 2 and
-                    [float(str(n)) for n in size[1:]] == [0.6, 0.6] and float(str(drill[1])) == 0.2):
+                    [float(str(n)) for n in size[1:]] == [diameter, diameter] and float(str(drill[1])) == 0.2):
+                size[1:] = [Sym("0.6"), Sym("0.6")]
                 drill[1] = Sym("0.3")
                 count += 1
     if count:
@@ -1050,7 +1057,7 @@ def main() -> int:
     parser.add_argument(
         "--fix-small-drills",
         action="store_true",
-        help="PoC only: raise 0.2mm drills (WROOM thermal vias) to 0.3mm for JLCPCB rules",
+        help="Adapt supported 0.2mm thermal vias to 0.3mm for JLCPCB rules",
     )
     args = parser.parse_args()
 
@@ -1157,10 +1164,10 @@ def main() -> int:
     from traceforge.design.spec import load_spec
     spec = load_spec(design)
     if args.fix_small_drills and spec.fab == "jlcpcb":
-        patched = build.get("adapted_drills", 0) or adapt_wroom_drills(pcb)
+        patched = build.get("adapted_drills", 0) or adapt_thermal_drills(pcb)
         if patched:
             report["patched_small_drills"] = patched
-            print(f"patched {patched} 0.2mm drills to 0.3mm (WROOM thermal vias)")
+            print(f"patched {patched} 0.2mm drills to 0.3mm (thermal vias)")
 
     erc = sch.with_suffix(".erc.rpt")
     drc = pcb.with_suffix(".drc.rpt")
@@ -1285,8 +1292,8 @@ def main() -> int:
         if finding.get("severity") == "error":
             quality["issues"].append(dict(code="BUILD_ERROR", target="PCB", detail=finding["message"]))
     if report.get("patched_small_drills"):
-        quality["notes"].append(dict(code="THERMAL_DRILL", target="ESP32-WROOM",
-                                    detail=f"按 JLCPCB 规则调整 {patched} 处散热孔，从 0.2 到 0.3 mm，需复核工艺"))
+        quality["notes"].append(dict(code="THERMAL_DRILL", target="PCB",
+                                    detail=f"按工程规则调整 {patched} 处散热孔，孔径从 0.2 到 0.3 mm，焊盘直径 0.6 mm，需复核工艺"))
     if build.get("repaired_courtyards"):
         quality["notes"].append(dict(code="COURTYARD_REPAIR", target="EA_T123X-I2C",
                                     detail="已闭合封装外廓线微小缺口，请复核装配间距"))

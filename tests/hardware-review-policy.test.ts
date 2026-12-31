@@ -91,6 +91,23 @@ test("#71/#76 目录仅有 PA0 名称时用同一 KiCad 符号核实 33 脚的 n
   assert.deepEqual(applyReviewPolicy(audit, "strict", evidence, source).inventory.unresolved, [issue]);
 });
 
+test("#102 端口 PC05 与 PC5 对应时仅消除命名疑问，保留实际引脚与电源问题", () => {
+  const source = ["【固件锁定引脚 example】JL-17T1，必须按下表接线。", "右前腿 PC05 / 焊盘 9 / PWM_4L / 50 Hz",
+    "端口编号忽略前导零：PC05=PC5。焊盘 9 已锁定 PC05（PC5），器件库 PC5/PC2 取 PC5，禁止换成 PC2。", "【引脚表结束】"].join("\n");
+  const item = { model:"JL-17T1", pins:{"9":"PC5/PC2"}, footprint:part.footprint, no_connect:[] as string[], antenna:true };
+  const issue = "需核对 JL-17T1 焊盘 9 确为 PC5 版本（器件引脚标注为 PC5/PC2），以匹配右前腿 PC05。";
+  const mixed = [issue + "电源超限。", issue.replace("右前腿", "左前腿"), issue.replace("PC05", "PC02"), "峰值电流未核实"];
+  const audit = {...inv, unresolved:[issue, ...mixed]};
+  const checked = applyReviewPolicy(audit, "standard", [item], source);
+  assert.deepEqual(checked.inventory.unresolved, mixed);
+  assert.match(checked.notes.join(""), /PC05（PC5）/);
+  for (const text of ["", source.replace("焊盘 9 /", "焊盘 8 /"), source.replace("右前腿 PC05", "右前腿 PC02")])
+    assert.deepEqual(applyReviewPolicy(audit, "standard", [item], text).inventory.unresolved, audit.unresolved);
+  for (const data of [[{ ...item, no_connect:["9"] }], [{ ...item, pins:{"9":"PC2"} }], [], [item, item]])
+    assert.deepEqual(applyReviewPolicy(audit, "standard", data, source).inventory.unresolved, audit.unresolved);
+  assert.deepEqual(applyReviewPolicy(audit, "strict", [item], source).inventory.unresolved, audit.unresolved);
+});
+
 test("#79 单节电池额定参数未核实只出诊断预览，复核漏报也不开放制造", async () => {
   const battery = "单节 3.7V 1000mAh 锂电池";
   const charge = "USB-C 接口输入 5V，经通用 5V 线性充电管理电路给单节锂电充电";
@@ -130,6 +147,10 @@ test("#79 单节电池额定参数未核实只出诊断预览，复核漏报也�
   }
   assert.deepEqual(applyReviewPolicy(review,"strict",[],text).inventory.unresolved,problems);
   assert.equal(batteryReviewPrompt(requirement),"");
+  const typeC = [battery, "Type-C 5V 输入经充电管理电路与电池保护电路充电", "电池升压 5V 给模组 VCC"].join("；");
+  assert.match(batteryReviewPrompt(typeC), /充电参数待核实/);
+  assert.equal(applyReviewPolicy({ ...review, unresolved: [] }, "standard", [], typeC).diagnosticOnly, true);
+  assert.equal(batteryReviewPrompt(typeC + "；充电电流 500mA"), "");
   for (const other of [{...review,onboardMains:true},{...review,powerPaths:[]},
     {...review,powerDomains:review.powerDomains.slice(1)}])
     assert.deepEqual(applyReviewPolicy(other,"standard",[],text).inventory.unresolved,problems);
@@ -137,6 +158,48 @@ test("#79 单节电池额定参数未核实只出诊断预览，复核漏报也�
   const policy=applyReviewPolicy({...review,unresolved:[...problems,...mixed]},"standard",[],text);
   assert.deepEqual(policy.inventory.unresolved,mixed);
   assert.throws(()=>reviewedRequirement(resolveRequirement(draft,text),policy.inventory),/充电电压冲突/);
+});
+
+test("#103 锂电容量与充电管理同句不算充电电流，缺失升压来源仍阻断", () => {
+  const charge = "Type-C 5V 输入经充电管理电路与电池保护电路充电";
+  const feed = "由单节 3.7V 2000mAh 锂电池供电，配充电管理与电池保护，并用 5V 升压为舵机供电";
+  const rail = "5V 轨连续 ≥2A，峰值按舵机 ≥3.5A 加灯带 ≤1A 叠加预留";
+  const text = ["JL-17T1", charge, feed, rail, "模组 VCC 由 5V 轨经滤波供给，瞬时 800mA"].join("；");
+  for (const capacity of ["2000mAh", "2000 mA h", "2Ah", "2 A·h"])
+    assert.match(batteryReviewPrompt(text.replace("2000mAh", capacity)), /充电参数待核实/);
+  for (const current of ["500mA", "0.5 A"]) assert.equal(batteryReviewPrompt(text + "；充电电流 " + current), "");
+  const unresolved = ["充电参数待核实", "电池放电与保护参数待核实"];
+  const review = parseInventory(JSON.stringify({kind:"digital",input:"battery",onboardMains:false,switchesMains:false,
+    evidence:feed, controllers:[{model:"JL-17T1",quantity:1,match:"exact",evidence:"JL-17T1"}], interfaces:[],
+    powerDomains:[{role:"input",source:"usb",voltage:5,evidence:charge}, {role:"battery",source:"battery",voltage:3.7,evidence:feed},
+      {role:"regulated",voltage:5,minCurrentMa:2000,peakCurrentMa:4500,evidence:rail}],
+    powerPaths:[{source:"usb",to:"battery",evidence:charge},{source:"battery",to:"controller",evidence:feed}],
+    peripherals:{microphone:"none",speaker2P:false,programming:false,displayHeader:false,button:"unspecified"},
+    board:{},unresolved}),text);
+  const checked = applyReviewPolicy(review,"standard",[],text);
+  assert.deepEqual(checked.inventory.unresolved,[]);
+  assert.equal(checked.diagnosticOnly,true);
+  assert.equal(checked.inventory.powerDomains[2].peakCurrentMa,4500);
+  assert.deepEqual(applyReviewPolicy(review,"strict",[],text).inventory.unresolved,unresolved);
+  const missing = "5V 升压 DC-DC 的输入电源未明确，电池至模组的供电路径待确认";
+  const incomplete = {...review,powerPaths:review.powerPaths!.slice(0,1),unresolved:[...unresolved,missing]};
+  assert.deepEqual(applyReviewPolicy(incomplete,"standard",[],text).inventory.unresolved,incomplete.unresolved);
+  assert.deepEqual(applyReviewPolicy({...review,unresolved:incomplete.unresolved},"standard",[],text).inventory.unresolved,[missing]);
+
+  const peak = "5V轨峰值是否需在舵机≥3.5A与灯带≤1A之外叠加模组瞬时800mA，以及各峰值同时性待确认";
+  for (const issue of [peak, "同轨负载峰值同时性待确认"]) {
+    const audit = {...review, unresolved:[issue]};
+    const policy = applyReviewPolicy(audit,"standard",[],text);
+    assert.deepEqual(policy.inventory.unresolved,[]);
+    assert.ok(policy.notes.some(note => note.includes(issue)));
+    assert.equal(allowProduction(true,{mode:"standard",...policy}),false);
+    assert.deepEqual(policy.inventory.powerDomains,review.powerDomains);
+    assert.deepEqual(applyReviewPolicy(audit,"strict",[],text).inventory.unresolved,[issue]);
+    const noPeak = {...audit, powerDomains:audit.powerDomains.map(p => ({...p,peakCurrentMa:undefined}))};
+    assert.deepEqual(applyReviewPolicy(noPeak,"standard",[],text).inventory.unresolved,[issue]);
+  }
+  const conflicts = [peak + "，升压器已超限",peak.replace("5V", "12V"),"同轨负载峰值同时性待确认，存在短路"];
+  assert.deepEqual(applyReviewPolicy({...review,unresolved:conflicts},"standard",[],text).inventory.unresolved,conflicts);
 });
 
 test("默认标准，宽松待确认只能预览，电气与主控冲突始终阻断",()=>{

@@ -653,8 +653,8 @@ export function lintDesign(built: BuiltDesign, options: LintOptions = {}): LintI
     // 允许专用升压轨（如 SERVO_5V）：只要该网络上有稳压器/充电 IC/USB 供电源头
     const rail = powerPin.net;
     const railEntries = nets[rail] ?? [];
-    const railHasSource = railEntries.some((entry) =>
-      /^(Regulator_|Battery_Management:|Power_Management:|Connector:USB_C)/.test(entry.libId),
+    const railHasSource = hasRegulatorOnNet(built, rail) || railEntries.some((entry) =>
+      /^(Battery_Management:|Power_Management:|Connector:USB_C)/.test(entry.libId),
     );
     if (!["VCC", "+5V"].includes(rail) && !railHasSource) {
       add("warning", "SERVO_POWER_NET", `${part.ref} 的电源脚接到了 ${rail}，该网络没有稳压器/电源来源`);

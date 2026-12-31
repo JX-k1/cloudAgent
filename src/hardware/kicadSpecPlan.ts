@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { ZodError } from "zod";
 import { getHardwareSettingsSync } from "../db/hardwareSettings";
 import { applyReviewPolicy, batteryReviewPrompt, catalogEvidence, peripheralReviewPrompt } from "./requirement/reviewPolicy";
 import { checkDedicated } from "./requirement/inventory";
@@ -255,8 +256,11 @@ export async function planFunctionalBlocks(
         reason = "仅重新核对接口归属。逐项区分独立引出与外设专用信号，不遗漏独立控制端子或调试座，不改动电气要求。";
         continue;
       }
+      const detail = error instanceof ZodError ? error.issues.map(issue =>
+        issue.path.join(".") + " " + (issue.code === "invalid_type" ? `应为 ${issue.expected}，实际为 ${issue.received}` : issue.message)
+      ).join("；") : String(error);
       reason = "上次独立复核输出无效，请严格按系统提示返回完整 JSON，只使用规定字段，不得新增字段或遗漏必填字段；" +
-        "不得猜测以消除冲突。诊断：" + String(error).slice(0, 500);
+        "不得猜测以消除冲突。诊断：" + detail.slice(0, 500);
       if (!attempt) onLog?.("首次独立复核格式校验未通过，将按原文重试。原因 " + reason.slice(0, 300));
     }
   }

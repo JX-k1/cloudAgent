@@ -1,0 +1,12 @@
+** Found 2 DRC violations **
+[lib_footprint_mismatch]: 封装 'ESP32-C3-WROOM-02' 与库 'RF_Module' 中的副本不匹配; warning
+    @{'x': 150.0, 'y': 145.6}: 封装 U1
+[lib_footprint_mismatch]: 封装 'EA_T123X-I2C' 与库 'Display' 中的副本不匹配; warning
+    @{'x': 166.0, 'y': 136.0}: 封装 U4
+** Found 2 unconnected pads **
+[unconnected_items]: Missing connection between items; error
+    @{'x': 141.25, 'y': 151.6}: F.Cu 上 U1 的焊盘 9 [GND]
+    @{'x': 149.86, 'y': 146.35}: U1 的PTH 焊盘 19 [GND]
+[unconnected_items]: Missing connection between items; error
+    @{'x': 166.0, 'y': 136.0}: U4 的PTH 焊盘 1 [GND]
+    @{'x': 152.06, 'y': 145.25}: U1 的PTH 焊盘 19 [GND]

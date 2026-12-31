@@ -1,9 +1,10 @@
 // 「产品版本 JSON → 固件」生成前的语音配置选项。
 //
-// 用户在确认需求后、开始生成固件前，需要先确定三件事：
-//   1. 唤醒词（给 3 个默认选项，也可手填）；
+// 用户在确认需求后、开始生成固件前，可设置以下选项：
+//   1. 多个唤醒词、灵敏度和唤醒回复（可不回复）；
 //   2. 音色（只能从模组能力字典里该语言实际支持的发音人里选，可试听）；
-//   3. 开机播报 / 欢迎语（给 3 个默认选项，也可手填）。
+//   3. 音量（默认取模组能力字典，0 表示静音）；
+//   4. 开机播报 / 欢迎语（给 3 个默认选项，也可手填）。
 //
 // 音色试听文件来自平台官网的静态目录（与平台前端 CustomVoice*.vue 用的是同一批文件）：
 //   yzs 族：/static/audios/<pinyin>[_lang].mp3
@@ -27,22 +28,67 @@ export interface VoiceSpeakerOption {
 export interface VoiceLanguageOptions {
   language: string;
   wakeWords: string[];
+  wakeReplies: string[];
   welcomes: string[];
   speakers: VoiceSpeakerOption[];
 }
 
 /** 用户最终选择的语音配置；`speaker` 用 name_pinyin（生成器 spec.voice.speaker 就是这个） */
 export interface VoicePreference {
+  templateCommands?: { action: string; words: string; reply: string }[];
+  templateImages?: Record<string,string>;
+  toyImages?: unknown[];
+  toySlots?: Array<{key:string;label:string}>;
   language: string;
+  /** 兼容旧客户端。新版以 wakeupWords 为准，wakeupWord 同步为首个词。 */
   wakeupWord: string;
+  wakeupWords?: string[];
+  wakeupSensitive?: "low" | "middle" | "high";
+  /** 空数组明确关闭唤醒回复。省略则沿用原有配置。 */
+  wakeReplies?: string[];
   speaker: string;
+  /** 0–100 的整数。旧客户端未提交时保留原有 spec 或模组默认值。 */
+  volume?: number;
   welcome: string;
   /** 只用于对话/任务里展示，后端按能力字典补 */
   speakerName?: string;
 }
 
+function isVoiceVolume(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 100;
+}
+
+export const sensitivityLabels = { low: "低", middle: "中", high: "高" } as const;
+
+export function maxWakeupWords(module: Pick<ProductJsonModule, "family">, freeCount = 0): number {
+  return Math.max(0, (module.family === "qytl" ? 20 : 10) - freeCount);
+}
+
+export function normalizedWakeupWords(voice: VoicePreference, ci: boolean): string[] {
+  const words = voice.wakeupWords === undefined ? [voice.wakeupWord] : voice.wakeupWords;
+  if (!Array.isArray(words)) return [];
+  return words.map(word => {
+    if (typeof word !== "string") return "";
+    return voice.language === "en" ? englishPhrase(word, ci) : word.trim();
+  });
+}
+
+export function describeVoicePreference(voice: VoicePreference): string {
+  const words = voice.wakeupWords ?? [voice.wakeupWord];
+  return [
+    `唤醒词「${words.join("」、「")}」`,
+    voice.wakeupSensitive ? `唤醒灵敏度 ${sensitivityLabels[voice.wakeupSensitive]}` : "",
+    voice.wakeReplies === undefined ? "" : voice.wakeReplies.length
+      ? `唤醒回复「${voice.wakeReplies.join("」、「")}」` : "唤醒后不回复",
+    `音色 ${voice.speakerName || voice.speaker}`,
+    voice.volume !== undefined ? `音量 ${voice.volume}%` : "",
+    voice.welcome ? `开机播报「${voice.welcome}」` : "开机播报已关闭",
+  ].filter(Boolean).join(" · ");
+}
+
 export interface VoiceOptionsPayload {
   required: true;
+  maxWakeupWords: number;
   module: {
     name: string;
     moduleId: number;
@@ -64,10 +110,17 @@ const WAKE_PRESETS: Record<string, string[]> = {
   kr: ["안녕하세요", "헤이", "자기야"],
 };
 
+const WAKE_REPLIES: Record<string, string[]> = {
+  cn: ["我在"],
+  en: ["I am here."],
+  jp: ["はい"],
+  kr: ["네"],
+};
+
 const WELCOME_PRESETS: Record<string, string[]> = {
   cn: [
     "设备已启动，很高兴为您服务",
-    "你好，我已准备就绪",
+    "你好，有什么可以帮您",
     "欢迎使用，请说出您的指令",
   ],
   en: [
@@ -144,6 +197,7 @@ export function buildVoiceOptions(
       language,
       wakeWords: presetsFor(WAKE_PRESETS, language).map(word =>
         language === "en" ? englishPhrase(word, module.family === "qytl") : word),
+      wakeReplies: [...presetsFor(WAKE_REPLIES, language)],
       welcomes: presetsFor(WELCOME_PRESETS, language),
       speakers: speakersFor(capability, language),
     };
@@ -153,8 +207,10 @@ export function buildVoiceOptions(
   const defaultSpeaker =
     group.speakers.find((s) => s.pinyin === String(capability?.default_voice?.speaker ?? "")) ??
     group.speakers[0];
+  const defaultVolume = capability?.default_voice?.volume;
   return {
     required: true,
+    maxWakeupWords: maxWakeupWords(module),
     module: {
       name: module.name,
       moduleId: module.moduleId,
@@ -169,7 +225,11 @@ export function buildVoiceOptions(
     defaults: {
       language: defaultLanguage,
       wakeupWord: group.wakeWords[0] ?? "",
+      wakeupWords: group.wakeWords.slice(0, 1),
+      wakeupSensitive: "middle",
+      wakeReplies: [...group.wakeReplies],
       speaker: defaultSpeaker?.pinyin ?? "",
+      volume: isVoiceVolume(defaultVolume) ? defaultVolume : 50,
       welcome: group.welcomes[0] ?? "",
       speakerName: defaultSpeaker?.name ?? "",
     },
@@ -188,6 +248,7 @@ export function validateVoicePreference(
   capability: any,
   voice: VoicePreference,
   requirement = "",
+  freeCount = 0,
 ): string[] {
   const errors: string[] = [];
   const languages = module.languages.length ? module.languages : ["cn"];
@@ -201,20 +262,40 @@ export function validateVoicePreference(
     return errors;
   }
 
-  const wake = String(voice?.wakeupWord ?? "").trim();
-  if (!wake) {
-    errors.push("请填写唤醒词");
-  } else if (hasDigit(wake)) {
-    errors.push("唤醒词不能含数字");
-  } else if (language === "cn") {
-    if (WAKE_PUNCT_RE.test(wake)) errors.push("唤醒词不能含标点或空格");
-    else if (!/^[\u4e00-\u9fff]+$/.test(wake)) errors.push("中文唤醒词必须是纯汉字");
-    else if (wake.length < 2 || wake.length > 10) errors.push("唤醒词长度请在 2-10 个字之间");
-  } else {
-    if (/[\u4e00-\u9fff]/.test(wake)) errors.push(`${language} 唤醒词不能含中文`);
+  const words = normalizedWakeupWords(voice, module.family === "qytl");
+  const limit = maxWakeupWords(module, freeCount);
+  if (!words.length) errors.push("请填写至少一个唤醒词");
+  if (words.length > limit) errors.push(`当前最多可设置 ${limit} 个唤醒词，免唤醒命令已占用 ${freeCount} 个名额`);
+  const seen = new Set<string>();
+  for (const [i, wake] of words.slice(0, limit).entries()) {
+    const error = (text: string) => errors.push(`第 ${i + 1} 个唤醒词${text}`);
+    const key = language === "en" ? wake.toLowerCase() : wake;
+    if (!wake) error("不能为空");
+    else if (seen.has(key)) error("重复");
+    else if (hasDigit(wake)) error("不能含数字");
+    else if (language === "cn") {
+      if (WAKE_PUNCT_RE.test(wake)) error("不能含标点或空格");
+      else if (!/^[\u4e00-\u9fff]+$/.test(wake)) error("必须是纯汉字");
+      else if (wake.length < 2 || wake.length > 10) error("长度请在 2-10 个字之间");
+    } else if (/[\u4e00-\u9fff]/.test(wake)) error("不能含中文");
     else if (language === "en" && !/^[A-Za-z]+(?:[ -]+[A-Za-z]+)*$/.test(wake))
-      errors.push("英文唤醒词只能用英文字母、空格和短横线");
-    else if (wake.length > 20) errors.push("唤醒词不要超过 20 个字符");
+      error("只能用英文字母、空格和短横线");
+    else if (wake.includes("|")) error("不能含竖线");
+    else if (wake.length > 20) error("不要超过 20 个字符");
+    seen.add(key);
+  }
+  if (voice.wakeupSensitive !== undefined && (typeof voice.wakeupSensitive !== "string" ||
+      !Object.hasOwn(sensitivityLabels, voice.wakeupSensitive))) errors.push("唤醒灵敏度只能选择低、中或高");
+  if (voice.wakeReplies !== undefined) {
+    if (!Array.isArray(voice.wakeReplies) || voice.wakeReplies.length > 5) errors.push("唤醒回复应为最多 5 条的列表");
+    else voice.wakeReplies.forEach((value, i) => {
+      const reply = typeof value === "string" ? value.trim() : "";
+      const label = `第 ${i + 1} 条唤醒回复`;
+      if (!reply) errors.push(`${label}不能为空`);
+      else if (reply.length > 500) errors.push(`${label}最多 500 个字符`);
+      else if (hasDigit(reply) || /[|\r\n]/.test(reply)) errors.push(`${label}不能含数字、竖线或换行`);
+      else if (language === "en" && !/^[A-Za-z ,.?]+$/.test(reply)) errors.push(`${label}仅支持英文字母、空格和英文逗号、句号、问号`);
+    });
   }
 
   const speaker = String(voice?.speaker ?? "").trim();
@@ -225,6 +306,10 @@ export function validateVoicePreference(
     errors.push("请选择音色");
   } else if (!speakerList.some((item) => String(item?.name_pinyin) === speaker)) {
     errors.push(`音色 ${speaker} 不在 ${module.name} 的 ${language} 发音人列表里`);
+  }
+
+  if (voice.volume !== undefined && !isVoiceVolume(voice.volume)) {
+    errors.push("播报音量必须是 0–100 的整数");
   }
 
   const welcome = String(voice?.welcome ?? "").trim();
@@ -255,10 +340,16 @@ export function applyVoicePreference(spec: any, voice: VoicePreference): any {
   return {
     ...spec,
     product: { ...product, language: voice.language },
-    wakeup: { ...wakeup, words: [voice.wakeupWord] },
+    wakeup: {
+      ...wakeup,
+      words: normalizedWakeupWords(voice, /^CI-/i.test(product.module)),
+      ...(voice.wakeupSensitive !== undefined ? { sensitive: voice.wakeupSensitive } : {}),
+      ...(voice.wakeReplies !== undefined ? { replies: voice.wakeReplies.map(reply => reply.trim()) } : {}),
+    },
     voice: {
       ...voiceSpec,
       speaker: voice.speaker,
+      ...(voice.volume !== undefined ? { volume: voice.volume } : {}),
       welcome: { enable: true, text: voice.welcome },
     },
   };

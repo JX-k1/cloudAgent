@@ -1,0 +1,21 @@
+(kicad_symbol_lib (version 20251024) (generator "kicad_symbol_editor")
+  (symbol "PARENT"
+    (property "Reference" "U")
+    (property "Value" "PARENT")
+    (property "Description" "parent part with wifi")
+    (property "ki_keywords" "parent alpha beta")
+    (property "Footprint" "Test:P")
+    (symbol "PARENT_0_1"
+      (pin passive line (at 0 0 0) (length 2.54)
+        (name "A" (effects (font (size 1.27 1.27))))
+        (number "1" (effects (font (size 1.27 1.27)))))
+      (pin power_in line (at 0 0 0) (length 2.54)
+        (name "VCC" (effects (font (size 1.27 1.27))))
+        (number "2" (effects (font (size 1.27 1.27)))))
+    )
+  )
+  (symbol "CHILD"
+    (extends "PARENT")
+    (property "Description" "child sensor part")
+  )
+)

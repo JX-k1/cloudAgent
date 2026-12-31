@@ -1,5 +1,9 @@
 import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { getPool } from "./connection";
+import { withFirmwareLink } from "./firmwareTemplates";
+import { deskDogWiringText, dogAssignments, dogTemplate } from "../software/productjson/pinPlan";
+import { linkedTemplateId } from "../software/firmwareTemplates/reference";
+import { resolvePublishedRef } from "../software/firmwareTemplates/registry";
 
 export interface ProductTemplateRow {
   id: number;
@@ -82,12 +86,29 @@ export interface ProductTemplateInput {
   featured?: boolean;
 }
 
+const lightPorts = dogAssignments({ lighting: true, touchKey: false })
+  .filter((p) => p.id.startsWith("light"))
+  .map((p) => p.port)
+  .join("、");
+
+export const AI_DESK_DOG_TEMPLATE = {
+  name: "AI 玩具桌宠狗",
+  icon: "🐶",
+  tag: "AI 玩具 + 桌宠",
+  hardwareSpec: {},
+  description: `JL-17T 桌宠狗支持语音对话、动态表情、四脚摆动和摇尾巴。${lightPorts} 两路 PWM 同步调节灯光亮度。`,
+  prompt: "做一个小巧的 JL-17T AI 玩具桌宠狗，适合桌面摆放。使用 2.0 寸 ST7789 320×240 屏幕显示开心、睡觉、眨眼等动态表情，关闭流式语音对话界面。" +
+    "支持麦克风语音识别、喇叭放音和云端大模型对话。" + deskDogWiringText +
+    "上电关灯，支持语音开灯、关灯、调亮一点和调暗一点。开灯亮度为 60%，每次调节 20 个百分点。使用 3.7V 小型聚合物锂电池供电。请给出硬件设计、锂电池充放电管理电路、外壳结构设计建议及固件。",
+};
+
 const DEFAULT_TEMPLATES: Array<{
   name: string;
   icon: string;
   tag: string;
   description: string;
   prompt: string;
+  hardwareSpec?: ProductTemplateInput["hardwareSpec"];
 }> = [
   {
     name: "智能温控器",
@@ -130,6 +151,7 @@ const DEFAULT_TEMPLATES: Array<{
     prompt:
       "设计一块 USB-C 供电的多路电源板：5V 输入，输出 3.3V 和 1.8V，带过流保护和电源指示灯，板框 40x30mm，双层板。",
   },
+  AI_DESK_DOG_TEMPLATE,
 ];
 
 const AI_DOG_TEMPLATE = DEFAULT_TEMPLATES.find(
@@ -253,6 +275,29 @@ function normalizeJsonObject(value: unknown): Record<string, unknown> {
   return {};
 }
 
+/** 固件关联必须由管理员明确选择。空值解除关联，其余硬件字段照原样保存。 */
+export function normalizeTemplateHardwareSpec(value: unknown) {
+  const spec = { ...normalizeJsonObject(value) };
+  const id = spec.firmwareTemplate;
+  if (id == null || id === "") delete spec.firmwareTemplate;
+  else if (!linkedTemplateId(id) && id !== dogTemplate) {
+    throw new Error("不支持该固件模板，请重新选择或取消关联");
+  }
+  return spec;
+}
+
+async function checkedHardwareSpec(value: unknown, existingId?: number) {
+  const spec = normalizeTemplateHardwareSpec(value);
+  // 旧关联只允许原记录继续保留，不作为新建、导入或重新关联的候选项。
+  if (spec.firmwareTemplate === dogTemplate) {
+    const existing = existingId && await getProductTemplateById(existingId);
+    if (!existing || normalizeJsonObject(existing.hardware_spec_json).firmwareTemplate !== dogTemplate)
+      throw new Error("请从已发布的固件模板中选择，或选择不关联");
+  }
+  if (linkedTemplateId(spec.firmwareTemplate)) await resolvePublishedRef(spec.firmwareTemplate);
+  return spec;
+}
+
 function normalizeJsonArray(value: unknown): unknown[] {
   if (Array.isArray(value)) return value;
   if (typeof value === "string" && value.trim()) {
@@ -324,7 +369,8 @@ export async function createProductTemplate(
   const sourceUserId =
     input.sourceUserId == null ? null : Number(input.sourceUserId);
 
-  const [result] = await getPool().execute<ResultSetHeader>(
+  const hardware = await checkedHardwareSpec(input.hardwareSpec);
+  const [result] = await withFirmwareLink(linkedTemplateId(hardware.firmwareTemplate), conn => conn.execute<ResultSetHeader>(
     `INSERT INTO product_templates
        (name, icon, tag, category, category_label, scope, product_family,
         capabilities_json, constraints_json, brief_json, hardware_spec_json,
@@ -345,7 +391,7 @@ export async function createProductTemplate(
       serialize(normalizeJsonArray(input.capabilities)),
       serialize(normalizeJsonObject(input.constraints)),
       serialize(normalizeJsonObject(input.brief)),
-      serialize(normalizeJsonObject(input.hardwareSpec)),
+      serialize(hardware),
       serialize(normalizeJsonArray(input.deliverables)),
       serialize(normalizeJsonArray(input.questions)),
       normalizeDifficulty(input.difficulty),
@@ -371,7 +417,7 @@ export async function createProductTemplate(
       input.enabled === false ? 0 : 1,
       input.featured === false ? 0 : 1,
     ],
-  );
+  ));
   return (await getProductTemplateById(result.insertId))!;
 }
 
@@ -381,6 +427,7 @@ export async function updateProductTemplate(
 ): Promise<boolean> {
   const sets: string[] = [];
   const params: Array<string | number | null> = [];
+  let firmwareId: number | null = null;
 
   if (input.name !== undefined) {
     sets.push("name = ?");
@@ -419,8 +466,10 @@ export async function updateProductTemplate(
     params.push(serialize(normalizeJsonObject(input.brief)));
   }
   if (input.hardwareSpec !== undefined) {
+    const hardware = await checkedHardwareSpec(input.hardwareSpec, id);
+    firmwareId = linkedTemplateId(hardware.firmwareTemplate);
     sets.push("hardware_spec_json = ?");
-    params.push(serialize(normalizeJsonObject(input.hardwareSpec)));
+    params.push(serialize(hardware));
   }
   if (input.deliverables !== undefined) {
     sets.push("deliverables_json = ?");
@@ -513,10 +562,10 @@ export async function updateProductTemplate(
 
   if (sets.length === 0) return true;
   params.push(id);
-  const [result] = await getPool().execute<ResultSetHeader>(
+  const [result] = await withFirmwareLink(firmwareId, conn => conn.execute<ResultSetHeader>(
     `UPDATE product_templates SET ${sets.join(", ")} WHERE id = ?`,
     params,
-  );
+  ));
   return result.affectedRows > 0;
 }
 
@@ -529,6 +578,10 @@ export async function deleteProductTemplate(id: number): Promise<boolean> {
 }
 
 export function buildProductTemplateSnapshot(template: ProductTemplateRow) {
+  const hardwareSpec = normalizeJsonObject(template.hardware_spec_json);
+  // null 表示创建产品时明确没有关联。旧快照没有这个字段。
+  const firmwareTemplate = linkedTemplateId(hardwareSpec.firmwareTemplate) ? String(hardwareSpec.firmwareTemplate)
+    : hardwareSpec.firmwareTemplate === dogTemplate ? dogTemplate : null;
   return {
     id: template.id,
     name: template.name,
@@ -541,7 +594,8 @@ export function buildProductTemplateSnapshot(template: ProductTemplateRow) {
     capabilities: normalizeJsonArray(template.capabilities_json),
     constraints: normalizeJsonObject(template.constraints_json),
     brief: normalizeJsonObject(template.brief_json),
-    hardwareSpec: normalizeJsonObject(template.hardware_spec_json),
+    hardwareSpec,
+    firmwareTemplate,
     deliverables: normalizeJsonArray(template.deliverables_json),
     questions: normalizeJsonArray(template.questions_json),
     prompt: template.prompt,
@@ -697,14 +751,15 @@ async function insertTemplate(
 ): Promise<void> {
   await getPool().execute(
     `INSERT INTO product_templates
-       (name, icon, tag, description, prompt, sort_order, enabled)
-     VALUES (?, ?, ?, ?, ?, ?, 1)`,
+       (name, icon, tag, description, prompt, hardware_spec_json, sort_order, enabled)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
     [
       template.name,
       template.icon,
       template.tag,
       template.description,
       template.prompt,
+      template.hardwareSpec ? serialize(normalizeTemplateHardwareSpec(template.hardwareSpec)) : null,
       sortOrder,
     ],
   );

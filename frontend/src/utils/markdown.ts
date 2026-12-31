@@ -17,6 +17,16 @@ const md = new MarkdownIt({
   },
 });
 
+// linkify-it 的 https: 复用 http: 规则。裸链接遇到中文标点时按截断后的地址重新校验。
+const defaultLinks = new MarkdownIt().linkify;
+md.linkify.add("http:", {
+  validate(text, pos) {
+    const length = defaultLinks.testSchemaAt(text, "http:", pos);
+    const end = text.slice(pos, pos + length).search(/[），。！？；：、】》」』”’]/);
+    return end < 0 ? length : defaultLinks.testSchemaAt(text.slice(pos, pos + end), "http:", 0);
+  },
+});
+
 // 后端在流式文本里用 [调用工具: xxx] 标记工具调用；单独渲染成弱化样式，
 // 避免和助手正文混在一起。规则放在 text 之前，遇到 '[' 时优先尝试匹配。
 const TOOL_META_PATTERN = /^\[调用工具[:：][^\]\n]*\]/;

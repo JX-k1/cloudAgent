@@ -1,7 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import path from "node:path";
+import { parseBlock } from "../docs/protocolDoc";
 import type { ProductJsonSettings } from "./config";
+import { normalizedWakeupWords, type VoicePreference } from "./voiceOptions";
+import { isDeepStrictEqual } from "node:util";
 
 type Id = string | number;
 export type Revision = {
@@ -26,7 +29,7 @@ export async function openRevision(input: {
   userId: number;
   conversationId: number;
   requirement: string;
-  voice?: unknown;
+  voice?: VoicePreference;
   signal?: AbortSignal;
 }) {
   const { settings, userId, conversationId } = input;
@@ -69,11 +72,28 @@ export async function openRevision(input: {
         throw err;
       }),
     );
-    const key = digest([input.requirement.trim(), input.voice]);
-    if (state.pending && state.pending.key !== key) throw Error("上一版本尚未结束，请先用原需求恢复构建");
+    const requirement = input.requirement.trim();
+    const key = digest([requirement, input.voice]);
+    if (state.pending && state.pending.key !== key) {
+      // 旧客户端没有词表、灵敏度、回复或音量。只有新增字段和旧 SDK 实际值一致才允许恢复。
+      const { wakeupWords, wakeupSensitive, wakeReplies, ...single }: Partial<VoicePreference> = input.voice ?? {};
+      const { volume, ...legacy } = single;
+      const saved = state.pending.doc?._ver_list?.[0];
+      const wake = parseBlock(saved?.wakeup);
+      const matchingWake = (wakeupWords === undefined || (input.voice && Array.isArray(wake.wakeupWord) &&
+        isDeepStrictEqual(normalizedWakeupWords(input.voice, false), wake.wakeupWord.map((w: any) => w.word)))) &&
+        (wakeupSensitive === undefined || wakeupSensitive === (wake.wakeupSensitive ?? "middle")) &&
+        (wakeReplies === undefined || isDeepStrictEqual(wakeReplies, wake.wakeReply ?? []));
+      const matchingKey = state.pending.key === digest([requirement, single]) ||
+        (volume !== undefined && volume === parseBlock(saved?.custom_voice).volume &&
+          state.pending.key === digest([requirement, legacy]));
+      if (!matchingWake || !matchingKey) {
+        throw Error("上一版本尚未结束，请先用原需求和原语音配置恢复构建");
+      }
+    }
     return {
       state,
-      key,
+      key: state.pending?.key ?? key,
       close,
       async save(rev: Revision) {
         if ((await fs.readFile(lock, "utf8")) !== token) throw Error("构建锁已失效");
@@ -93,6 +113,8 @@ export async function openRevision(input: {
 }
 
 export async function inheritSdk(client: any, parent: Revision, doc: any) {
+  if (Number(parent.doc?.scene_id ?? 0)!==Number(doc.scene_id ?? 0))
+    throw Error("产品场景变化，不能继承原基础版本");
   const productId = parent.productId;
   const list = await client.sdkVersions(productId, 1, 50);
   const rows = Array.isArray(list) ? list : list.data;

@@ -1,4 +1,4 @@
-import { accepted, blockers, evaluateAcceptance, type AcceptanceReport } from "./requirement/acceptance";
+import { accepted, blockers, evaluateAcceptance, readyForReview, type AcceptanceReport } from "./requirement/acceptance";
 import type { RequirementIR } from "./requirement/ir";
 import { analyzeElectricalGraph } from "./electricalGraph";
 import { inspectInterfaces, parseInterfaceRequirements, type InterfaceRequirements } from "./interfaceRequirements";
@@ -35,8 +35,10 @@ export function qualityMatches(q: Quality | undefined, yaml: string, checks: Rec
     checkNames.every(k => Number.isInteger(checks?.[k]) && checks[k] >= 0 && checks[k] === q.checks?.[k]);
 }
 
-export function passesChecks(q: Quality): boolean {
-  return (!q.acceptance || accepted(q.acceptance)) && q.status === "review" && !q.issues.length && !q.conflictPads.length && !q.drcTypes.length &&
+export function passesChecks(q: Quality, draft?: RequirementIR): boolean {
+  const valid = draft?.version === 2 && draft.reviewPolicy?.diagnosticOnly
+    ? readyForReview(q.acceptance, draft) : !q.acceptance || accepted(q.acceptance);
+  return valid && q.status === "review" && !q.issues.length && !q.conflictPads.length && !q.drcTypes.length &&
     q.checks.erc_errors === 0 && q.checks.drc_errors === 0 && q.checks.unconnected_pads === 0;
 }
 
@@ -185,7 +187,7 @@ export function validateElectrical(yaml: string, requirement = "", ir?: Requirem
       }
     }
     report?.(acceptance);
-    errors.push(...blockers(acceptance));
+    errors.push(...blockers(acceptance, ir));
   } else if (!built.errors.length && ir) {
     errors.push(...inspectRequirement(ir, built));
     if (ir.domain === "mains") errors.push(...checkDesignCoverage(built.parts, yaml, [], ir.domain));

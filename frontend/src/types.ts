@@ -430,6 +430,13 @@ export interface BriefCapabilityGap {
 export type RequirementVoiceMode = "offline" | "online" | "hybrid" | "not_voice";
 
 export interface RequirementBrief {
+  pinPlan?: {
+    module: string;
+    template: string | null;
+    pins: Array<{id: string; label: string; port: string; pin: string; pad: number; fn: string; frequency?: number}>;
+  };
+  softwareRequirement?: string;
+  hardwareRequirement?: string;
   hardwareConfirmedFirst?: boolean;
   id: string;
   status: RequirementBriefStatus;
@@ -506,20 +513,34 @@ export interface VoiceSpeakerOption {
 export interface VoiceLanguageOptions {
   language: string;
   wakeWords: string[];
+  wakeReplies?: string[];
   welcomes: string[];
   speakers: VoiceSpeakerOption[];
 }
 
 export interface VoicePreference {
+  toyImages?: string[];
+  toySlots?: Array<{key:string;label:string}>;
   language: string;
+  /** 兼容仅识别单条唤醒词的旧服务，取 wakeupWords 首项。 */
   wakeupWord: string;
+  wakeupWords?: string[];
+  wakeupSensitive?: "low" | "middle" | "high";
+  wakeReplies?: string[];
   speaker: string;
+  volume?: number;
   welcome: string;
   speakerName?: string;
 }
 
 /** 生成前语音配置：required=false 表示当前需求不走产品版本 JSON 分支 */
 export interface VoiceOptions {
+  maxWakeupWords?: number;
+  toyFacesEnabled?: boolean;
+  toyDefaults?: string[];
+  maxDogFaces?: number;
+  toySlots?: Array<{key:string;label:string}>;
+  briefId?: string;
   required: boolean;
   module?: {
     name: string;

@@ -1,6 +1,28 @@
 import { http } from "./client";
 import { API_BASE, TOKEN_KEY } from "@/config";
-import type { VoiceOptions } from "@/types";
+import type { VoiceOptions, VoicePreference } from "@/types";
+
+export interface TemplateCommand {
+  action: string;
+  words: string;
+  reply: string;
+}
+
+export interface FirmwareVoiceOptions extends VoiceOptions {
+  firmware?: {
+    name: string;
+    version: number;
+    mcp?: boolean;
+    editable: string[];
+    commands: TemplateCommand[];
+    images: Array<{ title: string; width: number; height: number }>;
+  };
+}
+
+export interface FirmwareVoicePreference extends VoicePreference {
+  templateCommands?: TemplateCommand[];
+  templateImages?: Record<string, string>;
+}
 
 /** 语音平台链接需要带登录态按任务下载。其他来源保留原链接。 */
 export function isPlatformFirmware(link: string): boolean {
@@ -76,6 +98,8 @@ export interface ProductJsonValidateResult {
     commands: number;
     pins: number;
     wakeupWords: string[];
+    wakeupSensitive?: "low" | "middle" | "high";
+    wakeReplies?: string[];
     /** 去重后的播报词条数、音频估算（KB）与可用预算（KB），旧响应可能没有 */
     voiceEntries?: number;
     voiceEstimatedKb?: number;
@@ -91,15 +115,34 @@ export async function getProductJsonStatus(): Promise<ProductJsonStatus> {
 }
 
 /**
- * 生成前的语音配置选项（唤醒词候选 / 音色试听 / 开机播报候选）。
+ * 生成前的语音配置选项（唤醒词、灵敏度、唤醒回复、音色和开机播报）。
  * required=false 表示这次需求不走「产品版本 JSON」分支，不用弹窗。
  */
-export async function getVoiceOptions(briefId: string): Promise<VoiceOptions> {
-  const { data } = await http.post<VoiceOptions>("/chat", {
+export async function getVoiceOptions(briefId: string): Promise<FirmwareVoiceOptions> {
+  const { data } = await http.post<FirmwareVoiceOptions>("/chat", {
     action: "voice_options",
     briefId,
   });
   return data;
+}
+
+export async function uploadToyImages(
+  briefId: string,
+  images: Array<{ key: string; png: Blob | null }>,
+  signal: AbortSignal,
+  slots?: VoiceOptions["toySlots"],
+) {
+  const form = new FormData();
+  // 固定表情接口只接受图片字段。未替换的位置由服务端填入默认图。
+  if (slots) form.append("slots", JSON.stringify(slots));
+  for (const { key, png } of images) {
+    if (png) form.append(key, png, key + ".png");
+  }
+  const { data } = await http.post<{ keys: string[] }>(
+    "/chat/toy-images/" + encodeURIComponent(briefId), form, { signal, timeout: 95000 },
+  );
+  if (!Array.isArray(data.keys) || data.keys.length !== images.length) throw Error("图片上传未完成，请重试");
+  return data.keys;
 }
 
 /** 离线编译 + 校验一份 spec（不连平台、不落库） */

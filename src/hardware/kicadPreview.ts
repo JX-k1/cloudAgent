@@ -549,11 +549,14 @@ async function buildPreview(
     quality.notes.push({code: "LIMITS_UNVERIFIED", target: row.id,
       detail: (hasDoc ? "已摘录资料，" : "未取得匹配手册，") + "待核实供电范围、输入输出电平、额定电流、封装及推荐外围电路"});
   }
-  const checksPassed = report.ok === true && passesChecks(quality);
+  const checksPassed = report.ok === true && passesChecks(quality, hooks?.requirementIR);
   const policy = hooks?.requirementIR?.reviewPolicy;
   const passed = allowProduction(checksPassed, policy);
+  const pending = policy?.diagnosticOnly ? (acceptance?.checks ?? [])
+    .filter(check => check.status === "UNKNOWN" && check.pendingVerification)
+    .map(check => "待核实 " + check.detail) : [];
   if (policy?.diagnosticOnly) {
-    for (const detail of policy.notes.filter(isPendingNote))
+    for (const detail of [...policy.notes.filter(isPendingNote), ...pending])
       quality.notes.push({ code: "PENDING_REQUIREMENT", target: "需求复核", detail });
   }
   if (checksPassed && hooks?.review) {
@@ -711,6 +714,7 @@ async function buildPreview(
     warnings: [
       ...(!passed ? ["仅供诊断，禁止投板"] : []),
       ...(policy?.notes ?? []),
+      ...pending,
       ...quality.issues.map(i => i.target + " " + i.detail),
       ...lint.map(i => i.message),
     ],

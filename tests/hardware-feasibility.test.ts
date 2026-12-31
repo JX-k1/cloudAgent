@@ -24,6 +24,7 @@ import type { KicadLibrary, KicadSymbolDetail } from "../src/hardware/kicadLibra
 import {
   BRIEF_SYSTEM_PROMPT,
   guardHardwareRequirementFeasibility,
+  normalizeBrief,
   type RequirementBrief,
 } from "../src/server/services/requirementBrief";
 import { composeHardwareRequirement } from "../src/hardware/kicadAuto";
@@ -185,6 +186,44 @@ test("从模组结构化供电范围识别通用电压冲突，同时不误伤�
   assert.equal(findRequirementConflicts("5V 直接给 SU-23T 供电", SU23).length, 1);
   assert.deepEqual(findRequirementConflicts("5V 经 3.3V LDO 给 SU-23T 供电", SU23), []);
   assert.deepEqual(findRequirementConflicts("2 层板，5V 舵机独立供电", CI), []);
+});
+
+test("排除的电源不算供电要求，排除稳压器仍要检查实际接入的电压", () => {
+  for (const text of [
+    "不使用外部 3.3V LDO 给模组 VCC 供电",
+    "明确不使用外部 3.3V LDO 或 3.3V 电源给模组 VCC 供电",
+    "不用 3V3 给 CI-03T 的 VCC 供电",
+    "不采用外接 3.3 V 电源给主控供电",
+  ]) assert.deepEqual(findRequirementConflicts(text, CI), [], text);
+
+  for (const text of [
+    "使用外部 3.3V LDO 或 3.3V 电源给模组 VCC 供电",
+    "不用 LDO 直接接 3.3V 给 CI-03T 供电",
+    "不使用 5V 而使用 3.3V 给模组 VCC 供电",
+    "不使用外部 3.3V LDO，另用 3.3V 电源给模组 VCC 供电",
+  ]) assert.equal(findRequirementConflicts(text, CI).length, 1, text);
+});
+
+test("CI-03T 风扇修改唤醒词：按规格修正后生成计划，重新读取也不再追加供电问题", () => {
+  const initial = normalizeBrief({
+    id: "fan-wake-word", status: "awaiting_confirmation", summary: "CI-03T 离线语音风扇",
+    hardwareRequirement: "使用外部 3.3V LDO 给模组 VCC 供电。",
+    softwareRequirement: "唤醒词替换为「小说小说」，保留风扇开关与三档调速。",
+    userMessage: "修改唤醒词为小说小说", plan: ["更新唤醒词", "校验并构建固件"],
+  });
+  const question = initial.questions[0];
+  assert.equal(question.id, "hardware-supply-feasibility");
+  const answer = `请根据下面的选择更新需求简报：\n1. ${question.question}\n   我的选择：${question.options[0].label}\n请据此更新计划。`;
+  const updated = guardHardwareRequirementFeasibility({
+    ...initial, status: "awaiting_confirmation", questions: [], userMessage: answer,
+    hardwareRequirement: "模组 VCC（脚 1）与风扇共用这路 5V 并共地，不使用外部 3.3V LDO 或 3.3V 电源给模组 VCC 供电。模组 3V3 输出（脚 3）可悬空。",
+  }, CI, { sourceText: answer });
+  for (const brief of [updated, normalizeBrief(updated)]) {
+    assert.equal(brief.status, "awaiting_confirmation");
+    assert.deepEqual(brief.questions, []);
+    assert.match(brief.softwareRequirement!, /小说小说/);
+    assert.deepEqual(brief.plan, initial.plan);
+  }
 });
 
 test("可行性门禁把冲突简报改为 clarifying 并给出推荐修正项", () => {

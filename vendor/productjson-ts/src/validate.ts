@@ -807,7 +807,7 @@ function systemActionNames(bl: Record<string, any>): Set<string> {
 function checkWakeup(rep: Report, p: string, wake: any, lang: any, cap: any, lim: any): void {
   const sens = pget(wake, "wakeupSensitive");
   if (!(sens === null || sens === "low" || sens === "middle" || sens === "high")) {
-    rep.warn("L2", "M0", p + ".wakeup.wakeupSensitive", `灵敏度取值异常：${pyRepr(sens)}`);
+    rep.error("L2", "M0", p + ".wakeup.wakeupSensitive", `唤醒灵敏度取值异常：${pyRepr(sens)}`);
   }
   const words = orDefault(pget(wake, "wakeupWord"), []);
   if (!Array.isArray(words) || !words.length) {
@@ -854,12 +854,15 @@ function checkWakeup(rep: Report, p: string, wake: any, lang: any, cap: any, lim
   });
 
   const replies = pget(wake, "wakeReply");
-  if (!Array.isArray(replies) || !replies.length) {
-    rep.warn("L2", "M1", p + ".wakeup.wakeReply", "没有唤醒回复语");
+  // 空列表是主动选择不回复。老版本可能省略此字段。
+  if (replies === null) return;
+  if (!Array.isArray(replies) || replies.length > 5) {
+    rep.error("L2", "M1", p + ".wakeup.wakeReply", "唤醒回复必须为列表，最多 5 条");
+    return;
   }
-  (orDefault(replies, []) as any[]).forEach((r: any, j: number) => {
+  replies.forEach((r: any, j: number) => {
     const rp = `${p}.wakeup.wakeReply[${j}]`;
-    if (!pyStr(r).trim()) {
+    if (typeof r !== "string" || !r.trim()) {
       rep.error("L2", "M1", rp, "唤醒回复语不能为空");
       return;
     }
@@ -1109,7 +1112,7 @@ function checkActions(
         return;
       }
       const tt = pget(t, "triggerType");
-      if (!inList(tt, enumsDict["trigger_types"])) {
+      if (!(tt === "inter_call" && ctx.pSystem === "jl_ac791n") && !inList(tt, enumsDict["trigger_types"])) {
         rep.error("L2", "M8", tp + ".triggerType", `触发类型非法：${pyRepr(tt)}`);
         return;
       }
@@ -1282,6 +1285,7 @@ function checkActions(
         const jlAgent = ctx.pSystem === "jl_ac791n" && sysType === "agent" &&
           ["user_agent_set_chat_mode", "user_agent_set_translate_mode",
            "user_agent_set_inter_mode", "user_agent_set_extern_mode"].includes(opr);
+        const jlImage = ctx.pSystem === "jl_ac791n" && sysType === "lvgl" && opr === "user_lv_img_change";
         if (jlAgent && opr === "user_agent_set_translate_mode") {
           const args = pget(prm, "sys_args");
           if (!["1,2", "2,1"].includes([args?.arg1, args?.arg2].join(",")))
@@ -1289,10 +1293,10 @@ function checkActions(
         }
         // 平台「检查配置」只校验空值和特定组合，不做全局 sys_opr 白名单；
         // 这里保留提示但不阻断（否则 SU 的 resetReboot / CI 的 vp_* 会被误拦）。
-        if (!jlAgent && pyTruthy(opr) && !inList(opr, enumsDict["sys_ops"])) {
+        if (!jlAgent && !jlImage && pyTruthy(opr) && !inList(opr, enumsDict["sys_ops"])) {
           rep.warn("L2", "M11", cp + ".params.sys_opr", `系统动作不在常见清单：${pyStr(opr)}`);
         }
-        if (!jlAgent && pyTruthy(sysType) && !inList(sysType, enumsDict["sys_types"])) {
+        if (!jlAgent && !jlImage && pyTruthy(sysType) && !inList(sysType, enumsDict["sys_types"])) {
           rep.warn("L2", "M11", cp + ".params.sys_type", `系统类型非常见值：${pyStr(sysType)}`);
         }
         // 平台编译脚本会按字典取 sys_args.arg1/arg2；这里必须拦住数组写法
@@ -1302,6 +1306,9 @@ function checkActions(
           rep.error("L2", "M11", cp + ".params.sys_args", "sys_args 必须是对象（不能是数组）");
         }
         const sysArgsDict = isDict(sysArgs) ? sysArgs : {};
+        if (ctx.pSystem === "jl_ac791n" && opr === "goto_action" && !Array.isArray(pget(prm, "goto_args"))) {
+          rep.error("L2", "M11", cp + ".params.goto_args", "JL-17T 动作跳转必须提供参数数组，无参数时填 []");
+        }
         if (opr === "timer_start" || opr === "timer_stop") {
           if (sysType !== "timer") {
             rep.error("L2", "M11", cp + ".params.sys_type", `${opr} 必须使用 sys_type=timer`);
@@ -1469,7 +1476,8 @@ function checkPlatformActionRules(rep: Report, p: string, bl: any, ctx: any): vo
           } else if (pinTable.get(pyStr(gi[0][0])) !== "in") {
             rep.error("L2", "M15", tp, `行为控制详情GPIO触发端口错误 [行为名：${action}]`);
           }
-        } else if (tt === "uart_in") {
+        } else if (tt === "uart_in" || (tt === "inter_call" && ctx.pSystem === "jl_ac791n")) {
+          // JL 内部调用与串口触发均用 uart_in.param 声明形参，后续变量控制可引用它们。
           const ui = orDefault(pget(prm, "uart_in"), {});
           const seen = new Set<string>();
           for (const q of pyIter(orDefault(pget(ui, "param"), []))) {

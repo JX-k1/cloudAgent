@@ -1,5 +1,8 @@
 import type { ResultSetHeader } from "mysql2/promise";
 import { getPool } from "./connection";
+import { withFirmwareLink } from "./firmwareTemplates";
+import { linkedTemplateId } from "../software/firmwareTemplates/reference";
+import { resolvePublishedRef } from "../software/firmwareTemplates/registry";
 import { logger } from "../logger";
 import {
   addProductImage,
@@ -439,12 +442,21 @@ export async function createProduct(
 ): Promise<ProductRow> {
   let template = null;
   let templateSnapshot: string | null = null;
+  let firmwareId: number | null = null;
+  let firmwareVersion: number | undefined;
   if (input.templateId) {
     template = await getProductTemplateById(Number(input.templateId));
     if (!template || !template.enabled || template.status !== "published") {
       throw new Error("产品模板不存在或未发布");
     }
-    templateSnapshot = JSON.stringify(buildProductTemplateSnapshot(template));
+    const snapshot = buildProductTemplateSnapshot(template);
+    firmwareId = linkedTemplateId(snapshot.firmwareTemplate);
+    if (firmwareId) {
+      snapshot.firmwareTemplate = await resolvePublishedRef(snapshot.firmwareTemplate);
+      firmwareVersion = Number(snapshot.firmwareTemplate.split(":")[2]);
+      snapshot.hardwareSpec.firmwareTemplate = snapshot.firmwareTemplate;
+    }
+    templateSnapshot = JSON.stringify(snapshot);
   }
 
   const brief = String(
@@ -456,7 +468,7 @@ export async function createProduct(
     String(input.name ?? "").trim().slice(0, 200) ||
     template?.name ||
     deriveProductName(brief);
-  const [result] = await getPool().execute<ResultSetHeader>(
+  const [result] = await withFirmwareLink(firmwareId, conn => conn.execute<ResultSetHeader>(
     `INSERT INTO products
        (user_id, name, brief, status, template_id, template_version,
         template_snapshot_json, product_family, product_scope, reference_mode)
@@ -472,7 +484,7 @@ export async function createProduct(
       template?.scope ?? "both",
       template?.reference_mode === "kicad_project" ? "kicad_project" : "ai",
     ],
-  );
+  ), firmwareVersion);
   if (template) {
     try {
       await recordProductTemplateUse(template.id, result.insertId);

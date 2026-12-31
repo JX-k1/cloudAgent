@@ -1,0 +1,175 @@
+name: footprint-regression
+fab: jlcpcb
+board:
+  width: 55
+  height: 35
+  mounting_holes: 3.2
+  layers: 2
+parts:
+  - ref: U1
+    symbol: RF_Module:ESP32-C3-WROOM-02
+    footprint: RF_Module:ESP32-C3-WROOM-02
+    value: ESP32-C3-WROOM-02
+    pins: {1: +3V3, 9: GND, 19: GND}
+
+  - ref: R1
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R2
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R3
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R4
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R5
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R6
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R7
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R8
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R9
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R10
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R11
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R12
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R13
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R14
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R15
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R16
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R17
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R18
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R19
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R20
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R21
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R22
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R23
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R24
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R25
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R26
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}
+
+  - ref: R27
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric
+    value: 10k
+    pins: {1: +3V3, 2: GND}

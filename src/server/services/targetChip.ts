@@ -63,5 +63,6 @@ export function resolveTargetChipFromBrief(
     const chip = recommendedChip(item);
     if (chip) return chip;
   }
+  if (brief.pinPlan?.module) return { name: brief.pinPlan.module, type: "module" };
   return null;
 }

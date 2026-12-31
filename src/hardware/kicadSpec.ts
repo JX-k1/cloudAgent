@@ -689,7 +689,7 @@ async function materializeDesign(
     if (ir.version === 2) {
       const report = evaluateAcceptance(ir, candidate);
       onAcceptance?.(report);
-      problems_.push(...blockers(report));
+      problems_.push(...blockers(report, ir));
     } else if (!candidate.errors.length) {
       problems_.push(...checkInterfaceRequirements(interfaces, candidate.parts), ...inspectRequirement(ir, candidate));
     }

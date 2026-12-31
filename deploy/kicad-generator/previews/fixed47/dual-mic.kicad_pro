@@ -1,0 +1,189 @@
+{
+  "board": {
+    "design_settings": {
+      "defaults": {
+        "board_outline_line_width": 0.1,
+        "copper_line_width": 0.2,
+        "silk_line_width": 0.15,
+        "silk_text_size_h": 1.0,
+        "silk_text_size_v": 1.0,
+        "silk_text_thickness": 0.15
+      },
+      "rules": {
+        "min_clearance": 0.127,
+        "min_track_width": 0.127,
+        "min_via_diameter": 0.45,
+        "min_through_hole_diameter": 0.3,
+        "min_copper_edge_clearance": 0.3,
+        "min_hole_to_hole": 0.25,
+        "min_via_annular_width": 0.13,
+        "min_silk_clearance": 0.0,
+        "min_text_height": 1.0,
+        "min_text_thickness": 0.08
+      },
+      "track_widths": [
+        0.0,
+        0.25,
+        0.4,
+        0.5,
+        0.8,
+        1.0
+      ],
+      "via_dimensions": [
+        {
+          "diameter": 0.0,
+          "drill": 0.0
+        },
+        {
+          "diameter": 0.6,
+          "drill": 0.3
+        }
+      ]
+    }
+  },
+  "meta": {
+    "filename": "dual-mic.kicad_pro",
+    "version": 1
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.2,
+        "track_width": 0.25,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "diff_pair_gap": 0.25,
+        "diff_pair_via_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "line_style": 0,
+        "microvia_diameter": 0.3,
+        "microvia_drill": 0.1,
+        "pcb_color": "rgba(0, 0, 0, 0.000)",
+        "schematic_color": "rgba(0, 0, 0, 0.000)",
+        "wire_width": 6,
+        "bus_width": 12
+      },
+      {
+        "name": "DiffPair_MIC1_P_MIC1_N",
+        "clearance": 0.2,
+        "track_width": 0.25,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "diff_pair_gap": 0.2,
+        "diff_pair_via_gap": 0.25,
+        "diff_pair_width": 0.98,
+        "line_style": 0,
+        "microvia_diameter": 0.3,
+        "microvia_drill": 0.1,
+        "pcb_color": "rgba(0, 0, 0, 0.000)",
+        "schematic_color": "rgba(0, 0, 0, 0.000)",
+        "wire_width": 6,
+        "bus_width": 12
+      },
+      {
+        "name": "DiffPair_MIC2_P_MIC2_N",
+        "clearance": 0.2,
+        "track_width": 0.25,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "diff_pair_gap": 0.2,
+        "diff_pair_via_gap": 0.25,
+        "diff_pair_width": 0.98,
+        "line_style": 0,
+        "microvia_diameter": 0.3,
+        "microvia_drill": 0.1,
+        "pcb_color": "rgba(0, 0, 0, 0.000)",
+        "schematic_color": "rgba(0, 0, 0, 0.000)",
+        "wire_width": 6,
+        "bus_width": 12
+      },
+      {
+        "name": "DiffPair_SPK_P_SPK_N",
+        "clearance": 0.2,
+        "track_width": 0.25,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "diff_pair_gap": 0.2,
+        "diff_pair_via_gap": 0.25,
+        "diff_pair_width": 0.98,
+        "line_style": 0,
+        "microvia_diameter": 0.3,
+        "microvia_drill": 0.1,
+        "pcb_color": "rgba(0, 0, 0, 0.000)",
+        "schematic_color": "rgba(0, 0, 0, 0.000)",
+        "wire_width": 6,
+        "bus_width": 12
+      }
+    ],
+    "meta": {
+      "version": 3
+    },
+    "net_colors": null,
+    "netclass_assignments": {
+      "MIC1_P": "DiffPair_MIC1_P_MIC1_N",
+      "MIC1_N": "DiffPair_MIC1_P_MIC1_N",
+      "MIC2_P": "DiffPair_MIC2_P_MIC2_N",
+      "MIC2_N": "DiffPair_MIC2_P_MIC2_N",
+      "SPK_P": "DiffPair_SPK_P_SPK_N",
+      "SPK_N": "DiffPair_SPK_P_SPK_N"
+    },
+    "netclass_patterns": []
+  },
+  "schematic": {
+    "meta": {
+      "version": 1
+    }
+  },
+  "sheets": [
+    [
+      "f03e465d-0564-5645-8f5a-7d6da593829d",
+      ""
+    ]
+  ],
+  "text_variables": {},
+  "traceforge": {
+    "diff_pairs": [
+      {
+        "nets": [
+          "MIC1_P",
+          "MIC1_N"
+        ],
+        "width": 0.98,
+        "gap": 0.2,
+        "impedance": 90.0,
+        "estimated_impedance": 90.1,
+        "tolerance": 0.1,
+        "height": 1.53,
+        "width_given": false
+      },
+      {
+        "nets": [
+          "MIC2_P",
+          "MIC2_N"
+        ],
+        "width": 0.98,
+        "gap": 0.2,
+        "impedance": 90.0,
+        "estimated_impedance": 90.1,
+        "tolerance": 0.1,
+        "height": 1.53,
+        "width_given": false
+      },
+      {
+        "nets": [
+          "SPK_P",
+          "SPK_N"
+        ],
+        "width": 0.98,
+        "gap": 0.2,
+        "impedance": 90.0,
+        "estimated_impedance": 90.1,
+        "tolerance": 0.1,
+        "height": 1.53,
+        "width_given": false
+      }
+    ],
+    "length_groups": []
+  }
+}

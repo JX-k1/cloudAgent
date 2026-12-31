@@ -74,6 +74,18 @@ export async function getSoftwareArtifactByTask(
   return (rows[0] as SoftwareArtifactRow) ?? null;
 }
 
+// 语音修改和重试只能继承本会话已完成的版本。失败任务也可能已写出 JSON。
+export async function lastCompletedProductJson(userId: number, conversationId: number): Promise<SoftwareArtifactRow | null> {
+  const [rows] = await getPool().execute<RowDataPacket[]>(
+    `SELECT a.* FROM software_artifacts a
+       JOIN tasks t ON t.task_id = a.task_id AND t.user_id = a.user_id AND t.conversation_id = a.conversation_id
+      WHERE a.user_id = ? AND a.conversation_id = ? AND a.kind = 'product_json' AND t.status = 'completed'
+      ORDER BY a.created_at DESC, a.id DESC LIMIT 1`,
+    [userId, conversationId],
+  );
+  return (rows[0] as SoftwareArtifactRow) ?? null;
+}
+
 /**
  * 找「最近一份产品版本 JSON」：先看当前会话，再退到同一产品下的其它会话。
  * 文档任务要用它作为唯一数据源（远端执行器拿不到本地 JSON）。

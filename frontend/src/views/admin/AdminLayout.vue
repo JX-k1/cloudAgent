@@ -57,6 +57,7 @@ const navItems: AdminNavItem[] = [
       { id: "product-covers", label: "产品封面", icon: "🖼" },
       { id: "requirement-briefs", label: "需求简报", icon: "📝" },
       { id: "product-templates", label: "产品模板", icon: "🧩" },
+      { id: "firmware-templates", label: "固件模板", icon: "💾" },
     ],
   },
   {

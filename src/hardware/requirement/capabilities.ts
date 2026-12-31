@@ -1,6 +1,6 @@
 import type { Inventory } from "./inventory";
 import type { BuiltDesignPart } from "../kicadDesignBuild";
-import { dcRails, TSR_2433, TSR_2433_LIMITS } from "../electricalGraph";
+import { chargerPins, dcRails, TP4056, TPS61022, TSR_2433, TSR_2433_LIMITS } from "../electricalGraph";
 import { isGroundNet } from "../designDomain";
 import { wroomCode } from "./controllerModel";
 
@@ -131,22 +131,30 @@ export function capabilityPrompt(inv:Inventory):string {
       output3V3:cap.output, routes:cap.routes.filter(r=>inv.interfaces.some(i=>
         i.type === r.type || (i.type === "PWM_OR_GPIO" && (r.type === "PWM" || r.type === "GPIO"))))}];
   });
-  return entries.length ? "已核对的主控引脚。使用所列符号，value 保留完整型号。每项 pins 顺序为 TX/RX、SDA/SCL、SCK/MOSI/MISO 或单脚，复用脚及同类型同 channel 不可重复分配。"+JSON.stringify(entries)+"\n" : "";
+  if (!entries.length) return "";
+  const servo = entries.some(c=>c.symbol==="jl17t:JL-17T1") &&
+    inv.interfaces.some(p=>p.type==="PWM" && /舵机|servo/i.test(p.evidence));
+  return "已核对的主控引脚。使用所列符号，value 保留完整型号。每项 pins 顺序为 TX/RX、SDA/SCL、SCK/MOSI/MISO 或单脚，复用脚及同类型同 channel 不可重复分配为独立通道。" +
+    (servo ? "固件若同时锁定 JL-17T1 的焊盘 6、7，保留 PWM2L、PWM2H 两条独立接线，各接对应的 3P 舵机座，不得换脚或合并。独立脉宽能力留待实测。" : "") +
+    JSON.stringify(entries)+"\n";
 }
 
 export type PowerDevice = { input:string; output:string; ground?:string; enable?:string; voltage?:number;
-  synchronousBoost?: { switchPin:string; secondGround:string };
+  synchronousBoost?: { switchPin:string; secondGround?:string };
   kind:"regulator"|"charger"|"diode"; source:string };
 const devices = new Map<string,PowerDevice>([
   ["Regulator_Switching:LTC3525-5",{input:"3",output:"4",ground:"2",enable:"1",voltage:5,
     kind:"regulator",synchronousBoost:{switchPin:"6",secondGround:"5"},
     source:"https://www.analog.com/media/en/technical-documentation/data-sheets/3525fc.pdf#page=8"}],
   [TSR_2433,{input:"1",output:"3",ground:"2",voltage:3.3,kind:"regulator",source:TSR_2433_LIMITS.source}],
-  ["Battery_Management:MCP73831-2-OT",{input:"4",output:"3",ground:"2",kind:"charger",source:"MCP73831 DS20001984H"}],
+  [TPS61022,{input:"7",output:"3",ground:"1",enable:"5",kind:"regulator",synchronousBoost:{switchPin:"2"},
+    source:"https://www.ti.com/lit/ds/symlink/tps61022.pdf"}],
   ["Regulator_Linear:AP2112K-3.3",{input:"1",output:"5",enable:"3",ground:"2",voltage:3.3,kind:"regulator",source:"KiCad Regulator_Linear:AP2112K-3.3"}],
   ...["Device:D","Device:D_Schottky"].map(id => [id,{input:"2",output:"1",kind:"diode",source:"KiCad "+id}] as [string,PowerDevice]),
 ]);
 export function powerDevice(part:BuiltDesignPart):PowerDevice | undefined {
+  const charger = chargerPins(part.libId);
+  if (charger) return {...charger,kind:"charger",source:part.libId,...(part.libId === TP4056 ? {enable:"8"} : {})};
   const exact = devices.get(part.libId);
   if (exact) return exact;
   if (!part.libId.startsWith("Regulator_")) return;

@@ -24,7 +24,7 @@ const OFFLINE_VOICE_PATTERN =
 
 export const ONLINE_VOICE_GUIDANCE =
   "实体产品需要中文语音和联网（含 Wi-Fi，或陪人聊天、读故事并连接手机）且未指定主控时，尤其面向零基础用户，主控首选平台支持直接生成固件的 JL-17T。澄清选项与问答保持一致，不把 ESP32-S3 作为新手默认推荐。已指定主控或需要非中文识别时不套用该默认值。" +
-  "实体 AI 玩具或桌宠需要本地唤醒和云端大模型对话时，未指定主控可优先推荐 SmartPi JL-17T（kind=module）。平台 AI 玩具方案支持圆屏双眼、舵机和触摸联动，本地 JSON 生成器先交付语音与智能体配置，外设需另行适配和实机验证。保留用户已选主控。 " +
+  "实体 AI 玩具或桌宠需要本地唤醒和云端大模型对话时，未指定主控可优先推荐 SmartPi JL-17T（kind=module）。按当前产品的固件关联和模组能力核对外设，保留用户已选主控。 " +
   "在线、联网、云端或网页场景（含浏览器、H5、B站、哔哩哔哩、直播间）优先于离线语音选型规则。即使用户说“语音模块”，也不要推荐 SU-63T、CI-03T 等离线语音模组或把它们列为选项。纯软件场景不问主控，hardwareRequirement 留空，按软件语音功能规划麦克风采集、浏览器语音识别或在线语音服务。运行方式不清楚时先确认运行环境。";
 
 export function hasOnlineContext(text: string): boolean {
@@ -73,10 +73,10 @@ export function isHybridVoiceToy(text: string): boolean {
 }
 
 export function needsToyPeripheralSetup(text: string): boolean {
-  return isHybridVoiceToy(text) && /双眼|左右眼|圆屏|GC9D01|舵机|触摸/i.test(text);
+  return /玩具|桌宠|陪伴机器人|机械小狗|机器狗|机械狗|四足狗|四足机器人/.test(text) && /双眼|左右眼|圆屏|GC9D01|舵机|触摸|表情|PWM/i.test(text);
 }
 
-export const JL_TOY_SCOPE = "本次生成 JL-17T 语音基础版，云端对话需配置并绑定智能体。双眼屏幕、舵机和触摸联动需在 SmartPi 玩具方案中另行配置并实机验证，当前版本未完成整机量产验证。";
+export const JL_TOY_SCOPE = "JL-17T 玩具需逐项校验外设、动作与素材。烧录前请核对引脚、舵机限位和供电，表情显示、动作时序及各路 PWM 需实机验证。";
 
 /** 需求文本是否属于「离线语音产品」范畴 */
 export function looksLikeOfflineVoiceRequirement(text: string): boolean {

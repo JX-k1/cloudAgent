@@ -40,6 +40,7 @@ import {
   type ModuleSupportRow,
 } from "../../software/productjson/supportMatrix";
 import type { RequirementBrief } from "./requirementBrief";
+import { isFirmwareRef } from "../../software/firmwareTemplates/reference";
 import { recommendedChip } from "./targetChip";
 
 export type SoftwareBranchKind = "remote" | "productjson" | "doc";
@@ -145,6 +146,11 @@ export async function resolveSoftwareBranch(input: {
     };
   }
 
+  if (isFirmwareRef(input.brief.pinPlan?.template)) {
+    const selected = modules.find(m => m.name === input.brief.pinPlan!.module);
+    return {branch:"productjson",module:selected ?? null,reason:selected ? "已关联发布的固件模板" : "关联模组不在当前能力库中",
+      forced:true,libError:null,unsupportedModules:[],notice:""};
+  }
   const candidates = [...(input.chipNames ?? []), ...briefChipNames(input.brief)];
   const exact = findModuleByTokens(candidates, modules);
   const matchText = briefTextForModuleMatch(input.brief);

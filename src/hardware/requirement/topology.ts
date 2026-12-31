@@ -1,4 +1,4 @@
-import { dcRails, CHARGER, CHARGE_LIMITS, parseResistance } from "../electricalGraph";
+import { chargerPins, dcRails, CHARGE_LIMITS, parseResistance, TP4056, TPS61022 } from "../electricalGraph";
 import { isGroundNet } from "../designDomain";
 import { isBoardConnector } from "../connectors";
 import { matchesController } from "../interfaceRequirements";
@@ -17,6 +17,19 @@ export type Binding = {
 };
 type Edge = { to:string; ref:string; voltage?:number; ground?:string };
 const at = (p:BuiltDesignPart,n:string) => p.pins.find(x=>x.number===n)?.net;
+
+// SLVSDX7D §6.5 and §8.2.2. The FB reference is 600 mV in PWM mode.
+// Recognize only the 5 V application with a passive two-resistor divider.
+function verified5VBoost(part: BuiltDesignPart, parts: BuiltDesignPart[]) {
+  const fb = at(part,"4"), out = at(part,"3"), gnd = at(part,"1"), vin = at(part,"7");
+  if (part.value !== "TPS61022" || !fb || !out || !gnd || !vin ||
+      ![vin,gnd].includes(at(part,"6") ?? "") || new Set([fb,out,gnd,vin,at(part,"2")]).size !== 5) return false;
+  const divider = parts.filter(p => p !== part && p.pins.some(x => x.net === fb));
+  if (divider.length !== 2 || !divider.every(p => p.libId === "Device:R" && p.pins.length === 2)) return false;
+  const ohms = (net:string) => parseResistance(divider.find(p => p.pins.some(x => x.net === net))?.value ?? "");
+  const upper = ohms(out), lower = ohms(gnd);
+  return !!upper && !!lower && Math.abs(0.6 * (1 + upper / lower) - 5) <= 0.05;
+}
 
 // Fuse/bead/0R nets share a node. Diodes and supported regulators are directed
 // edges. A charging path can terminate at the cell but must never be traversed as
@@ -51,11 +64,16 @@ export function powerGraph(built:BuiltDesign) {
     if (device.synchronousBoost) {
       // SW and VIN must be linked through an inductor, not shorted together.
       const sw = at(part,device.synchronousBoost.switchPin);
-      const otherGround = at(part,device.synchronousBoost.secondGround);
+      const second = device.synchronousBoost.secondGround;
+      const otherGround = second ? at(part,second) : gnd;
       if (!input || !sw || !gnd || !otherGround || !wires(gnd).has(otherGround) ||
           wires(input).has(sw) || !built.parts.some(l => l.libId === "Device:L" && l.pins.length === 2 &&
             l.pins.some(p => wires(input).has(p.net)) && l.pins.some(p => wires(sw).has(p.net)))) {
-        reasons.set(part.ref,"同步升压器输入与 SW 间的电感或双地脚接线未核实");
+        reasons.set(part.ref,"同步升压器输入与 SW 间的电感或接地引脚未核实");
+        continue;
+      }
+      if (part.libId === TPS61022 && !verified5VBoost(part, built.parts)) {
+        reasons.set(part.ref,"TPS61022 的 MODE 接线或 5V 反馈分压未核实");
         continue;
       }
     }
@@ -66,11 +84,15 @@ export function powerGraph(built:BuiltDesign) {
       continue;
     }
     if (device.kind==="charger") {
+      if (part.libId === TP4056 && (part.value !== "TP4056-42-ESOP8" || at(part,"9") !== gnd || at(part,"1") !== gnd)) {
+        reasons.set(part.ref,"TP4056 型号、散热焊盘或 TEMP 接线未核实");
+        continue;
+      }
       chargers.push({part,input,cell:output,ground:gnd!});
       continue;
     }
     const list = edges.get(key(input)) ?? [];
-    list.push({to:key(output),ref:part.ref,voltage:device.voltage,ground:gnd});
+    list.push({to:key(output),ref:part.ref,voltage:part.libId === TPS61022 ? 5 : device.voltage,ground:gnd});
     edges.set(key(input),list);
   }
   function trace(start:string,end:string) {
@@ -192,13 +214,21 @@ export function topologyChecks(ir:RequirementIR,built:BuiltDesign,bindings:Bindi
     }
     const {c,s,cell,trail}=found[0];
     const refs=[s.part.ref,...pathRefs(trail),c.part.ref,cell.part.ref];
-    const prog=c.part.libId===CHARGER && at(c.part,CHARGE_LIMITS.pin);
+    const pins = chargerPins(c.part.libId);
+    const prog = pins && at(c.part,pins.prog);
     const connected=prog && built.parts.filter(p=>p!==c.part && p.pins.some(x=>graph.key(x.net)===graph.key(prog)));
     const resistor=connected && connected.length===1 && connected[0];
     const ohms=resistor && resistor.libId==="Device:R" && resistor.pins.length===2 &&
       resistor.pins.some(x=>graph.key(x.net)===graph.key(c.ground)) && parseResistance(resistor.value);
     if (!ohms || !resistor || !prog || graph.ground(prog) || [s.net,c.input,cell.net].some(n=>graph.key(n)===graph.key(prog))) {
       check(id,"UNKNOWN",refs,"无法核对充电电流设定电阻及回路");
+      continue;
+    }
+    if (c.part.libId === TP4056) {
+      // Do not apply MCP73831's programming law to the TP4056.
+      check(id,"UNKNOWN",[...refs,resistor.ref],"TP4056 充电路径已连接，PROG 电阻 " + ohms + "Ω，须核实充电电流、温度保护和散热");
+      if (r.chargeMa === undefined && ohms >= 1200 && ohms <= 10000)
+        checks[checks.length-1].pendingVerification = "current";
       continue;
     }
     const ma=1000000/ohms;

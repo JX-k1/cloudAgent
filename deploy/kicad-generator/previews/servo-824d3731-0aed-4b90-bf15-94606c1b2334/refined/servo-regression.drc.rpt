@@ -1,0 +1,17 @@
+** Found 5 DRC violations **
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 111.18, 'y': 127.1}: R4 的参考字段
+    @{'x': 111.68, 'y': 126.65}: M4 的参考字段
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 111.68, 'y': 126.65}: M4 的参考字段
+    @{'x': 111.97, 'y': 127.253641}: R4 的 线段, 位于 F.Silkscreen
+[silk_overlap]: Silkscreen clearance; warning
+    @{'x': 111.18, 'y': 127.1}: R4 的参考字段
+    @{'x': 110.68, 'y': 125.27}: M4 的 线段, 位于 F.Silkscreen
+[silk_over_copper]: Silkscreen clipped by solder mask; warning
+    @{'x': 111.68, 'y': 126.65}: M4 的参考字段
+    @{'x': 112.35, 'y': 127.61}: F.Cu 上 R4 的焊盘 1 [SERVO_PWM4_MCU]
+[silk_over_copper]: Silkscreen clipped by solder mask; warning
+    @{'x': 111.68, 'y': 126.65}: M4 的参考字段
+    @{'x': 112.35, 'y': 126.59}: F.Cu 上 R4 的焊盘 2 [SERVO_PWM4]
+** Found 0 unconnected pads **

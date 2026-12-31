@@ -28,6 +28,7 @@ import {
   type CapabilityCatalogContext,
 } from "../../services/capabilityCatalog";
 import { loadChatContext } from "../../services/chatContext";
+import { continueHardware, hardwareFollowUpIntent, offeredHardware } from "../../services/hardwareContinuation";
 import { resolveModelConfigForUser } from "../../../db/modelConfigs";
 import { cacheMessages, invalidateMessages, invalidateConversationList } from "../../../redis";
 import { detectTaskCategory } from "../../../taskDetector";
@@ -181,14 +182,6 @@ export async function handleMessage(
     progress = trackBriefGeneration(convId);
     const conversation = await getConversation(session.userId, convId);
 
-    const { productContext, capabilityCatalog } = await loadChatContext(
-      session.userId, conversation?.product_id ?? null, message,
-    );
-    log.debug(
-      { convId, productId: conversation?.product_id },
-      "会话上下文解析完成"
-    );
-
     // 先取历史（不含本次输入），再立即落库用户消息，
     // 保证任务执行期间切换会话/刷新后仍能看到用户提问。
     const rows = await getMessages(convId);
@@ -232,9 +225,34 @@ export async function handleMessage(
       return;
     }
 
-    // 正在澄清/等待确认的简报优先处理，避免用户补充信息时又被分类成新任务
     signal.throwIfAborted();
     const activeBrief = await getActiveRequirementBrief(convId, session.userId);
+    // 先定位本会话已确认的版本，避免“硬件呢？”被判成新开发需求，或误改后来的草稿。
+    const last = rows.at(-1);
+    const followUp = !attachmentRecords.length && hardwareFollowUpIntent(message, last?.role === "ai" ? last.content : undefined);
+    if (followUp) {
+      const reply = await continueHardware({
+        userId: session.userId, conversationId: convId, productId: conversation?.product_id ?? null,
+        intent: followUp, hasDraft: !!activeBrief, signal,
+      });
+      if (reply) {
+        await addMessage(convId, "ai", reply.text);
+        try {
+          invalidateMessages(session.userId, convId);
+          invalidateConversationList(session.userId);
+        } catch { /* 已保存的硬件状态仍可返回 */ }
+        safeWrite(`data: ${JSON.stringify(reply)}\n\n`);
+        safeWrite("data: [DONE]\n\n");
+        safeEnd();
+        return;
+      }
+    }
+
+    const { productContext, capabilityCatalog, firmwareTemplate, productBrief, confirmedPins, uploadedVersion } = await loadChatContext(
+      session.userId, conversation?.product_id ?? null, message,
+    );
+    log.debug({ convId, productId: conversation?.product_id }, "会话上下文解析完成");
+    // 正在澄清/等待确认的简报优先处理，避免用户补充信息时又被分类成新任务
     const answeringQuestion = !!activeBrief && isBriefQuestion(message);
     if (activeBrief && !answeringQuestion) {
       // 简报更新同样是一次模型调用，先告诉前端处于“更新简报”阶段
@@ -248,6 +266,7 @@ export async function handleMessage(
         input: message,
         history,
         productContext,
+        firmwareTemplate, productBrief, confirmedPins, uploadedVersion,
         chipName: previousChip?.name,
         previous: activeBrief.brief,
         capabilityContext: capabilityCatalog?.text,
@@ -391,7 +410,8 @@ export async function handleMessage(
     // 直接按普通对话回答（附件内容会在下面的流式请求里补给模型）。
     const detection = !answeringQuestion && message.trim()
       ? await detectTaskCategory(message, {
-          previousReply,
+          // 固件后的操作提示含有“原理图/PCB”，不能让旧方案追问规则把“好的”“暂时不要”等判为新任务。
+          previousReply: offeredHardware(previousReply) ? undefined : previousReply,
           model: chatModel, signal,
           onUsage: (usage) => {
             classifyUsage = usage;
@@ -424,6 +444,7 @@ export async function handleMessage(
         input: message,
         history,
         productContext,
+        firmwareTemplate, productBrief, confirmedPins, uploadedVersion,
         capabilityContext: capabilityCatalog?.text,
         onUsage: (usage) => {
           briefUsage = usage;

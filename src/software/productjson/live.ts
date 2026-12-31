@@ -12,6 +12,18 @@ import type { ProductJsonSettings } from "./config";
 import { loadProductJsonLib, type ProductJsonLib } from "./lib";
 import { analyzeVoiceBudget, explainAudioSizeFailure, type VoiceBudget } from "./voiceBudget";
 
+import { verifyDog } from "./mechanicalDog";
+import { verifyPinPlan } from "./pinPlan";
+import { checkEditorActions, verifyVersionVoice } from "./platformVoice";
+
+export function checkJlProduct(doc:any, scene:number, dog?:any, sdkId?:string|number, voiceChat = false) {
+  if (Number(doc?.scene_id)!==scene || Number(doc?.module_id)!==52 || doc?._p_system_!=="jl_ac791n")
+    throw Error("JL-17T 产品场景或模组不匹配，已停止构建");
+  const v = sdkId==null ? doc._ver_list[0] : doc._ver_list.find((x:any)=>String(x.id)===String(sdkId));
+  if (!v) throw Error("回读未找到目标 SDK，已停止训练");
+  if (dog) verifyDog({...doc,_ver_list:[v]}, dog, voiceChat);
+}
+
 export interface LivePhase {
   name: string;
   step: string;
@@ -130,6 +142,14 @@ export async function runProductJsonLive(input: RunLiveInput): Promise<LiveFirmw
   };
 
   const lib: ProductJsonLib = await loadProductJsonLib(settings);
+  const jl = input.doc._p_system_==="jl_ac791n";
+  const scene = input.revision?.spec?.offline===true ? 1 : 2;
+  const dog = input.revision?.spec?.dog;
+  const voiceChat = input.revision?.spec?.jl?.voiceChat;
+  const plan = dog?.pinPlan ?? input.revision?.spec?.pinPlan;
+  if (jl) checkJlProduct(input.doc, scene, dog, undefined, voiceChat);
+  if (plan) verifyPinPlan(input.doc, plan);
+  checkEditorActions(input.doc._ver_list?.[0]);
   const report = lib.validate(input.doc);
   if (!report.ok) {
     const details = report.items.filter((item: any) => item.severity === "error")
@@ -163,6 +183,14 @@ export async function runProductJsonLive(input: RunLiveInput): Promise<LiveFirmw
 
   assertAlive(input.signal);
   const rev = input.revision;
+  if (jl) {
+    const scenes = await client.scenes();
+    if (!scenes.some((x:any)=>Number(x.id)===scene && x.name===(scene===2?"大模型":"纯离线方案")) ||
+        !(await client.modules(scene)).some((x:any)=>Number(x.id)===52 && x.p_system==="jl_ac791n"))
+      throw Error("平台场景字典与 JL-17T 不匹配，已停止导入");
+    if (input.parent && (!rev || rev.stage==="ready"))
+      checkJlProduct(await client.exportProduct(input.parent.productId),scene);
+  }
   async function checkpoint(stage: Revision["stage"]) {
     if (rev) {
       rev.stage = stage;
@@ -195,6 +223,22 @@ export async function runProductJsonLive(input: RunLiveInput): Promise<LiveFirmw
   }
   log(`平台版本：productId=${productId} sdkId=${sdkId}`);
   assertAlive(input.signal);
+  phase("回读", "verify_platform", "核对平台目标版本的唤醒词、灵敏度、唤醒回复、音色、音量、开机播报和动作配置");
+  const remote = await client.exportProduct(productId);
+  assertAlive(input.signal);
+  try {
+    if (jl) checkJlProduct(remote, scene, dog, sdkId, voiceChat);
+    const version = remote?._ver_list?.find((v: any) => String(v.id) === String(sdkId));
+    if (!version) throw Error("回读未找到目标 SDK，已停止训练");
+    if (remote.p_language !== input.doc.p_language || remote._p_system_ !== input.doc._p_system_)
+      throw Error("平台模组或语音语言与生成配置不一致");
+    verifyVersionVoice(input.doc._ver_list[0], version, "平台回读");
+    if (plan) verifyPinPlan({ ...remote, _ver_list: [version] }, plan);
+  } catch (err) {
+    if (jl && (Number(remote?.scene_id) !== scene || /不一致|语音配置/.test(message(err))))
+      await checkpoint("failed");
+    throw err;
+  }
   if (!rev || rev.stage === "created") {
     phase("训练", "train_submit", "正在提交云端训练");
     await checkpoint("submitting");
@@ -300,7 +344,7 @@ export async function runProductJsonLive(input: RunLiveInput): Promise<LiveFirmw
         if (input.doc._p_system_ === "jl_ac791n") {
           phase("校验", "verify", "校验固件包、版本和升级文件");
           try {
-            sha256 = await verifyFirmware(link, settings.base, sdkVersion.version, sdkId, input.doc, input.signal);
+            sha256 = await verifyFirmware(link, settings.base, sdkVersion.version, sdkId, input.doc, input.signal, plan);
           } catch (error) {
             if (/不匹配|不一致|缺失|未找到对应版本|重复文件/.test(message(error))) await checkpoint("failed");
             throw error;

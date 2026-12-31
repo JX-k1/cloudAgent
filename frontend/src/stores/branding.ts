@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { defineStore } from "pinia";
 import { getPlatformConfig, type PlatformConfig } from "@/api/platform";
 import {
@@ -9,10 +9,30 @@ import {
   normalizeHomeStarterIdeas,
   type HomeStarterIdea,
 } from "@/utils/homeStarterIdeas";
+import { readProductInspirations } from "../../../src/productInspirations";
 
 const CACHE_KEY = "platform_branding";
 const DEFAULT_NAME = "Cloud Agent";
 const DEFAULT_VERSION_LABEL = "内测版";
+const DEFAULT_FAVICON = `${import.meta.env.BASE_URL}favicon.svg`;
+
+/** 浏览器页签图标：优先使用管理后台配置的平台 Logo，未配置时回退默认图标。 */
+function syncFavicon(logoUrl: string | null): void {
+  if (typeof document === "undefined") return;
+  let link = document.querySelector<HTMLLinkElement>('link[rel~="icon"]');
+  if (!link) {
+    link = document.createElement("link");
+    link.rel = "icon";
+    document.head.appendChild(link);
+  }
+  if (logoUrl) {
+    link.removeAttribute("type");
+    link.setAttribute("href", logoUrl);
+  } else {
+    link.type = "image/svg+xml";
+    link.setAttribute("href", DEFAULT_FAVICON);
+  }
+}
 
 function readCache(): Partial<PlatformConfig> {
   try {
@@ -33,6 +53,7 @@ function writeCache(config: PlatformConfig): void {
         logoUrl: config.logoUrl,
         scope: config.scope,
         homeStarterIdeas: config.homeStarterIdeas,
+        productInspirations: config.productInspirations,
         conversationHardwareEnabled: config.conversationHardwareEnabled,
       }),
     );
@@ -48,12 +69,15 @@ export const useBrandingStore = defineStore("branding", () => {
   const homeStarterIdeas = ref<HomeStarterIdea[]>(
     normalizeHomeStarterIdeas(cached.homeStarterIdeas),
   );
+  const productInspirations = ref(readProductInspirations(cached.productInspirations));
   /** 对话里是否允许生成硬件（管理后台「运行配置」可关，关掉只跑软件生成） */
   const conversationHardwareEnabled = ref(
     cached.conversationHardwareEnabled !== false,
   );
   const loaded = ref(false);
   let loadingPromise: Promise<void> | null = null;
+
+  watch(logoUrl, (url) => syncFavicon(url || null), { immediate: true });
 
   const initials = computed(() => {
     const chars = Array.from(name.value.trim());
@@ -75,6 +99,7 @@ export const useBrandingStore = defineStore("branding", () => {
         logoUrl.value = config.logoUrl || null;
         scope.value = normalizePlatformScope(config.scope);
         homeStarterIdeas.value = normalizeHomeStarterIdeas(config.homeStarterIdeas);
+        productInspirations.value = readProductInspirations(config.productInspirations);
         conversationHardwareEnabled.value =
           config.conversationHardwareEnabled !== false;
         writeCache({
@@ -83,6 +108,7 @@ export const useBrandingStore = defineStore("branding", () => {
           logoUrl: logoUrl.value,
           scope: scope.value,
           homeStarterIdeas: homeStarterIdeas.value,
+          productInspirations: productInspirations.value,
           conversationHardwareEnabled: conversationHardwareEnabled.value,
         });
       } catch {
@@ -102,6 +128,7 @@ export const useBrandingStore = defineStore("branding", () => {
     logoUrl,
     scope,
     homeStarterIdeas,
+    productInspirations,
     conversationHardwareEnabled,
     loaded,
     initials,

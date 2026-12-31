@@ -1,3 +1,5 @@
+import { defaultToyPngs, resolveToyImages, uploadToyImages } from "../../../software/productjson/toyUpload";
+import { validateDogSlots,dogFaceSlots,sharedToy, usesDogTemplate, toyText } from "../../../software/productjson/mechanicalDog";
 import { addMessage, getConversation, countRunningTasksByUser } from "../../../db";
 import { isConversationHardwareEnabled } from "../../../db/hardwareSettings";
 import { getProduct } from "../../../db/products";
@@ -9,7 +11,7 @@ import { runProductJsonFirmwareFlow } from "../../services/productJsonFlow";
 import { runProductDocFlow } from "../../services/productDocFlow";
 import { findLatestProductJsonArtifact } from "../../../db/softwareArtifacts";
 import { getModuleCapability } from "../../../software/productjson/lib";
-import { validateVoicePreference, type VoicePreference } from "../../../software/productjson/voiceOptions";
+import { normalizedWakeupWords, validateVoicePreference, type VoicePreference } from "../../../software/productjson/voiceOptions";
 import { stripHardwareDeliverables } from "../../../hardware/requirementScope";
 import {
   getRequirementBrief,
@@ -25,6 +27,9 @@ import {
   type ChatContext,
 } from "./shared";
 import { STOP_REASON, type ChatRun } from "../../services/chatRuns";
+import { isFirmwareRef } from "../../../software/firmwareTemplates/reference";
+import { frozenVersion } from "../../../software/firmwareTemplates/registry";
+import { firmwareVoiceErrors } from "../../../software/firmwareTemplates/generate";
 import { runRemoteBrief } from "./remoteBrief";
 
 const log = createChildLogger("chat");
@@ -109,6 +114,11 @@ export async function handleConfirmBrief(
     // 管理后台关闭「对话中的硬件生成」后，确认只跑软件；
     // 老前端仍可能带 mode=hardware，这里直接给出可读提示。
     const hardwareEnabled = isConversationHardwareEnabled();
+    if (req.body?.mode === "hardware" && sharedToy(brief)) {
+      safeWrite("data: "+JSON.stringify({error:"请先完成软件生成，再按固件引脚表开始硬件设计。"})+"\n\ndata: [DONE]\n\n");
+      safeEnd();
+      return;
+    }
     if (!hardwareEnabled && req.body?.mode === "hardware") {
       safeWrite(`data: ${JSON.stringify({
         error: "管理后台已关闭「对话中的硬件生成」，当前只能执行软件任务。",
@@ -212,6 +222,9 @@ export async function handleConfirmBrief(
       );
       return null;
     });
+    if (isFirmwareRef(brief.pinPlan?.template) && (softwareBranch?.branch !== "productjson" || !softwareBranch.module)) {
+      throw Error("关联的固件模板需要产品版本 JSON 生成器，请核对软件生成设置。已停止转交其他执行器。");
+    }
     // 在确定实际执行器后才检查并发。
     const softwareBusy = async (executor: "sf" | "productjson") => {
       safeWrite('data: ' + JSON.stringify({ brief }) + '\n\n');
@@ -294,7 +307,7 @@ export async function handleConfirmBrief(
       if (!rawVoice || typeof rawVoice !== "object") {
         await revertBrief();
         safeWrite(`data: ${JSON.stringify({
-          error: "开始生成固件前，请先选择唤醒词、音色和开机播报。",
+          error: "开始生成固件前，请先确认唤醒词、唤醒灵敏度、唤醒回复、音色、音量和开机播报。",
         })}\n\n`);
         safeWrite("data: [DONE]\n\n");
         safeEnd();
@@ -302,12 +315,48 @@ export async function handleConfirmBrief(
       }
       const candidate: VoicePreference = {
         language: String(rawVoice.language ?? ""),
-        wakeupWord: String(rawVoice.wakeupWord ?? ""),
+        wakeupWord: typeof rawVoice.wakeupWord === "string" ? rawVoice.wakeupWord.trim() : "",
+        wakeupWords: rawVoice.wakeupWords,
+        wakeupSensitive: rawVoice.wakeupSensitive,
+        wakeReplies: rawVoice.wakeReplies,
         speaker: String(rawVoice.speaker ?? ""),
+        volume: rawVoice.volume,
         welcome: String(rawVoice.welcome ?? ""),
       };
       const capability = await getModuleCapability(softwareBranch.module.name);
-      const voiceErrors = validateVoicePreference(softwareBranch.module, capability, candidate, brief.softwareRequirement);
+      const plan = brief.pinPlan;
+      const fromTemplate = plan && isFirmwareRef(plan.template);
+      const voiceErrors: string[] = [];
+      if (candidate.wakeupWords !== undefined && (!Array.isArray(candidate.wakeupWords) ||
+          candidate.wakeupWords.some(word => typeof word !== "string"))) voiceErrors.push("唤醒词应为文本列表");
+      if (candidate.wakeReplies !== undefined && (!Array.isArray(candidate.wakeReplies) ||
+          candidate.wakeReplies.some(reply => typeof reply !== "string"))) voiceErrors.push("唤醒回复应为文本列表");
+      if (!voiceErrors.length && candidate.wakeupWords !== undefined) {
+        // 冻结模板未修改的字段保留原文，避免格式化旧版本时被误判为越权编辑。
+        if (!fromTemplate) candidate.wakeupWords = normalizedWakeupWords(candidate, softwareBranch.module.family === "qytl");
+        candidate.wakeupWord = candidate.wakeupWords[0] ?? "";
+      }
+      if (!voiceErrors.length && candidate.wakeReplies && !fromTemplate) candidate.wakeReplies = candidate.wakeReplies.map(reply => reply.trim());
+      if (!voiceErrors.length && fromTemplate) {
+        candidate.templateCommands = rawVoice.templateCommands;
+        candidate.templateImages = rawVoice.templateImages;
+        try {
+          const template = await frozenVersion(plan.template);
+          voiceErrors.push(...firmwareVoiceErrors(template,plan,softwareBranch.module,capability,candidate));
+        } catch (err) { voiceErrors.push((err as Error).message); }
+      } else if (!voiceErrors.length) voiceErrors.push(...validateVoicePreference(softwareBranch.module, capability, candidate, brief.softwareRequirement));
+      const text = toyText(brief);
+      if (!voiceErrors.length && softwareBranch.module.pSystem==="jl_ac791n" && usesDogTemplate(brief)) {
+        try {
+          const slots=validateDogSlots(rawVoice.toySlots ?? dogFaceSlots(text));
+          candidate.toySlots=slots;
+          const scope={userId:session.userId,briefId,slots};
+          const keys=rawVoice.toyImages ?? await uploadToyImages(scope,await defaultToyPngs(scope.slots),
+            AbortSignal.any([run.signal,AbortSignal.timeout(90000)]));
+          candidate.toyImages=await resolveToyImages(scope,keys);
+        }
+        catch (err) { voiceErrors.push((err as Error).message); }
+      }
       if (voiceErrors.length) {
         await revertBrief();
         safeWrite(`data: ${JSON.stringify({ error: `语音配置有误：${voiceErrors.join("；")}` })}\n\n`);
@@ -341,6 +390,7 @@ export async function handleConfirmBrief(
         end: safeEnd,
         userId: session.userId,
         conversationId: convId,
+        productId: conversation.product_id ?? null,
         briefId,
         brief,
         taskContent,

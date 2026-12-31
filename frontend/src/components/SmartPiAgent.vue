@@ -3,7 +3,7 @@ import { ref, reactive, computed, onMounted, onUnmounted } from "vue";
 import { http, errMsg } from "@/api/client";
 type Provider = "trial" | "jd" | "baidu";
 type Entry = { id: string; name: string; provider: Provider };
-const props = defineProps<{ taskId: string }>();
+const props = defineProps<{ taskId: string; chat?: boolean }>();
 const url = "/software/productjson/" + encodeURIComponent(props.taskId) + "/agent";
 const host = ref<HTMLElement>(),
   dialog = ref<HTMLDialogElement>();
@@ -15,7 +15,7 @@ const draft = ref<{
   preferredVoice: string;
   mcp: boolean;
 }>();
-const methods: Record<Provider, string> = { trial: "京东体验版", baidu: "百度", jd: "京东 JoyInside" };
+const methods: Record<Provider, string> = { trial: "体验版", baidu: "百度", jd: "京东 JoyInside" };
 const provider = ref<Provider>("trial");
 const busy = ref(false),
   error = ref(""),
@@ -45,6 +45,7 @@ const form = reactive({
 let observer: IntersectionObserver | undefined,
   epoch = 0;
 async function load() {
+  error.value = "";
   try {
     const { data } = await http.get(url);
     demo.value = data.demo;
@@ -164,7 +165,41 @@ async function submit() {
 
 <template>
   <div ref="host" class="agent-host">
-    <button v-if="draft" type="button" class="launch" @click="open">配置智能体</button>
+    <button
+      v-if="chat && draft?.enabled"
+      type="button"
+      class="firmware-card"
+      aria-label="配置智能体"
+      aria-haspopup="dialog"
+      @click="open"
+    >
+      <span class="firmware-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+          <rect x="4" y="7" width="16" height="13" rx="4" />
+          <path d="M12 7V3H9M2 12v3m20-3v3M9 12v2m6-2v2" />
+        </svg>
+      </span>
+      <span class="firmware-info">
+        <span class="firmware-title">云端对话</span>
+        <span class="firmware-file">扫码绑定设备</span>
+      </span>
+      <span class="firmware-action">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M3 7h4m4 0h10M3 17h10m4 0h4" />
+          <circle cx="9" cy="7" r="2" />
+          <circle cx="15" cy="17" r="2" />
+        </svg>
+        配置智能体
+      </span>
+    </button>
+    <button v-else-if="!chat && draft" type="button" class="launch" @click="open">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <path d="M3 7h4m4 0h10M3 17h10m4 0h4" />
+        <circle cx="9" cy="7" r="2" />
+        <circle cx="15" cy="17" r="2" />
+      </svg>
+      配置智能体
+    </button>
     <button v-else-if="error" type="button" class="launch" @click="load">重试加载智能体</button>
     <dialog ref="dialog" aria-label="JL-17T 云端智能体" @close="reset">
       <header>
@@ -205,7 +240,7 @@ async function submit() {
             </template>
             <p v-else-if="!secure" role="alert">请通过 HTTPS 或本机地址连接个人账号。</p>
             <template v-else-if="!ticket">
-              <h3>连接个人 SmartPi 账号</h3>
+              <h3>连接个人 SmartPi（智能公元） 账号</h3>
               <p>可选择已有智能体，或在你的账号下创建新角色。登录连接保留 10 分钟，密码不保存。</p>
               <label
                 >SmartPi 手机号<input
@@ -316,6 +351,11 @@ async function submit() {
 .agent-host {
   flex-shrink: 0;
   min-height: 1px;
+  max-width: 100%;
+}
+.firmware-card {
+  text-align: left;
+  cursor: pointer;
 }
 button,
 input,
@@ -324,7 +364,7 @@ textarea {
   font: inherit;
   color: inherit;
 }
-button {
+button:where(:not(.firmware-card)) {
   background: none;
   border: 0;
   padding: 8px 10px;
@@ -341,6 +381,11 @@ button:disabled {
   background: var(--accent-light);
   font-weight: 600;
   white-space: nowrap;
+}
+.launch svg {
+  width: 13px;
+  height: 13px;
+  margin-right: 6px;
 }
 dialog {
   box-sizing: border-box;

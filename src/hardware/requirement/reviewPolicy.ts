@@ -4,6 +4,7 @@ import { getEnabledSpecPartsSync, type SpecPartRow } from "../../db/hardwareSpec
 import type { ReviewMode } from "../../db/hardwareSettings";
 import { findExtraLibraryDirs } from "../kicadLibrary";
 import { getPartLibrary } from "../kicadPartSearch";
+import { hardwarePortName, pinHasPort } from "../portNames";
 import { modelKey, type Inventory } from "./inventory";
 import { requiresPumpSwitch } from "./pump";
 
@@ -65,11 +66,33 @@ function catalogQuestion(issue: string, part: Evidence) {
     Number(count) === Object.keys(part.pins).length ? "" : text);
   for (const signal of rest.match(/[A-Za-z]\w*[±+-]?/g) ?? []) {
     const required = signal.endsWith("±") ? ["+","-"].map(s=>signal.slice(0,-1)+s) : [signal];
-    if (!required.every(s=>names.has(s))) return false;
+    if (!required.every(s=>names.has(s) || (/^P[A-Z]\d+$/i.test(s) && [...names].some(name =>
+      !name.includes("/") && hardwarePortName(name) === hardwarePortName(s))))) return false;
   }
   rest = rest.replace(/[A-Za-z]\w*[±+-]?/g,"")
     .replace(/需补充|请补充|未提供|缺少|未给出|未指定|原文|完整|模组|模块|引脚图|引脚表|引脚定义|引脚|脚位|脚号|编号|半孔|贴装|焊盘|封装|尺寸|天线区|相对|位置|明确|信号|对应关系|对应|具体|无法确认|载板|连线|[及与和等的\/、，。；：\s]/g,"");
   return !rest;
+}
+
+// Only resolve a naming question when the firmware explicitly selects the
+// documented port on this pad. Other questions in the same issue stay blocking.
+function lockedPortNote(issue: string, part: Evidence, source: string) {
+  if (part.model !== "JL-17T1") return;
+  const match = /^(?:需|请)(?:核对|确认)JL-17T1焊盘(\d+)(?:确)?为(P[A-Z]\d+)版本(?:（器件引脚标注为([^）]+)）)?(?:，以匹配([^，。；]+?)(P[A-Z]\d+))?。?$/i.exec(issue.replace(/\s/g, ""));
+  if (!match) return;
+  const [, pad, requested, quoted, role, firmwareName] = match;
+  const label = part.pins[pad];
+  const port = hardwarePortName(requested);
+  if (part.no_connect.includes(pad) || !pinHasPort(label, port) || (quoted && quoted !== label)) return;
+  if (firmwareName && hardwarePortName(firmwareName) !== port) return;
+  const table = source.match(/【固件锁定引脚 [^】]+】JL-17T1[^】]*?【引脚表结束】/g);
+  if (table?.length !== 1) return;
+  const rows = [...table[0].matchAll(/^(.+?) (P[A-Z]\d+) \/ 焊盘 (\d+) \//gm)].filter(row => row[3] === pad);
+  if (rows.length !== 1) return;
+  const [, use, locked] = rows[0];
+  if (hardwarePortName(locked) !== port || (role && role !== use)) return;
+  if (!table[0].includes(`${locked}=${port}`)) return;
+  return `${part.model} 焊盘 ${pad} 按固件锁定表使用 ${locked}（${port}），与器件库 ${label} 对应。`;
 }
 
 // Accept only a name-vs-type question about one pin. Extra clauses, another
@@ -119,8 +142,9 @@ function unratedCellSource(source: string) {
 function unratedChargeSource(source: string) {
   const clauses = source.split(/[。；;\n]/);
   return clauses.some(c => /单节[^，,。；;\n]{0,12}3\.7\s*V/i.test(c)) &&
-    clauses.some(c => /USB/i.test(c) && /充电/.test(c)) &&
-    !clauses.some(c => /充电/.test(c) && /\d+(?:\.\d+)?\s*(?:m\s?A|A\b)/i.test(c)) &&
+    clauses.some(c => /USB|Type[-\s]?C/i.test(c) && /充电/.test(c)) &&
+    // A capacity such as 2000mAh next to “充电管理” is not a charge current.
+    !clauses.some(c => /充电/.test(c) && /\d+(?:\.\d+)?\s*(?:m\s?)?A\b(?!\s*[·⋅]?\s*h\b)/i.test(c)) &&
     !/磷酸铁锂|串联(?:两|二|2|多)?节|多节/.test(source);
 }
 
@@ -147,6 +171,7 @@ function unratedChargeDraft(inv: Inventory, source: string) {
 export const batteryReviewPrompt = (source: string) => !(unratedCellSource(source) || unratedChargeSource(source)) ? "" :
   "单节 3.7V 锂电池由 USB 5V 充电时，未指定具体充电芯片可由选型阶段决定。" +
   "缺少充电电流、截止电压或热设计依据时，unresolved 单列“充电参数待核实”；缺少放电能力或保护方式时单列“电池放电与保护参数待核实”。" +
+  "若已给出部分负载的峰值叠加预算，仅其余同轨负载是否同时达峰未知，保留指定预算并单列“同轨负载峰值同时性待确认”。" +
   "不得用容量或负载峰值推算电芯额定值。已知超限、冲突、缺失路径及其他问题必须另列，不能合并。";
 
 // Accept only isolated missing ratings, including the legacy free-text form.
@@ -157,6 +182,19 @@ function isPendingBatteryRating(issue: string) {
     /^(?:未指定|未说明|缺少)(?:5V线性充电管理电路的具体器件、)?充电电流(?:及充电截止与保护参数)?(?:，无法据此完成充电和热设计验收)?$/.test(text) ||
     /^(?:未给出|未指定|未说明|缺少)(?:单节)?锂电池(?:的)?(?:容量)?(?:及|和)(?:允许|额定)?充电电流(?:[，,](?:充电管理)?(?:电流|充电电流)?设定需确认)?$/.test(text) ||
     /^(?:未指定|未说明|缺少)(?:单节\d+mAh)?锂电池的持续及峰值放电能力、是否自带保护板(?:；系统按约\d+mA峰值取电，存在过放或放电能力不匹配风险)?$/.test(text);
+}
+
+// Coincidence is a separate open question from the stated peak budget. Keep
+// both visible in the draft; never silently add or subtract a load.
+function pendingPeakOverlap(issue: string, inv: Inventory) {
+  const text = issue.replace(/\s/g, "").replace(/。$/, "");
+  const rail = /^(\d+(?:\.\d+)?)V轨峰值是否需在(.+)之外叠加(.+)[，,]以及各峰值同时性待确认$/i.exec(text);
+  if (rail) {
+    const loads = [...rail[2].split(/[与和、]/), rail[3]];
+    if (!loads.every(load => /^(?:舵机|灯带|模组|主控|屏幕)(?:瞬时|峰值)?[≥≤]?\d+(?:\.\d+)?m?A$/i.test(load))) return false;
+  } else if (text !== "同轨负载峰值同时性待确认") return false;
+  return inv.powerDomains.some(p => (p.role === "regulated" || p.role === "output") &&
+    p.peakCurrentMa !== undefined && (!rail || Number(rail[1]) === p.voltage) && /叠加|合计/.test(p.evidence));
 }
 
 // A shared supply and a pump voltage do not establish the motor surge rating.
@@ -242,6 +280,10 @@ export function applyReviewPolicy(inv: Inventory, mode: ReviewMode, evidence: Ev
   const unresolved = inv.unresolved.filter(issue => {
     if (mode === "strict") return true;
     if (batteryDraft && isPendingBatteryRating(issue)) return false;
+    if (batteryDraft && pendingPeakOverlap(issue, inv)) {
+      notes.push("禁止投板。保留原定峰值预算，另核实各分支同时达峰时的总电流与供电能力。" + issue);
+      return false;
+    }
     if (pumpDraft && issue === "水泵与适配器电流待核实") return false;
     if (servoDraft && isPendingServoRating(issue)) return false;
     if (probeDraft && /^(?:土壤湿度)?探头模拟输出电压范围待核实$/.test(issue)) return false;
@@ -251,7 +293,7 @@ export function applyReviewPolicy(inv: Inventory, mode: ReviewMode, evidence: Ev
       return false;
     }
     if (matches.length === 1 && controller?.quantity === 1) {
-      const confirmed = confirmedNoConnect(issue, matches[0], source);
+      const confirmed = lockedPortNote(issue, matches[0], source) ?? confirmedNoConnect(issue, matches[0], source);
       if (confirmed) {
         notes.push(confirmed);
         return false;

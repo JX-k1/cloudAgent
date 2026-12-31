@@ -1,0 +1,165 @@
+{
+  "issues": [
+    {
+      "code": "MISSING_PLANE",
+      "target": "GND",
+      "detail": "未找到已填充的板级地铜区"
+    },
+    {
+      "code": "SINGLE_PIN",
+      "target": "U1.1",
+      "detail": "+3V3 无其他端点，需显式确认 NC"
+    }
+  ],
+  "powerTraces": [],
+  "planes": [],
+  "parity": [],
+  "conflictPads": [],
+  "notes": [
+    {
+      "target": "U1.1",
+      "code": "BYPASS_REVIEW",
+      "detail": "+3V3 未匹配独立去耦，核对是否共用或模组内置"
+    },
+    {
+      "code": "THERMAL_DRILL",
+      "target": "ESP32-WROOM",
+      "detail": "按 JLCPCB 规则调整 12 处散热孔，从 0.2 到 0.3 mm，需复核工艺"
+    },
+    {
+      "code": "COURTYARD_REPAIR",
+      "target": "EA_T123X-I2C",
+      "detail": "已闭合封装外廓线微小缺口，请复核装配间距"
+    },
+    {
+      "target": "U1",
+      "code": "UNVERIFIED_IC",
+      "detail": "缺少独立型号引脚校验，需按实物手册核对"
+    },
+    {
+      "target": "U4",
+      "code": "UNVERIFIED_IC",
+      "detail": "缺少独立型号引脚校验，需按实物手册核对"
+    }
+  ],
+  "bypass": [
+    {
+      "target": "U1.1",
+      "net": "+3V3",
+      "cap": null,
+      "mm": null
+    }
+  ],
+  "edges": [],
+  "layout": {
+    "weight": 0,
+    "reason": "disabled",
+    "selected": "reference",
+    "candidates": [
+      {
+        "name": "reference",
+        "lengthMm": 0,
+        "vias": 0,
+        "narrowMm": 0,
+        "warnings": 2,
+        "cost": 4,
+        "unconnected": 2,
+        "errors": 2,
+        "violations": [],
+        "filled": 0
+      }
+    ]
+  },
+  "drcTypes": [
+    "unconnected_items",
+    "unconnected_items"
+  ],
+  "build": {
+    "kicad": "10.0.8",
+    "traceforge": "1.0.1",
+    "inputSha256": "1c346ec796b36583e1a77da4430e1c2ea1ca36260fbed5597bdd67a524f88e04",
+    "retry": "repack",
+    "refill": "cli"
+  },
+  "version": 1,
+  "status": "blocked",
+  "checks": {
+    "erc_messages": 28,
+    "erc_errors": 28,
+    "erc_warnings": 0,
+    "drc_violations": 2,
+    "drc_errors": 2,
+    "drc_warnings": 2,
+    "unconnected_pads": 2
+  },
+  "score": 47,
+  "dimensions": [
+    {
+      "name": "电气连接",
+      "max": 25,
+      "points": 0,
+      "evidence": "ERC 错误 28，警告 0，引脚诊断 1"
+    },
+    {
+      "name": "供电与回流",
+      "max": 15,
+      "points": 3,
+      "evidence": "供电阻断 1，去耦提示 1，线宽提示 0"
+    },
+    {
+      "name": "网表一致性",
+      "max": 15,
+      "points": 15,
+      "evidence": "KiCad 一致性记录 0，规格差异 0"
+    },
+    {
+      "name": "布局与机械",
+      "max": 15,
+      "points": 15,
+      "evidence": "外框重叠 0，机械与天线提示 0"
+    },
+    {
+      "name": "布线",
+      "max": 10,
+      "points": 0,
+      "evidence": "DRC 错误 2，未接 2"
+    },
+    {
+      "name": "封装与型号",
+      "max": 10,
+      "points": 4,
+      "evidence": "封装库诊断 2，待核型号 2"
+    },
+    {
+      "name": "图纸可读性",
+      "max": 5,
+      "points": 5,
+      "evidence": "2 个分区，标签锚点重合 0，长连线 0"
+    },
+    {
+      "name": "可制造性",
+      "max": 5,
+      "points": 5,
+      "evidence": "丝印或阻焊诊断 0，孔径及孔距诊断 0"
+    }
+  ],
+  "schematic": {
+    "sheets": 1,
+    "groups": 2,
+    "styled": 1,
+    "labels": 0,
+    "overlaps": 0,
+    "longWires": 0
+  },
+  "profiles": [],
+  "unverified": [
+    "U1",
+    "U4"
+  ],
+  "pending": [
+    "供应商封装与物料",
+    "供电切换、载流与温升",
+    "回流路径与电磁兼容",
+    "结构装配与样板实测"
+  ]
+}

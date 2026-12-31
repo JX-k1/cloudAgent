@@ -5,7 +5,7 @@ import { topologyChecks, type Binding } from "./topology";
 import { createHash } from "node:crypto";
 import { isBoardConnector } from "../connectors";
 import { isGroundNet } from "../designDomain";
-import { CHARGER, dcRails, TSR_2433, TSR_2433_LIMITS } from "../electricalGraph";
+import { chargerPins, dcRails, TSR_2433, TSR_2433_LIMITS } from "../electricalGraph";
 import { inferVoltageFromNetName } from "../hardwareDesignRules";
 import { checkInterfaceRequirements } from "../interfaceRequirements";
 import type { BuiltDesign, BuiltDesignPart, DesignJson, DesignPartJson } from "../kicadDesignBuild";
@@ -18,8 +18,23 @@ import { boostStage } from "./capabilities";
 export type { AcceptanceReport } from "../qualityTypes";
 import { inspectRequirement } from "./verify";
 
-export function blockers(report: AcceptanceReport): string[] {
-  return report.checks.filter(c => c.status === "FAIL" || c.status === "UNKNOWN")
+// Only measurements left open by a known circuit can wait for a draft review.
+// Unknown paths, missing wiring and unsupported verdicts always block.
+function blockingChecks(report: AcceptanceReport, draft?: RequirementIR) {
+  const diagnostic = draft?.version === 2 && draft.domain === "low-voltage" &&
+    draft.reviewPolicy?.diagnosticOnly && ["standard","relaxed"].includes(draft.reviewPolicy.mode) &&
+    report.snapshot === snapshotId(draft);
+  return report.checks.filter(c => {
+    if (c.status === "PASS" || c.status === "NOT_APPLICABLE") return false;
+    if (!diagnostic || c.status !== "UNKNOWN") return true;
+    if (c.pendingVerification === "pwmTiming") return !/^interface\.\d+$/.test(c.id);
+    if (c.pendingVerification === "current") return !/^(?:power|topology\.charge)\.\d+$/.test(c.id);
+    return true;
+  });
+}
+
+export function blockers(report: AcceptanceReport, draft?: RequirementIR): string[] {
+  return blockingChecks(report, draft)
     .map(c => [c.status, c.id, ...c.refs, c.detail].join(" "));
 }
 
@@ -27,11 +42,19 @@ export function snapshotId(ir: RequirementIR) {
   return createHash("sha256").update(JSON.stringify(ir)).digest("hex");
 }
 
-export function accepted(report?: AcceptanceReport) {
+function hasRequiredChecks(report?: AcceptanceReport): report is AcceptanceReport {
   return !!report && report.version === 2 && !!report.snapshot && Array.isArray(report.checks) &&
     report.checks.some(c => c.id === "review" && c.status === "PASS") &&
-    report.checks.some(c => c.id === "power.0" && c.status === "PASS") &&
-    report.checks.every(c => c.status === "PASS" || c.status === "NOT_APPLICABLE");
+    report.checks.some(c => c.id === "power.0" && c.status === "PASS");
+}
+
+export function accepted(report?: AcceptanceReport) {
+  return hasRequiredChecks(report) && blockingChecks(report).length === 0;
+}
+
+export function readyForReview(report: AcceptanceReport | undefined, ir: RequirementIR) {
+  return hasRequiredChecks(report) && report.snapshot === snapshotId(ir) &&
+    blockingChecks(report, ir).length === 0;
 }
 
 // Only generated BOMs can acquire an input specification. A two-pin battery port
@@ -40,9 +63,11 @@ export function labelBatteryPort(ir: RequirementIR, design: DesignJson, built: B
   const cells = ir.inventory?.powerDomains.filter(p => p.role === "battery");
   if (cells?.length !== 1 || cells[0].voltage === null || !Array.isArray(design.parts) ||
       built.errors.length || built.substitutions.length) return design;
-  const chargers = built.parts.filter(c => c.libId === CHARGER);
-  const cell = chargers[0]?.pins.find(x => x.number === "3")?.net;
-  if (chargers.length !== 1 || !cell || isGroundNet(cell)) return design;
+  const chargers = built.parts.filter(c => chargerPins(c.libId));
+  if (chargers.length !== 1) return design;
+  const output = chargerPins(chargers[0].libId)!.output;
+  const cell = chargers[0].pins.find(x => x.number === output)?.net;
+  if (!cell || isGroundNet(cell)) return design;
   const nets = dcRails(built.parts, true)(cell);
   if ([...nets].some(n => isGroundNet(n) || inferVoltageFromNetName(n) !== null)) return design;
   const protection = protectedCell(built);
@@ -61,7 +86,7 @@ function powerChecks(inv: Inventory, built: BuiltDesign, bindings:Binding[], pro
   const rails = dcRails(built.parts, true);
   const claimed = new Set<string>();
   const batteryPins = built.parts.filter(c => c.libId.startsWith("Battery_Management:"))
-    .flatMap(c => c.pins.filter(pin => (c.libId === CHARGER && pin.number === "3") ||
+    .flatMap(c => c.pins.filter(pin => pin.number === chargerPins(c.libId)?.output ||
       ["BAT","VBAT","BAT+"].includes(pin.name.toUpperCase())));
   const usbSupply = (libId:string, number:string, name:string) =>
     libId.startsWith("Connector:USB") && (name.toUpperCase() === "VBUS" ||
@@ -70,6 +95,8 @@ function powerChecks(inv: Inventory, built: BuiltDesign, bindings:Binding[], pro
     const id = "power." + i;
     const source = p.role === "battery" ? "battery" : p.role === "input" ? p.source ?? inv.input : undefined;
     const label = (source ?? p.role) + " " + (p.voltage === null ? "电源" : p.voltage + "V");
+    const current = [p.minCurrentMa && `连续 ${p.minCurrentMa}mA`, p.peakCurrentMa && `峰值 ${p.peakCurrentMa}mA`]
+      .filter(Boolean).join("、");
     const ac = source === "ac_mains";
     // Servo headers are external power ports too, even though Motor:Motor_Servo
     // is not a Connector_* library symbol. They must count as rail endpoints
@@ -114,13 +141,14 @@ function powerChecks(inv: Inventory, built: BuiltDesign, bindings:Binding[], pro
         if (!/^TSR[ _-]?1-2433$/i.test(found.c.value) ||
             found.c.footprint !== "Converter_DCDC:Converter_DCDC_TRACO_TSR-1_THT" || vin == null)
           return {id, refs, status:"UNKNOWN", detail:label + " 请核实 TSR 1-2433 型号、封装与输入电压"};
-        const ok = vin >= minV && vin <= maxV && (p.minCurrentMa ?? 0) <= maxMa;
+        const ok = vin >= minV && vin <= maxV && Math.max(p.minCurrentMa ?? 0, p.peakCurrentMa ?? 0) <= maxMa;
         return {id, refs, status:ok ? "PASS" : "FAIL", detail:
-          label + " 输入 " + vin + "V，要求 " + (p.minCurrentMa ?? "未指定") + "mA，TSR 1-2433 输入 " +
+          label + " 输入 " + vin + "V，要求 " + (current || "未指定电流") + "，TSR 1-2433 输入 " +
           minV + "–" + maxV + "V，额定 " + maxMa + "mA。需实测启动压降和温升。" + source};
       }
-      return {id, refs:[found.c.ref, ...found.loads.map(c=>c.ref)], status:p.minCurrentMa ? "UNKNOWN" : "PASS",
-        detail:label + " " + found.net + (p.minCurrentMa ? " 额定输出电流待核实" : " 已连接到负载供电脚")};
+      return {id, refs:[found.c.ref, ...found.loads.map(c=>c.ref)], status:current ? "UNKNOWN" : "PASS",
+        ...(current ? {pendingVerification:"current" as const} : {}),
+        detail:label + " " + found.net + (current ? " 额定输出电流待核实，要求" + current : " 已连接到负载供电脚")};
     }
     const candidates = endpoints.flatMap(c => c.pins.flatMap(pin => {
       const net = pin.net;
@@ -173,7 +201,7 @@ function powerChecks(inv: Inventory, built: BuiltDesign, bindings:Binding[], pro
     bindings.push({part:hit.c,net:hit.net,voltage:p.voltage,source:source ?? "output",
       protectedReturn: source === "battery" && protection?.port === hit.c ? protection.systemGround : undefined});
     const missing = ac && p.voltage !== null && !hit.marked.length ? "缺少市电输入标称电压证据"
-      : p.minCurrentMa !== undefined ? "输出电流能力 " + p.minCurrentMa + "mA 无额定参数证据"
+      : current ? "输出电流能力 " + current + " 无额定参数证据"
       : p.role === "output" && !hit.driven ? "缺少输出驱动证据" : "";
     return {id, refs:[hit.c.ref], status: missing ? "UNKNOWN" : "PASS",
       detail: [label, hit.net, missing].filter(Boolean).join(" ")};
@@ -214,7 +242,7 @@ export function evaluateAcceptance(ir: RequirementIR, built: BuiltDesign): Accep
     checks.push({id:"battery.protection",status:protection ? "PASS" : "FAIL",
       refs:protection?.refs ?? built.parts.filter(p=>p.libId===DW).map(p=>p.ref),
       detail:protection ? "已核对低侧保护回路和系统回流路径" :
-        "未验证电池保护回路，请检查 DW01A 与 DMG9926UDM、采样电阻、共漏端及电芯负极隔离"});
+        "未验证电池保护回路，请检查 DW01A、保护 MOSFET、采样电阻、共漏端及电芯负极隔离"});
   }
   if (ir.noIndicators) {
     const leds=built.parts.filter(p=>/^(?:Device:LED(?:_|$)|LED:|Display_Character:LED)/i.test(p.libId));

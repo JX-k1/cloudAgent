@@ -1,12 +1,29 @@
 import { getProduct } from "../../db/products";
+import { getConfirmedProductPinPlan } from "../../db/requirementBriefs";
+import { snapshotFirmwareTemplate } from "./briefPins";
+import { isFirmwareRef } from "../../software/firmwareTemplates/reference";
+import { frozenVersion } from "../../software/firmwareTemplates/registry";
+import type { FirmwareVersionRow } from "../../software/firmwareTemplates/types";
+import { dogTemplate, deskDogWiringText, pinPlanText, type ProductPinPlan } from "../../software/productjson/pinPlan";
 import { buildCapabilityCatalog, type CapabilityCatalogContext } from "./capabilityCatalog";
 
 export async function loadChatContext(userId: number, productId: number | null, message: string) {
   let productContext: string | undefined;
+  let productBrief: string | undefined;
+  let confirmedPins: ProductPinPlan | undefined;
+  let firmwareTemplate: ProductPinPlan["template"] = null;
+  let uploadedVersion: FirmwareVersionRow | undefined;
   if (productId) {
     const product = await getProduct(userId, productId);
     if (product) {
       const brief = (product.brief || "").slice(0, 2000);
+      productBrief = brief;
+      confirmedPins = await getConfirmedProductPinPlan(productId, userId);
+      firmwareTemplate = snapshotFirmwareTemplate(product);
+      if (isFirmwareRef(firmwareTemplate)) {
+        const {doc, images, hasPublished, ...metadata} = await frozenVersion(firmwareTemplate);
+        uploadedVersion = metadata;
+      }
       // 带上产品范围：需求简报据此决定 hardwareRequirement 写不写、写多细，
       // 只软件的产品不该产出硬件需求，硬件产品也不该把固件/网页写进板级需求。
       const scopeLabel =
@@ -17,6 +34,9 @@ export async function loadChatContext(userId: number, productId: number | null, 
         "[产品项目上下文]",
         `产品名称：${product.name}`,
         `产品范围：${scopeLabel}`,
+        uploadedVersion ? `固件模板：${uploadedVersion.name} v${uploadedVersion.version}（${uploadedVersion.summary.module}）` : "",
+        confirmedPins ? `当前产品已确认的接线（优先于初始描述）\n${pinPlanText(confirmedPins)}` :
+          firmwareTemplate === dogTemplate ? `固件模板默认接线（产品改线优先）：${deskDogWiringText}` : "",
         product.reference_mode === "kicad_project"
           ? "参考模式：本地 KiCad 参考工程"
           : "",
@@ -42,5 +62,5 @@ export async function loadChatContext(userId: number, productId: number | null, 
     // 能力目录失败不阻塞对话
   }
 
-  return { productContext, capabilityCatalog };
+  return { productContext, capabilityCatalog, firmwareTemplate, productBrief, confirmedPins, uploadedVersion };
 }

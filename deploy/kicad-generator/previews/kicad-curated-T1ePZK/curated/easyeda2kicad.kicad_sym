@@ -1,0 +1,18 @@
+(kicad_symbol_lib (version 20251024) (generator "kicad_symbol_editor")
+  (symbol "C2040"
+    (property "Reference" "U")
+    (property "Value" "SHT30-DIS")
+    (property "Description" "Digital humidity and temperature sensor, I2C")
+    (property "ki_keywords" "sensor humidity temperature")
+    (property "Footprint" "easyeda2kicad:SHT30-DIS")
+    (property "LCSC Part" "C2040")
+    (symbol "C2040_0_1"
+      (pin bidirectional line (at 0 0 0) (length 2.54)
+        (name "SDA" (effects (font (size 1.27 1.27))))
+        (number "1" (effects (font (size 1.27 1.27)))))
+      (pin power_in line (at 0 0 0) (length 2.54)
+        (name "VDD" (effects (font (size 1.27 1.27))))
+        (number "2" (effects (font (size 1.27 1.27)))))
+    )
+  )
+)

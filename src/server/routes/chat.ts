@@ -4,12 +4,12 @@ import { ChatRun } from "../services/chatRuns";
 import { stopChat } from "../services/stopChat";
 import { isStopIntent } from "../services/stopIntent";
 import { openChatStream } from "./chat/shared";
-import { Router } from "express";
+import { Router, raw, json } from "express";
 import type { ChatAgent } from "../../agent";
 import type { AppConfig } from "../../types";
 import type { Session } from "../middleware";
 import { handleMessage } from "./chat/message";
-import { handleVoiceOptions, handleCancelBrief } from "./chat/briefActions";
+import { handleToyUpload, handleVoiceOptions, handleCancelBrief } from "./chat/briefActions";
 import { handleConfirmBrief } from "./chat/confirmBrief";
 
 export function createChatRouter(
@@ -17,6 +17,22 @@ export function createChatRouter(
   getChatConfig: () => AppConfig
 ) {
   const router = Router();
+  const parseImages = json({limit:"12mb",inflate:false});
+  router.post("/", (req,res,next) => {
+    if (req.headers["x-firmware-images"] !== "1") return next();
+    parseImages(req,res,(err) => {
+      if (err) return next(err);
+      if (!["confirm","retry"].includes(req.body?.action) || !req.body?.voice?.templateImages)
+        return res.status(400).json({error:"仅固件模板确认请求支持提交替换图片"});
+      next();
+    });
+  });
+
+  router.post("/toy-images/:briefId",raw({type:"multipart/form-data",limit:"6mb",inflate:false}),async(req,res)=>{
+    const session=(req as typeof req & {_session?: Session})._session;
+    if(!session) return res.status(401).json({error:"未登录"});
+    return handleToyUpload({req,res,session});
+  });
 
   router.post("/", async (req, res) => {
     const session = (req as typeof req & { _session?: Session })._session;

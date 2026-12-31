@@ -303,7 +303,9 @@ function isPowerNet(net: string): boolean {
   const key = String(net ?? "").toLowerCase().replace(/[^a-z]/g, "");
   return key.includes("gnd") || key === "pe" || key.endsWith("pe");
 }
-const MAX_PARTS = 48;
+// Selection is capped at 48. Reserve space when rebuilding a netlist for
+// the two sense resistors and bypass capacitor of a repaired cell protector.
+export const MAX_BUILT_PARTS = 48 + 3;
 
 /** 局部降级只处理小器件：大芯片（MCU/模块）引脚定义可能完全不同，替换风险太高 */
 const SALVAGE_MAX_PINS = 8;
@@ -927,8 +929,8 @@ export function buildDesignYaml(
   const seenRefs = new Set<string>();
 
   if (!rawParts.length) errors.push("parts 为空：至少需要一个器件");
-  if (rawParts.length > MAX_PARTS) {
-    errors.push(`器件 ${rawParts.length} 个，超过上限 ${MAX_PARTS}`);
+  if (rawParts.length > MAX_BUILT_PARTS) {
+    errors.push(`器件 ${rawParts.length} 个，超过上限 ${MAX_BUILT_PARTS}`);
   }
 
   for (const raw of rawParts as DesignPartJson[]) {

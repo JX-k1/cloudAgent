@@ -1,6 +1,7 @@
 import { randomUUID } from "crypto";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { getPool } from "./connection";
+import { checkPinPlan, type ProductPinPlan } from "../software/productjson/pinPlan";
 import {
   normalizeBrief,
   type RequirementBrief,
@@ -82,26 +83,23 @@ export interface AdminRequirementBriefStats {
 }
 
 const BRIEF_COLUMNS = `b.id, b.conversation_id, b.product_id, b.user_id, b.message_id,
-  b.status, b.version, b.summary, b.hardware_requirement, b.software_requirement, b.voice_mode, b.pwm_brightness_memory, b.goals_json, b.constraints_json,
+  b.status, b.version, b.summary, b.hardware_requirement, b.software_requirement, b.voice_mode, b.pwm_brightness_memory,
+  b.pin_plan_json, b.goals_json, b.constraints_json,
   b.assumptions_json, b.questions_json, b.plan_json, b.deliverables_json,
   b.acceptance_json, b.recommendations_json, b.gaps_json, b.task_name,
   b.task_description, b.user_message, b.confirmed_at, b.task_id,
   b.execution_status, b.created_at, b.updated_at`;
 
 function parseJsonArray(value: unknown): string[] {
-  try {
-    const parsed = JSON.parse(String(value || "[]"));
-    return Array.isArray(parsed)
-      ? parsed.map((item) => String(item)).filter(Boolean)
-      : [];
-  } catch {
-    return [];
-  }
+  const parsed = parseJson(value);
+  return Array.isArray(parsed) ? parsed.map((item) => String(item)).filter(Boolean) : [];
 }
 
 function parseJson(value: unknown): unknown {
+  // mysql2 默认将 JSON 列解析为对象，旧表的 LONGTEXT 列仍为字符串。
+  if (typeof value !== "string") return value ?? null;
   try {
-    return JSON.parse(String(value || "null"));
+    return JSON.parse(value);
   } catch {
     return null;
   }
@@ -123,6 +121,7 @@ function rowToRecord(row: RowDataPacket): RequirementBriefRecord {
     softwareRequirement: row.software_requirement,
     voiceMode: row.voice_mode,
     pwmBrightnessMemory: row.pwm_brightness_memory,
+    pinPlan: parseJson(row.pin_plan_json) ?? undefined,
     goals: parseJsonArray(row.goals_json),
     constraints: parseJsonArray(row.constraints_json),
     assumptions: parseJsonArray(row.assumptions_json),
@@ -178,10 +177,11 @@ export async function createRequirementBrief(
   await getPool().execute(
     `INSERT INTO requirement_briefs
       (id, conversation_id, product_id, user_id, message_id, status, version,
-       summary, hardware_requirement, software_requirement, voice_mode, pwm_brightness_memory, goals_json, constraints_json, assumptions_json, questions_json,
+       summary, hardware_requirement, software_requirement, voice_mode, pwm_brightness_memory, pin_plan_json,
+       goals_json, constraints_json, assumptions_json, questions_json,
        plan_json, deliverables_json, acceptance_json, recommendations_json, gaps_json,
        task_name, task_description, user_message, confirmed_at)
-     VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       brief.id,
       input.conversationId,
@@ -194,6 +194,7 @@ export async function createRequirementBrief(
       brief.softwareRequirement ?? "",
       brief.voiceMode ?? null,
       brief.pwmBrightnessMemory ?? null,
+      brief.pinPlan == null ? null : JSON.stringify(brief.pinPlan),
       JSON.stringify(brief.goals),
       JSON.stringify(brief.constraints),
       JSON.stringify(brief.assumptions),
@@ -239,7 +240,8 @@ export async function updateRequirementBrief(
   await getPool().execute(
     `UPDATE requirement_briefs SET
        status = ?, version = ?, summary = ?, hardware_requirement = ?,
-       software_requirement = ?, voice_mode = ?, pwm_brightness_memory = ?, goals_json = ?, constraints_json = ?,
+       software_requirement = ?, voice_mode = ?, pwm_brightness_memory = ?, pin_plan_json = ?,
+       goals_json = ?, constraints_json = ?,
        assumptions_json = ?, questions_json = ?, plan_json = ?, deliverables_json = ?,
        acceptance_json = ?, recommendations_json = ?, gaps_json = ?, task_name = ?,
        task_description = ?, user_message = ?, confirmed_at = ?
@@ -252,6 +254,7 @@ export async function updateRequirementBrief(
       brief.softwareRequirement ?? "",
       brief.voiceMode ?? null,
       brief.pwmBrightnessMemory ?? null,
+      brief.pinPlan == null ? null : JSON.stringify(brief.pinPlan),
       JSON.stringify(brief.goals),
       JSON.stringify(brief.constraints),
       JSON.stringify(brief.assumptions),
@@ -287,16 +290,32 @@ export async function getRequirementBrief(
   return row ? rowToRecord(row) : null;
 }
 
-export async function getBriefRecovery(conversationId: number, userId: number) {
-  const [rows] = await getPool().execute(
-    "SELECT b.id, b.status, b.execution_status, h.id AS project_id " +
-    "FROM requirement_briefs b LEFT JOIN hardware_projects h ON h.source_brief_id = b.id AND h.user_id = b.user_id " +
-    "WHERE b.conversation_id = ? AND b.user_id = ? ORDER BY b.created_at DESC, h.id DESC LIMIT 1",
+/** 失败重试只看最新简报。硬件接续按最后确认的版本定位，不能把后来未确认的改动当作已生成的固件。 */
+export async function getConversationBriefState(conversationId: number, userId: number) {
+  const [rows] = await getPool().execute<RowDataPacket[]>(
+    `SELECT b.id, b.product_id, b.task_id, b.execution_status, h.id AS project_id,
+            b.id = (SELECT r.id FROM requirement_briefs r
+                     WHERE r.conversation_id = b.conversation_id AND r.user_id = b.user_id
+                     ORDER BY r.created_at DESC, r.message_id DESC, r.id DESC LIMIT 1) AS is_latest
+       FROM requirement_briefs b
+       LEFT JOIN hardware_projects h ON h.source_brief_id = b.id AND h.user_id = b.user_id
+      WHERE b.conversation_id = ? AND b.user_id = ? AND b.status = 'confirmed'
+      ORDER BY b.confirmed_at DESC, b.created_at DESC, b.message_id DESC, b.id DESC, h.id DESC LIMIT 1`,
     [conversationId, userId],
   );
-  const row = (rows as Array<{ id: string; status: string; execution_status: string; project_id: number | null }>)[0];
-  if (row?.status !== "confirmed" || !["failed", "timeout"].includes(row.execution_status)) return null;
-  return { id: row.id, status: row.execution_status, projectId: row.project_id };
+  const row = rows[0];
+  if (!row) return { confirmed: null, recovery: null };
+  const confirmed = {
+    id: String(row.id),
+    productId: row.product_id as number | null,
+    taskId: row.task_id as string | null,
+    executionStatus: row.execution_status as string | null,
+    projectId: row.project_id as number | null,
+  };
+  const recovery = row.is_latest && ["failed", "timeout"].includes(row.execution_status)
+    ? { id: confirmed.id, status: String(row.execution_status), projectId: confirmed.projectId }
+    : null;
+  return { recovery, confirmed };
 }
 
 export async function getActiveRequirementBrief(
@@ -330,6 +349,17 @@ export async function getRequirementBriefByTaskId(
   )) as any;
   const row = (rows as RowDataPacket[])[0];
   return row ? rowToRecord(row) : null;
+}
+
+/** 产品版本以最近一次确认的简报为准。草稿、已取消的简报和其他用户的记录不能覆盖接线。 */
+export async function getConfirmedProductPinPlan(productId: number, userId: number) {
+  const [rows] = await getPool().execute<RowDataPacket[]>(
+    `SELECT pin_plan_json FROM requirement_briefs
+      WHERE product_id = ? AND user_id = ? AND status = 'confirmed' AND pin_plan_json IS NOT NULL
+      ORDER BY confirmed_at DESC, created_at DESC, id DESC LIMIT 1`, [productId, userId],
+  );
+  if (!rows[0]) return undefined;
+  return checkPinPlan(parseJson(rows[0].pin_plan_json) as ProductPinPlan);
 }
 
 export async function getLatestRequirementBriefByProduct(
@@ -663,10 +693,11 @@ export async function backfillRequirementBriefsFromMessages(): Promise<number> {
       await getPool().execute(
         `INSERT INTO requirement_briefs
           (id, conversation_id, product_id, user_id, message_id, status, version,
-           summary, hardware_requirement, software_requirement, voice_mode, pwm_brightness_memory, goals_json, constraints_json, assumptions_json, questions_json,
-           plan_json, deliverables_json, acceptance_json, task_name, task_description,
+           summary, hardware_requirement, software_requirement, voice_mode, pwm_brightness_memory, pin_plan_json,
+           goals_json, constraints_json, assumptions_json, questions_json,
+           plan_json, deliverables_json, acceptance_json, recommendations_json, gaps_json, task_name, task_description,
            user_message, confirmed_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           brief.id,
           Number(row.conversation_id),
@@ -679,6 +710,7 @@ export async function backfillRequirementBriefsFromMessages(): Promise<number> {
           brief.softwareRequirement ?? "",
           brief.voiceMode ?? null,
           brief.pwmBrightnessMemory ?? null,
+          brief.pinPlan == null ? null : JSON.stringify(brief.pinPlan),
           JSON.stringify(brief.goals),
           JSON.stringify(brief.constraints),
           JSON.stringify(brief.assumptions),
@@ -686,6 +718,8 @@ export async function backfillRequirementBriefsFromMessages(): Promise<number> {
           JSON.stringify(brief.plan),
           JSON.stringify(brief.deliverables),
           JSON.stringify(brief.acceptance),
+          JSON.stringify(brief.recommendations || []),
+          JSON.stringify(brief.gaps || []),
           brief.taskName,
           brief.taskDescription,
           brief.userMessage,

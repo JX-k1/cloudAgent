@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { needsFirmwarePins } from "@/utils/firmwarePins";
 import { computed, ref, watch } from "vue";
 import type { BriefHardwareState } from "@/utils/hardwareJob";
 import type {
@@ -47,6 +48,7 @@ const voiceModeLabel = computed(() => {
   return "";
 });
 
+const firmwareFirst = computed(() => needsFirmwarePins(props.brief));
 const isCancelled = computed(() => props.brief.status === "cancelled");
 
 const feasibility = computed(() => props.brief.feasibility);
@@ -225,6 +227,20 @@ function recommendationKindLabel(kind: string): string {
         </ul>
       </section>
     </div>
+
+    <details v-if="brief.pinPlan?.pins.length" class="brief-pins">
+      <summary>产品接线表 · {{ brief.pinPlan.module }} · {{ brief.pinPlan.pins.length }} 个信号</summary>
+      <p>{{ brief.pinPlan.template ? '基于关联的固件模板' : '按当前产品需求分配' }}。平台编号仅用于配置，接线请核对模组焊盘。</p>
+      <div class="brief-pins-scroll">
+        <table>
+          <thead><tr><th>用途</th><th>端口</th><th>焊盘</th><th>功能</th><th>频率</th></tr></thead>
+          <tbody><tr v-for="pin in brief.pinPlan.pins" :key="pin.id">
+            <td>{{ pin.label }}</td><td>{{ pin.port || `平台 ${pin.pin}` }}</td><td>{{ pin.pad || '待核对' }}</td><td>{{ pin.fn }}</td>
+            <td>{{ pin.frequency ? `${pin.frequency} Hz` : '—' }}</td>
+          </tr></tbody>
+        </table>
+      </div>
+    </details>
 
     <template v-if="brief.status === 'clarifying' && questions.length">
       <div class="brief-wizard">
@@ -420,7 +436,7 @@ function recommendationKindLabel(kind: string): string {
               确认后会直接在对话中生成硬件设计，不创建软件任务。
             </span>
             <span v-else-if="hasHardware" class="brief-hint">
-              软件和硬件可分别启动，先做哪一项都可以。
+              {{ firmwareFirst ? "请先生成软件，硬件设计将沿用固件引脚表。" : "软件和硬件可分别启动，先做哪一项都可以。" }}
             </span>
             <span v-else class="brief-hint">
               确认后才会开始执行，不会自动创建任务。
@@ -440,7 +456,7 @@ function recommendationKindLabel(kind: string): string {
               已确认硬件设计，请查看下方硬件卡片。
             </span>
             <span v-else-if="hasHardware" class="brief-hint">
-              软件部分已提交执行，可继续在对话中推进硬件设计。
+              {{ firmwareFirst ? "软件任务完成后，可按固件引脚表开始硬件设计。" : "软件部分已提交执行，可继续在对话中推进硬件设计。" }}
             </span>
             <span v-else class="brief-hint">已按这份计划开始执行。</span>
           </template>
@@ -476,7 +492,7 @@ function recommendationKindLabel(kind: string): string {
             {{ hasHardware ? "开始软件开发" : hardwareSuppressed ? "确认并开始（仅软件）" : "确认并开始" }}
           </button>
           <button
-            v-if="hasHardware"
+            v-if="hasHardware && !firmwareFirst"
             class="brief-btn brief-btn-primary"
             type="button"
             :disabled="busy || hardwareBusy"
@@ -678,6 +694,12 @@ function recommendationKindLabel(kind: string): string {
   font-size: 11.5px;
 }
 
+.brief-pins { padding: 12px 22px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.brief-pins summary { cursor: pointer; font-weight: 600; }
+.brief-pins p { color: var(--text-muted); margin: 10px 0; }
+.brief-pins-scroll { overflow-x: auto; }
+.brief-pins table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap; }
+.brief-pins th, .brief-pins td { border-bottom: 1px solid var(--border); padding: 5px 10px 5px 0; }
 .brief-capabilities {
   display: flex;
   flex-direction: column;

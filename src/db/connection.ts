@@ -1,5 +1,6 @@
 import mysql from "mysql2/promise";
 import type { MySQLConfig } from "../types";
+import { firmwareTemplateSchema } from "./firmwareTemplateSchema";
 
 let _pool: mysql.Pool | null = null;
 
@@ -249,6 +250,7 @@ const MIGRATIONS = [
     scope_can TEXT NULL COMMENT '首页能做什么，一行一条',
     scope_cannot TEXT NULL COMMENT '首页不能做什么，一行一条',
     home_starter_ideas JSON NULL COMMENT '首页「试试」快捷灵感，[{label,prompt}]；NULL=内置默认',
+    product_inspirations JSON NULL COMMENT '首页产品灵感卡片，NULL=内置默认，空数组=隐藏',
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   // 首页板块设置功能已下线，清理历史字段（新库建表时不再包含）
@@ -259,6 +261,7 @@ const MIGRATIONS = [
   `ALTER TABLE platform_settings ADD COLUMN scope_can TEXT NULL COMMENT '首页能做什么，一行一条' AFTER scope_intro`,
   `ALTER TABLE platform_settings ADD COLUMN scope_cannot TEXT NULL COMMENT '首页不能做什么，一行一条' AFTER scope_can`,
   `ALTER TABLE platform_settings ADD COLUMN home_starter_ideas JSON NULL COMMENT '首页「试试」快捷灵感，[{label,prompt}]；NULL=内置默认' AFTER scope_cannot`,
+  `ALTER TABLE platform_settings ADD COLUMN product_inspirations JSON NULL COMMENT '首页产品灵感卡片，NULL=内置默认，空数组=隐藏' AFTER home_starter_ideas`,
   `CREATE TABLE IF NOT EXISTS sms_settings (
     id TINYINT NOT NULL PRIMARY KEY,
     enabled TINYINT(1) NOT NULL DEFAULT 1,
@@ -477,6 +480,7 @@ const MIGRATIONS = [
     software_requirement TEXT NULL,
     voice_mode VARCHAR(16) NULL,
     pwm_brightness_memory VARCHAR(16) NULL,
+    pin_plan_json JSON NULL,
     goals_json LONGTEXT NULL,
     constraints_json LONGTEXT NULL,
     assumptions_json LONGTEXT NULL,
@@ -560,6 +564,7 @@ const MIGRATIONS = [
     INDEX idx_tool_audits_tool (tool_name, created_at),
     INDEX idx_tool_audits_user (user_id, created_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `ALTER TABLE firmware_templates ADD COLUMN deleted_at DATETIME NULL AFTER published_version`,
   `ALTER TABLE requirement_briefs ADD COLUMN task_id VARCHAR(100) NULL AFTER confirmed_at`,
   `ALTER TABLE requirement_briefs ADD COLUMN execution_status VARCHAR(30) NULL AFTER task_id`,
   `ALTER TABLE requirement_briefs ADD COLUMN recommendations_json LONGTEXT NULL AFTER execution_status`,
@@ -568,6 +573,7 @@ const MIGRATIONS = [
   `ALTER TABLE requirement_briefs ADD COLUMN software_requirement TEXT NULL AFTER hardware_requirement`,
   `ALTER TABLE requirement_briefs ADD COLUMN pwm_brightness_memory VARCHAR(16) NULL AFTER software_requirement`,
   `ALTER TABLE requirement_briefs ADD COLUMN voice_mode VARCHAR(16) NULL AFTER software_requirement`,
+  `ALTER TABLE requirement_briefs ADD COLUMN pin_plan_json JSON NULL AFTER pwm_brightness_memory`,
   `ALTER TABLE requirement_briefs ADD INDEX idx_requirement_briefs_task (task_id)`,
   `ALTER TABLE model_configs ALTER COLUMN max_history_tokens SET DEFAULT 64000`,
   `ALTER TABLE model_configs ADD COLUMN max_output_tokens INT NOT NULL DEFAULT 0 COMMENT '最大输出 tokens（含推理），0=自动' AFTER max_history_tokens`,
@@ -1023,6 +1029,7 @@ const COLUMN_COMMENTS: Record<string, Record<string, string>> = {
     scope_can: "首页能做什么（一行一条）",
     scope_cannot: "首页不能做什么（一行一条）",
     home_starter_ideas: "首页「试试」快捷灵感（JSON 数组）",
+    product_inspirations: "首页产品灵感卡片（JSON 数组）",
     updated_at: "更新时间",
   },
   model_settings: {
@@ -1205,6 +1212,35 @@ const COLUMN_COMMENTS: Record<string, Record<string, string>> = {
     id: "标记 ID",
     seeded: "是否已完成默认模板初始化：1=是，0=否",
   },
+  firmware_templates: {
+    id: "固件模板 ID",
+    status: "草稿、已发布或已停用",
+    latest_version: "最新上传版本号",
+    published_version: "发布指针，停用时保留以便恢复",
+    deleted_at: "已从管理库删除的时间，仅为历史产品保留引用的版本",
+    created_at: "创建时间",
+    updated_at: "更新时间",
+  },
+  firmware_template_versions: {
+    template_id: "固件模板 ID",
+    version: "模板内递增版本号",
+    name: "本版本的模板名称",
+    description: "本版本的说明",
+    module_name: "目标模组",
+    summary_json: "解析后的配置摘要",
+    editable_json: "允许修改的参数",
+    doc_json: "脱敏后的单版本产品配置，仅服务端使用",
+    images_json: "按原图名称映射的 PNG 资源，仅服务端使用",
+    valid: "本地校验是否通过",
+    ever_published: "是否曾发布，供产品历史快照校验",
+    warnings_json: "本地校验提示",
+    errors_json: "本地校验错误",
+    build_status: "平台构建测试状态",
+    build_message: "构建测试结果摘要",
+    build_job_key: "当前构建标识，防止过期任务回写",
+    build_deadline: "构建锁截止时间",
+    created_at: "版本创建时间",
+  },
   requirement_briefs: {
     id: "需求简报 ID（UUID）",
     conversation_id: "所属对话 ID",
@@ -1218,6 +1254,7 @@ const COLUMN_COMMENTS: Record<string, Record<string, string>> = {
     hardware_requirement: "硬件范围需求（供硬件设计卡片作为需求输入）",
     software_requirement: "软件范围需求（供对话里的软件任务作为输入）",
     pwm_brightness_memory: "直接 PWM 恢复上次亮度需求（required / not_required，旧简报为空）",
+    pin_plan_json: "当前简报版本的产品引脚分配表（JSON，未分配时为空）",
     voice_mode:
       "语音需求连接形态（软件生成分支的结构化依据）：offline=离线语音，online=在线语音，hybrid=离在线混合，not_voice=不涉及语音",
     goals_json: "目标列表（JSON 字符串数组）",
@@ -1426,6 +1463,8 @@ const TABLE_COMMENTS: Record<string, string> = {
   product_templates_meta: "产品模板初始化标记表",
   product_template_versions: "产品模板版本快照表",
   product_template_events: "产品模板使用/成功事件表",
+  firmware_templates: "固件模板及发布状态",
+  firmware_template_versions: "固件模板版本与验证记录",
   requirement_briefs: "需求澄清简报表",
   requirement_brief_events: "需求简报变更事件表",
   software_knowledge: "软件设计知识库表",
@@ -1678,7 +1717,7 @@ export async function initMySQL(cfg: MySQLConfig): Promise<mysql.Pool> {
       .split(";")
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
-    for (const stmt of statements) {
+    for (const stmt of [...statements, ...firmwareTemplateSchema]) {
       await conn.query(stmt);
     }
     for (const stmt of MIGRATIONS) {

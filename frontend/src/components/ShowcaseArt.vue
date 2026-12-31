@@ -171,6 +171,13 @@ defineProps<{ variant: string }>();
       <path d="M56 116 78 96l22 20M62 112v33h32v-33" fill="none" stroke="#4338CA" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.6" />
     </template>
 
+    <image
+      v-else-if="variant === 'nightlight'"
+      href="/home/voice-night-light.svg"
+      width="400"
+      height="250"
+    />
+
     <template v-else-if="variant === 'outdoor'">
       <defs>
         <linearGradient id="outdoor-bg" x1="0" y1="0" x2="0" y2="1">

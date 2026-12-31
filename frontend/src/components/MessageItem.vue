@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { downloadFirmware, isPlatformFirmware } from "@/api/software";
 import MessageAttachments from "./MessageAttachments.vue";
+import SmartPiAgent from "./SmartPiAgent.vue";
 import { computed, ref, watch } from "vue";
 import { renderMarkdown } from "@/utils/markdown";
 import { copyText } from "@/utils/clipboard";
@@ -16,6 +17,7 @@ const props = defineProps<{
   streaming?: boolean;
   firmwareLink?: string;
   firmwareTaskId?: string;
+  showAgent?: boolean;
   /** 生成中阶段提示，例如“正在生成需求简报…” */
   pendingText?: string;
   /** 思考过程（工具调用等内部动作），执行中默认展开、结束后收起 */
@@ -192,6 +194,13 @@ async function copyMessage() {
         {{ downloadStatus || (directDownload ? "改用平台链接下载" : "下载固件") }}
       </span>
     </a>
+
+    <SmartPiAgent
+      v-if="role === 'assistant' && firmwareTaskId && showAgent"
+      :key="firmwareTaskId"
+      :task-id="firmwareTaskId"
+      chat
+    />
 
     <div v-if="role === 'assistant' && messageId" class="msg-actions">
       <button title="复制" @click="copyMessage">

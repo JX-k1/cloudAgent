@@ -1,0 +1,442 @@
+{
+  "design": "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\design.yaml",
+  "out": "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\previews\\check-targeted-final",
+  "kicad_cli": "F:\\KiCad\\bin\\kicad-cli.exe",
+  "library_dirs": [
+    "F:\\KiCad\\share\\kicad\\symbols",
+    "F:\\KiCad\\share\\kicad\\footprints"
+  ],
+  "steps": [
+    {
+      "kind": "direct",
+      "adapted_drills": 0,
+      "repaired_courtyards": 0,
+      "duration_s": 4.57,
+      "project": "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\previews\\check-targeted-final\\blinker555.kicad_pro",
+      "schematic": "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\previews\\check-targeted-final\\blinker555.kicad_sch",
+      "pcb": "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\previews\\check-targeted-final\\blinker555.kicad_pcb",
+      "issues": [],
+      "stats": {
+        "parts": 8,
+        "symbols": 8,
+        "connections": 22,
+        "kicad_version": 9,
+        "sheets": 1,
+        "paper": {
+          "blinker555": "A4"
+        },
+        "board_mm": [
+          40.0,
+          30.0
+        ],
+        "nets": 7,
+        "footprints": 8
+      },
+      "route": {
+        "routed_nets": [
+          "GND",
+          "OUT",
+          "LED_A",
+          "CTRL",
+          "DIS",
+          "TRIG",
+          "VCC"
+        ],
+        "failed_nets": [],
+        "segments_added": 90,
+        "vias_added": 9,
+        "planes": {
+          "GND": "poured on F.Cu, B.Cu; not filled yet (open in KiCad and press B)"
+        },
+        "attempts": 5,
+        "unrouted_connections_remaining": 4,
+        "unrouted_counted_by": "traceforge (approximate for pours)",
+        "route_seconds": 2.47,
+        "plane_report": {
+          "layers": {
+            "F.Cu": [
+              "GND"
+            ],
+            "B.Cu": [
+              "GND"
+            ]
+          },
+          "pad_vias": 0,
+          "thermal_vias": 0,
+          "stitching_vias": 0,
+          "reused_vias": 0,
+          "solid_pads": 0,
+          "filled": false,
+          "checked": false,
+          "starved_thermal": 0,
+          "unconnected_plane_pads": [],
+          "pads_without_via": [],
+          "isolated_islands": 0,
+          "detached_islands": 0,
+          "fill_outlines": {},
+          "clean": false,
+          "rounds": 0,
+          "seconds": 0.0,
+          "notes": [
+            "zones not filled: KiCad's Python module (pcbnew) was not found"
+          ]
+        },
+        "track_length_mm": {
+          "LED_A": 19.37,
+          "CTRL": 26.0,
+          "OUT": 8.53,
+          "DIS": 27.06,
+          "TRIG": 31.2,
+          "VCC": 21.67
+        },
+        "net_report": {
+          "LED_A": {
+            "length_mm": 19.37,
+            "vias": 0,
+            "layers": {
+              "F.Cu": {
+                "length_mm": 19.37,
+                "width_mm": 0.25,
+                "geometry": "microstrip",
+                "z0_ohm": 128.8,
+                "reference_planes": []
+              }
+            }
+          },
+          "CTRL": {
+            "length_mm": 26.0,
+            "vias": 0,
+            "layers": {
+              "F.Cu": {
+                "length_mm": 26.0,
+                "width_mm": 0.25,
+                "geometry": "microstrip",
+                "z0_ohm": 128.8,
+                "reference_planes": []
+              }
+            }
+          },
+          "OUT": {
+            "length_mm": 8.53,
+            "vias": 2,
+            "layers": {
+              "F.Cu": {
+                "length_mm": 6.62,
+                "width_mm": 0.25,
+                "geometry": "microstrip",
+                "z0_ohm": 128.8,
+                "reference_planes": []
+              },
+              "B.Cu": {
+                "length_mm": 1.91,
+                "width_mm": 0.25,
+                "geometry": "microstrip",
+                "z0_ohm": 128.8,
+                "reference_planes": []
+              }
+            }
+          },
+          "DIS": {
+            "length_mm": 27.06,
+            "vias": 2,
+            "layers": {
+              "F.Cu": {
+                "length_mm": 25.15,
+                "width_mm": 0.25,
+                "geometry": "microstrip",
+                "z0_ohm": 128.8,
+                "reference_planes": []
+              },
+              "B.Cu": {
+                "length_mm": 1.91,
+                "width_mm": 0.25,
+                "geometry": "microstrip",
+                "z0_ohm": 128.8,
+                "reference_planes": []
+              }
+            }
+          },
+          "TRIG": {
+            "length_mm": 31.2,
+            "vias": 2,
+            "layers": {
+              "F.Cu": {
+                "length_mm": 28.66,
+                "width_mm": 0.25,
+                "geometry": "microstrip",
+                "z0_ohm": 128.8,
+                "reference_planes": []
+              },
+              "B.Cu": {
+                "length_mm": 2.55,
+                "width_mm": 0.25,
+                "geometry": "microstrip",
+                "z0_ohm": 128.8,
+                "reference_planes": []
+              }
+            }
+          },
+          "VCC": {
+            "length_mm": 21.67,
+            "vias": 0,
+            "layers": {
+              "F.Cu": {
+                "length_mm": 21.67,
+                "width_mm": 0.5,
+                "geometry": "microstrip",
+                "z0_ohm": 106.3,
+                "reference_planes": []
+              }
+            }
+          }
+        },
+        "narrowed_nets": [
+          "VCC"
+        ],
+        "note": "some track on these nets necks down below the net-class width (pad escapes between fine-pitch pins, or tight spots); widen by hand if they carry high current"
+      }
+    },
+    {
+      "command": [
+        "F:\\KiCad\\bin\\kicad-cli.exe",
+        "sch",
+        "erc",
+        "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\previews\\check-targeted-final\\blinker555.kicad_sch",
+        "-o",
+        "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\previews\\check-targeted-final\\blinker555.erc.rpt"
+      ],
+      "returncode": 0,
+      "stdout": "发现 0 条违规项\n已将 ERC 报告保存到文件 G:/ruanjianshipengfei/ruanjian/node_work/cloudAgent/deploy/kicad-generator/previews/check-targeted-final/blinker555.erc.rpt\n",
+      "stderr": "11:50:13: Error: Can't create registry key 'HKCU\\Software\\kicad-cli' (error 5: ?????)\n11:50:13: Error: Can't open registry key 'HKCU\\Software\\kicad-cli' (error 2: ???????????)\n",
+      "duration_s": 7.76,
+      "name": "ERC"
+    },
+    {
+      "command": [
+        "F:\\KiCad\\bin\\kicad-cli.exe",
+        "sch",
+        "export",
+        "netlist",
+        "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\previews\\check-targeted-final\\blinker555.kicad_sch",
+        "-o",
+        "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\previews\\check-targeted-final\\blinker555.net"
+      ],
+      "returncode": 0,
+      "stdout": "",
+      "stderr": "11:50:21: Error: Can't create registry key 'HKCU\\Software\\kicad-cli' (error 5: ?????)\n11:50:21: Error: Can't open registry key 'HKCU\\Software\\kicad-cli' (error 2: ???????????)\n",
+      "duration_s": 0.64,
+      "name": "netlist"
+    },
+    {
+      "command": [
+        "F:\\KiCad\\bin\\kicad-cli.exe",
+        "pcb",
+        "drc",
+        "--schematic-parity",
+        "--refill-zones",
+        "--save-board",
+        "--format",
+        "json",
+        "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\previews\\check-targeted-final\\blinker555.kicad_pcb",
+        "-o",
+        "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\previews\\check-targeted-final\\blinker555.drc.json"
+      ],
+      "returncode": 0,
+      "stdout": "发现 0 条违规项\n发现 0 个未连接的项目\n发现 0 个原理图一致性问题\n保存 DRC 报告到 G:/ruanjianshipengfei/ruanjian/node_work/cloudAgent/deploy/kicad-generator/previews/check-targeted-final/blinker555.drc.json\n已保存电路板\n",
+      "stderr": "11:50:21: Error: Can't create registry key 'HKCU\\Software\\kicad-cli' (error 5: ?????)\n11:50:21: Error: Can't open registry key 'HKCU\\Software\\kicad-cli' (error 2: ???????????)\n",
+      "duration_s": 4.24,
+      "name": "parity"
+    }
+  ],
+  "files": {
+    "schematic": "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\previews\\check-targeted-final\\blinker555.kicad_sch",
+    "pcb": "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\previews\\check-targeted-final\\blinker555.kicad_pcb",
+    "ERC": "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\previews\\check-targeted-final\\blinker555.erc.rpt",
+    "netlist": "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\previews\\check-targeted-final\\blinker555.net",
+    "parity": "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\previews\\check-targeted-final\\blinker555.drc.json",
+    "DRC": "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\previews\\check-targeted-final\\blinker555.drc.rpt"
+  },
+  "checks": {
+    "erc_messages": 0,
+    "erc_errors": 0,
+    "erc_warnings": 0,
+    "drc_violations": 0,
+    "drc_errors": 0,
+    "drc_warnings": 0,
+    "unconnected_pads": 0
+  },
+  "elapsedSeconds": 17.86,
+  "quality": {
+    "issues": [],
+    "powerTraces": [
+      {
+        "net": "GND",
+        "minMm": 0.5,
+        "targetMm": 0.5,
+        "narrowMm": 0,
+        "longestSegmentMm": 0
+      },
+      {
+        "net": "VCC",
+        "minMm": 0.25,
+        "targetMm": 0.5,
+        "narrowMm": 0.9,
+        "longestSegmentMm": 0.9
+      }
+    ],
+    "planes": [
+      {
+        "net": "GND",
+        "name": "plane GND F.Cu",
+        "layers": [
+          "F.Cu"
+        ],
+        "filled": true
+      },
+      {
+        "net": "GND",
+        "name": "plane GND B.Cu",
+        "layers": [
+          "B.Cu"
+        ],
+        "filled": true
+      }
+    ],
+    "parity": [],
+    "conflictPads": [],
+    "notes": [
+      {
+        "target": "U1.8",
+        "code": "BYPASS_REVIEW",
+        "detail": "VCC 未匹配独立去耦，核对是否共用或模组内置"
+      },
+      {
+        "target": "VCC",
+        "code": "POWER_WIDTH",
+        "detail": "设定 0.5 mm，最窄 0.25 mm，较窄线段合计 0.9 mm，复核扇出及载流余量"
+      },
+      {
+        "target": "U1",
+        "code": "UNVERIFIED_IC",
+        "detail": "缺少独立型号引脚校验，需按实物手册核对"
+      }
+    ],
+    "bypass": [
+      {
+        "target": "U1.8",
+        "net": "VCC",
+        "cap": null,
+        "mm": null
+      }
+    ],
+    "edges": [],
+    "layout": {
+      "weight": 0,
+      "reason": "disabled",
+      "selected": "reference",
+      "candidates": [
+        {
+          "name": "reference",
+          "lengthMm": 137.11,
+          "vias": 9,
+          "narrowMm": 0.9,
+          "warnings": 0,
+          "cost": 165.01,
+          "unconnected": 0,
+          "errors": 0,
+          "violations": [],
+          "filled": 2
+        }
+      ]
+    },
+    "drcTypes": [],
+    "build": {
+      "kicad": "10.0.8",
+      "traceforge": "1.0.1",
+      "inputSha256": "e665098d8fcc83c145540a815c3872a3ed255e2f6032356a7773e1b4178ce37b",
+      "retry": "targeted",
+      "refill": "cli"
+    },
+    "version": 1,
+    "status": "review",
+    "checks": {
+      "erc_messages": 0,
+      "erc_errors": 0,
+      "erc_warnings": 0,
+      "drc_violations": 0,
+      "drc_errors": 0,
+      "drc_warnings": 0,
+      "unconnected_pads": 0
+    },
+    "score": 96,
+    "dimensions": [
+      {
+        "name": "电气连接",
+        "max": 25,
+        "points": 25,
+        "evidence": "ERC 错误 0，警告 0，引脚诊断 0"
+      },
+      {
+        "name": "供电与回流",
+        "max": 15,
+        "points": 12,
+        "evidence": "供电阻断 0，去耦提示 1，线宽提示 1"
+      },
+      {
+        "name": "网表一致性",
+        "max": 15,
+        "points": 15,
+        "evidence": "KiCad 一致性记录 0，规格差异 0"
+      },
+      {
+        "name": "布局与机械",
+        "max": 15,
+        "points": 15,
+        "evidence": "外框重叠 0，机械与天线提示 0"
+      },
+      {
+        "name": "布线",
+        "max": 10,
+        "points": 10,
+        "evidence": "DRC 错误 0，未接 0"
+      },
+      {
+        "name": "封装与型号",
+        "max": 10,
+        "points": 9,
+        "evidence": "封装库诊断 0，待核型号 1"
+      },
+      {
+        "name": "图纸可读性",
+        "max": 5,
+        "points": 5,
+        "evidence": "3 个分区，标签锚点重合 0，长连线 0"
+      },
+      {
+        "name": "可制造性",
+        "max": 5,
+        "points": 5,
+        "evidence": "丝印或阻焊诊断 0，孔径及孔距诊断 0"
+      }
+    ],
+    "schematic": {
+      "sheets": 1,
+      "groups": 3,
+      "styled": 3,
+      "labels": 5,
+      "overlaps": 0,
+      "longWires": 0
+    },
+    "profiles": [],
+    "unverified": [
+      "U1"
+    ],
+    "pending": [
+      "供应商封装与物料",
+      "供电切换、载流与温升",
+      "回流路径与电磁兼容",
+      "结构装配与样板实测"
+    ]
+  },
+  "ok": true
+}

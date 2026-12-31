@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { gunzip } from "node:zlib";
 import { promisify } from "node:util";
 import { extract } from "tar-stream";
+import { verifyPinPlan, type ProductPinPlan } from "./pinPlan";
+import { verifyVersionVoice } from "./platformVoice";
 
 const prefix = "jx_firm/jx_jl_ac791n.";
 const limit = 32 * 1024 * 1024;
@@ -10,6 +12,7 @@ export async function inspectFirmware(
   version: string | number,
   sdkId: string | number,
   doc: any,
+  plan?: ProductPinPlan,
 ) {
   if (bytes.length > limit) throw Error("固件压缩包超过限制");
   const tar = await promisify(gunzip)(bytes, { maxOutputLength: 64 * 1024 * 1024 });
@@ -43,14 +46,24 @@ export async function inspectFirmware(
     String(v?.id) !== String(sdkId)
   )
     throw Error("固件包内 SDK 或版本不匹配");
+  verifyVersionVoice(doc._ver_list[0], v, "固件包");
+  if (plan) verifyPinPlan({ ...product, _ver_list: [v] }, plan);
   const controls = (raw: any) =>
     (typeof raw === "string" ? JSON.parse(raw) : raw).flatMap((a: any) =>
       (a.ctrl_items || [])
         .filter((c: any) => c.actionType === "pin_out")
-        .map((c: any) => [a.action, c.function, c.command, c.params?.voltage]),
+        .map((c: any) => [a.action, c.function, c.command, c.params?.voltage,
+          /^PWM/.test(c.function) ? Number(c.params?.duty) : null]),
     );
   if (JSON.stringify(controls(v.action_config)) !== JSON.stringify(controls(doc._ver_list[0].action_config)))
     throw Error("固件包 GPIO 与目标动作不匹配");
+  const displayAndPwmPins = (raw: any) =>
+    (typeof raw === "string" ? JSON.parse(raw) : raw || [])
+      .filter((p: any) => /^(?:PWM_|SPI_|LCD_)/.test(p.function))
+      .map((p: any) => [String(p.pin), p.function, /^PWM/.test(p.function) ? Number(p.params?.frequency) : null])
+      .sort((a: any[], b: any[]) => Number(a[0]) - Number(b[0]));
+  if (JSON.stringify(displayAndPwmPins(v.pin_config)) !== JSON.stringify(displayAndPwmPins(doc._ver_list[0].pin_config)))
+    throw Error("固件包屏幕、PWM 引脚或频率与目标配置不匹配");
   const expected = JSON.parse(doc._ver_list[0].cmd);
   const actual = typeof v.cmd === "string" ? JSON.parse(v.cmd) : v.cmd;
   if (
@@ -60,6 +73,7 @@ export async function inspectFirmware(
     actual.agent?.agentserver !== expected.agent?.agentserver ||
     !!actual.mcp?.is_publish !== !!expected.mcp?.is_publish ||
     actual.lvgl?.lvglserver !== expected.lvgl?.lvglserver ||
+    actual.lvgl?.lvglData?.voiceChat?.enabled !== expected.lvgl?.lvglData?.voiceChat?.enabled ||
     !!actual.ota?.enable !== !!expected.ota?.enable
   )
     throw Error("固件包内联网或升级配置与需求不一致");
@@ -90,9 +104,10 @@ export async function verifyFirmware(
   sdkId: string | number,
   doc: any,
   signal?: AbortSignal,
+  plan?: ProductPinPlan,
 ) {
   const { bytes } = await fetchPlatformFirmware(link, base, signal);
-  return inspectFirmware(bytes, version, sdkId, doc);
+  return inspectFirmware(bytes, version, sdkId, doc, plan);
 }
 
 export async function fetchPlatformFirmware(link: string, base: string, signal?: AbortSignal) {

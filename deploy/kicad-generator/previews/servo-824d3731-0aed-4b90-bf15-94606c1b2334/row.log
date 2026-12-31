@@ -1,0 +1,257 @@
+[layout] 已为 7 个关键器件钉锚点
+[layout] 完成：铺开 8 个器件（x×2.40，y×1.54）
+[layout] 局部避让 []，去耦定位 ['C2']
+[layout] 4 个安装孔位号已挪到 F.Fab（消丝印压边告警）
+[libs] 自定义电源符号已落到 pwr_ext：BIAS
+[libs] 工程库表已写入：ci03t
+[1/5] build: direct Traceforge API
+{
+  "kind": "direct",
+  "adapted_drills": 0,
+  "repaired_courtyards": 0,
+  "duration_s": 10.7,
+  "project": "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\previews\\servo-824d3731-0aed-4b90-bf15-94606c1b2334\\row\\servo-regression.kicad_pro",
+  "schematic": "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\previews\\servo-824d3731-0aed-4b90-bf15-94606c1b2334\\row\\servo-regression.kicad_sch",
+  "pcb": "G:\\ruanjianshipengfei\\ruanjian\\node_work\\cloudAgent\\deploy\\kicad-generator\\previews\\servo-824d3731-0aed-4b90-bf15-94606c1b2334\\row\\servo-regression.kicad_pcb",
+  "issues": [],
+  "stats": {
+    "parts": 19,
+    "symbols": 19,
+    "connections": 44,
+    "kicad_version": 9,
+    "sheets": 1,
+    "paper": {
+      "servo-regression": "A4"
+    },
+    "board_mm": [
+      80.0,
+      60.0
+    ],
+    "nets": 25,
+    "footprints": 19
+  },
+  "route": {
+    "routed_nets": [
+      "GND",
+      "SERVO_PWM3",
+      "SERVO_PWM4_MCU",
+      "SERVO_PWM2",
+      "SERVO_PWM1",
+      "BIAS",
+      "MIC_N",
+      "MIC_P",
+      "SERVO_PWM1_MCU",
+      "SERVO_PWM2_MCU",
+      "SERVO_PWM3_MCU",
+      "SPK_P",
+      "SPK_N",
+      "SERVO_PWM4",
+      "+5V"
+    ],
+    "failed_nets": [],
+    "segments_added": 185,
+    "vias_added": 13,
+    "planes": {
+      "GND": "poured on F.Cu, B.Cu; not filled yet (open in KiCad and press B)"
+    },
+    "attempts": 5,
+    "unrouted_connections_remaining": 8,
+    "unrouted_counted_by": "traceforge (approximate for pours)",
+    "route_seconds": 7.47,
+    "plane_report": {
+      "layers": {
+        "F.Cu": [
+          "GND"
+        ],
+        "B.Cu": [
+          "GND"
+        ]
+      },
+      "pad_vias": 0,
+      "thermal_vias": 0,
+      "stitching_vias": 0,
+      "reused_vias": 0,
+      "solid_pads": 0,
+      "filled": false,
+      "checked": false,
+      "starved_thermal": 0,
+      "unconnected_plane_pads": [],
+      "pads_without_via": [],
+      "isolated_islands": 0,
+      "detached_islands": 0,
+      "fill_outlines": {},
+      "clean": false,
+      "rounds": 0,
+      "seconds": 0.1,
+      "notes": [
+        "zones not filled: KiCad's Python module (pcbnew) was not found"
+      ]
+    },
+    "track_length_mm": {
+      "SERVO_PWM3": 7.32,
+      "SERVO_PWM2": 14.33,
+      "BIAS": 23.56,
+      "SERVO_PWM4_MCU": 12.56,
+      "MIC_N": 36.77,
+      "MIC_P": 40.74,
+      "SERVO_PWM1_MCU": 37.32,
+      "SPK_P": 44.96,
+      "SPK_N": 44.84,
+      "SERVO_PWM4": 84.0,
+      "SERVO_PWM2_MCU": 38.91,
+      "SERVO_PWM3_MCU": 35.34,
+      "SERVO_PWM1": 22.02,
+      "+5V": 148.25
+    },
+    "differential_pairs": {
+      "MIC_P/MIC_N": {
+        "length_mm": [
+          35.77,
+          35.77
+        ],
+        "measured": "between the pair's two ends, on the written board",
+        "skew_mm": 0.0,
+        "tolerance_mm": 0.1,
+        "coupled": true,
+        "width_mm": 0.98,
+        "gap_mm": 0.2,
+        "coupled_mm": 27.71,
+        "layer": "F.Cu",
+        "geometry": "microstrip",
+        "impedance_ohm": 90.1,
+        "target_ohm": 90.0,
+        "impedance_error_pct": 0.1,
+        "reference_planes": [],
+        "tuned_mm": 7.896
+      },
+      "SPK_P/SPK_N": {
+        "length_mm": [
+          43.86,
+          43.86
+        ],
+        "measured": "between the pair's two ends, on the written board",
+        "skew_mm": 0.0,
+        "tolerance_mm": 0.1,
+        "coupled": true,
+        "width_mm": 0.98,
+        "gap_mm": 0.2,
+        "coupled_mm": 31.66,
+        "layer": "F.Cu",
+        "geometry": "microstrip",
+        "impedance_ohm": 90.1,
+        "target_ohm": 90.0,
+        "impedance_error_pct": 0.1,
+        "reference_planes": [],
+        "tuned_mm": 1.864
+      }
+    },
+    "net_report": {
+      "SERVO_PWM3": {
+        "length_mm": 7.32,
+        "vias": 0,
+        "layers": {
+          "F.Cu": {
+            "length_mm": 7.32,
+            "width_mm": 0.25,
+            "geometry": "microstrip",
+            "z0_ohm": 128.8,
+            "reference_planes": []
+          }
+        }
+      },
+      "SERVO_PWM2": {
+        "length_mm": 14.33,
+        "vias": 0,
+        "layers": {
+          "F.Cu": {
+            "length_mm": 14.33,
+            "width_mm": 0.25,
+            "geometry": "microstrip",
+            "z0_ohm": 128.8,
+            "reference_planes": []
+          }
+        }
+      },
+      "BIAS": {
+        "length_mm": 23.56,
+        "vias": 0,
+        "layers": {
+          "F.Cu": {
+            "length_mm": 23.56,
+            "width_mm": 0.25,
+            "geometry": "microstrip",
+            "z0_ohm": 128.8,
+            "reference_planes": []
+          }
+        }
+      },
+      "SERVO_PWM4_MCU": {
+        "length_mm": 12.56,
+        "vias": 0,
+        "layers": {
+          "F.Cu": {
+            "length_mm": 12.56,
+            "width_mm": 0.25,
+            "geometry": "microstrip",
+            "z0_ohm": 128.8,
+            "reference_planes": []
+          }
+        }
+      },
+      "MIC_N": {
+        "length_mm": 36.77,
+        "vias": 0,
+        "layers": {
+          "F.Cu": {
+            "length_mm": 36.77,
+            "width_mm": 0.98,
+            "geometry": "microstrip",
+            "z0_ohm": 83.8,
+            "reference_planes": []
+          }
+        }
+      },
+      "MIC_P": {
+        "length_mm": 40.74,
+        "vias": 0,
+        "layers": {
+          "F.Cu": {
+            "length_mm": 40.74,
+            "width_mm": 0.98,
+            "geometry": "microstrip",
+            "z0_ohm": 83.8,
+            "reference_planes": []
+          }
+        }
+      },
+      "SERVO_PWM1_MCU": {
+        "length_mm": 37.32,
+        "vias": 2,
+        "layers": {
+          "F.Cu": {
+            "length_mm": 29.32,
+            "width_mm": 0.25,
+            "geometry": "microstrip",
+            "z0_ohm": 128.8,
+            "reference_planes": []
+          },
+          "B.Cu": {
+            "length_mm": 8.0,
+            "width_mm": 0.25,
+            "geometry": "microstrip",
+            "z0_ohm": 128.8,
+            "refer
+[check] ERC: F:\KiCad\bin\kicad-cli.exe sch erc G:\ruanjianshipengfei\ruanjian\node_work\cloudAgent\deploy\kicad-generator\previews\servo-824d3731-0aed-4b90-bf15-94606c1b2334\row\servo-regression.kicad_sch -o G:\ruanjianshipengfei\ruanjian\node_work\cloudAgent\deploy\kicad-generator\previews\servo-824d3731-0aed-4b90-bf15-94606c1b2334\row\servo-regression.erc.rpt
+[check] netlist: F:\KiCad\bin\kicad-cli.exe sch export netlist G:\ruanjianshipengfei\ruanjian\node_work\cloudAgent\deploy\kicad-generator\previews\servo-824d3731-0aed-4b90-bf15-94606c1b2334\row\servo-regression.kicad_sch -o G:\ruanjianshipengfei\ruanjian\node_work\cloudAgent\deploy\kicad-generator\previews\servo-824d3731-0aed-4b90-bf15-94606c1b2334\row\servo-regression.net
+[check] parity: F:\KiCad\bin\kicad-cli.exe pcb drc --schematic-parity --refill-zones --save-board --format json G:\ruanjianshipengfei\ruanjian\node_work\cloudAgent\deploy\kicad-generator\previews\servo-824d3731-0aed-4b90-bf15-94606c1b2334\row\servo-regression.kicad_pcb -o G:\ruanjianshipengfei\ruanjian\node_work\cloudAgent\deploy\kicad-generator\previews\servo-824d3731-0aed-4b90-bf15-94606c1b2334\row\servo-regression.drc.json
+
+=== summary ===
+schematic: G:\ruanjianshipengfei\ruanjian\node_work\cloudAgent\deploy\kicad-generator\previews\servo-824d3731-0aed-4b90-bf15-94606c1b2334\row\servo-regression.kicad_sch
+pcb: G:\ruanjianshipengfei\ruanjian\node_work\cloudAgent\deploy\kicad-generator\previews\servo-824d3731-0aed-4b90-bf15-94606c1b2334\row\servo-regression.kicad_pcb
+ERC: G:\ruanjianshipengfei\ruanjian\node_work\cloudAgent\deploy\kicad-generator\previews\servo-824d3731-0aed-4b90-bf15-94606c1b2334\row\servo-regression.erc.rpt
+netlist: G:\ruanjianshipengfei\ruanjian\node_work\cloudAgent\deploy\kicad-generator\previews\servo-824d3731-0aed-4b90-bf15-94606c1b2334\row\servo-regression.net
+parity: G:\ruanjianshipengfei\ruanjian\node_work\cloudAgent\deploy\kicad-generator\previews\servo-824d3731-0aed-4b90-bf15-94606c1b2334\row\servo-regression.drc.json
+DRC: G:\ruanjianshipengfei\ruanjian\node_work\cloudAgent\deploy\kicad-generator\previews\servo-824d3731-0aed-4b90-bf15-94606c1b2334\row\servo-regression.drc.rpt
+report: G:\ruanjianshipengfei\ruanjian\node_work\cloudAgent\deploy\kicad-generator\previews\servo-824d3731-0aed-4b90-bf15-94606c1b2334\row\report.json
+checks: {"erc_messages": 0, "erc_errors": 0, "erc_warnings": 0, "drc_violations": 0, "drc_errors": 0, "drc_warnings": 0, "unconnected_pads": 0}
+ok: True

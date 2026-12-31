@@ -288,6 +288,10 @@ export function normalizeBrief(raw: any): RequirementBrief {
 
   return {
     id: String(raw?.id || ""),
+    ...(Array.isArray(raw?.pinPlan?.pins) ? { pinPlan: raw.pinPlan } : {}),
+    softwareRequirement: raw?.softwareRequirement,
+    hardwareRequirement: raw?.hardwareRequirement,
+    voiceMode: raw?.voiceMode,
     hardwareConfirmedFirst: raw?.hardwareConfirmedFirst === true,
     status,
     summary: text(raw?.summary, 300),

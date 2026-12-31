@@ -1,0 +1,199 @@
+name: dual-mic
+fab: jlcpcb
+board:
+  width: 30
+  height: 30
+  layers: 2
+  thickness: 1.6
+  margin: 3
+  ground_plane: GND
+power_nets:
+  - +5V
+  - VCC
+  - GND
+parts:
+  - ref: C1
+    value: 10uF
+    symbol: Device:C
+    footprint: Capacitor_SMD:C_0402_1005Metric
+    pins:
+      "1": VCC
+      "2": GND
+  - ref: C2
+    value: 100nF
+    symbol: Device:C
+    footprint: Capacitor_SMD:C_0402_1005Metric
+    pins:
+      "1": VCC
+      "2": GND
+  - ref: C3
+    value: 10uF
+    symbol: Device:C
+    footprint: Capacitor_SMD:C_0402_1005Metric
+    pins:
+      "1": +5V
+      "2": GND
+  - ref: D1
+    value: LED_Red
+    symbol: Device:LED
+    footprint: LED_SMD:LED_0603_1608Metric
+    pins:
+      "1": LED1_K
+      "2": VCC
+  - ref: D2
+    value: LED_Red
+    symbol: Device:LED
+    footprint: LED_SMD:LED_0603_1608Metric
+    pins:
+      "1": LED2_K
+      "2": VCC
+  - ref: D3
+    value: LED_Red
+    symbol: Device:LED
+    footprint: LED_SMD:LED_0603_1608Metric
+    pins:
+      "1": LED3_K
+      "2": VCC
+  - ref: F1
+    value: 1.5A
+    symbol: Device:Polyfuse
+    footprint: Fuse:Fuse_1206_3216Metric
+    pins:
+      "1": +5V
+      "2": VCC
+  - ref: J1
+    value: PH2.54-2P_5V_IN
+    symbol: Connector_Generic:Conn_01x02
+    footprint: Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical
+    pins:
+      "1": +5V
+      "2": GND
+  - ref: J2
+    value: PH2.0-2P_MIC1
+    symbol: Connector_Generic:Conn_01x02
+    footprint: Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical
+    pins:
+      "1": MIC1_P
+      "2": MIC1_N
+  - ref: J3
+    value: PH2.0-2P_MIC2
+    symbol: Connector_Generic:Conn_01x02
+    footprint: Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical
+    pins:
+      "1": MIC2_P
+      "2": MIC2_N
+  - ref: J4
+    value: PH2.54-2P_SPK
+    symbol: Connector_Generic:Conn_01x02
+    footprint: Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical
+    pins:
+      "1": SPK_P
+      "2": SPK_N
+  - ref: Q1
+    value: BC817
+    symbol: Transistor_BJT:BC817
+    footprint: Package_TO_SOT_SMD:SOT-23
+    pins:
+      "1": Q1_B
+      "2": GND
+      "3": Q1_C
+  - ref: Q2
+    value: BC817
+    symbol: Transistor_BJT:BC817
+    footprint: Package_TO_SOT_SMD:SOT-23
+    pins:
+      "1": Q2_B
+      "2": GND
+      "3": Q2_C
+  - ref: Q3
+    value: BC817
+    symbol: Transistor_BJT:BC817
+    footprint: Package_TO_SOT_SMD:SOT-23
+    pins:
+      "1": Q3_B
+      "2": GND
+      "3": Q3_C
+  - ref: R1
+    value: 1k
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0402_1005Metric
+    pins:
+      "1": PA5_LED
+      "2": Q1_B
+  - ref: R2
+    value: 1k
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0402_1005Metric
+    pins:
+      "1": PA3_LED
+      "2": Q2_B
+  - ref: R3
+    value: 1k
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0402_1005Metric
+    pins:
+      "1": PA2_LED
+      "2": Q3_B
+  - ref: R4
+    value: "27"
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0402_1005Metric
+    pins:
+      "1": LED1_K
+      "2": Q1_C
+  - ref: R5
+    value: "27"
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0402_1005Metric
+    pins:
+      "1": LED2_K
+      "2": Q2_C
+  - ref: R6
+    value: "27"
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0402_1005Metric
+    pins:
+      "1": LED3_K
+      "2": Q3_C
+  - ref: R7
+    value: 2.2k
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0402_1005Metric
+    pins:
+      "1": BIAS_B1
+      "2": MIC1_P
+  - ref: R8
+    value: 2.2k
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0402_1005Metric
+    pins:
+      "1": BIAS_B2
+      "2": MIC2_P
+  - ref: U1
+    value: CI-03T
+    symbol: ci03t:CI-03T
+    footprint: ci03t:CI-03T
+    pins:
+      "1": VCC
+      "2": GND
+      "8": MIC1_N
+      "9": MIC1_P
+      "10": BIAS_B1
+      "11": BIAS_B2
+      "12": MIC2_P
+      "13": MIC2_N
+      "14": PA2_LED
+      "15": PA3_LED
+      "16": PA5_LED
+      "20": GND
+      "21": SPK_N
+      "22": SPK_P
+    nc:
+      - "4"
+      - "3"
+      - "6"
+      - "5"
+      - "17"
+      - "18"
+      - "19"
+      - "7"

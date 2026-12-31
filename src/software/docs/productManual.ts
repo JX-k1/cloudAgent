@@ -8,8 +8,10 @@
 //
 // 只要走「产品版本 JSON / 固件」分支就会生成一份，不需要用户额外提「写文档」的需求。
 
+import { assignedDogPins,describeDog } from "../productjson/mechanicalDog";
+import type { ProductPinPlan } from "../productjson/pinPlan";
 import { hexToAscii, parseBlock } from "./protocolDoc";
-import type { VoicePreference } from "../productjson/voiceOptions";
+import { sensitivityLabels, type VoicePreference } from "../productjson/voiceOptions";
 
 export interface ProductManualStats {
   productName: string;
@@ -29,8 +31,10 @@ export interface ProductManualResult {
 }
 
 export interface ProductManualOptions {
+  toy?: {activeLow:boolean;touchKey?:boolean;angry?:boolean;lighting?:boolean;pinPlan?:ProductPinPlan};
+  pinPlan?: ProductPinPlan;
   bindingGuide?: string[];
-  /** 用户在生成前选定的唤醒词/音色/开机播报（优先于 JSON 里的值，用于展示） */
+  /** 用户在生成前选定的语音配置，作为产品版本 JSON 的展示兜底 */
   voice?: VoicePreference;
   /** 本服务的任务 ID（写进文档，便于对账） */
   taskId?: string;
@@ -205,13 +209,16 @@ export function buildProductManual(
   const framedRows = rows.filter((row) => row.frame);
 
   // 以产品版本 JSON 为准（它就是固件实际配置），用户选择只做兜底/展示
-  const wakeWordText = wakeWords.join("、") || options.voice?.wakeupWord || "—";
-  const wakeReplyText = wakeReplies.join(" / ") || "—";
+  const wake = parseBlock(version.wakeup);
+  const sensitivity: keyof typeof sensitivityLabels = wake.wakeupSensitive ?? options.voice?.wakeupSensitive ?? "middle";
+  const wakeWordText = wakeWords.join("、") || options.voice?.wakeupWords?.join("、") || options.voice?.wakeupWord || "—";
+  const wakeReplyText = wakeReplies.join(" / ") || "不回复";
   const welcomeText =
     String(other?.welcome ?? "") === "custom" ? String(other?.text ?? "") : "无（未启用）";
   const exitCmds = (Array.isArray(other?.exitCmd) ? other.exitCmd : []).map(String).join(" / ");
   const exitReplies = (Array.isArray(other?.exitReply) ? other.exitReply : []).map(String).join(" / ");
   const exitTime = Number(other?.exitTime ?? 0);
+  const volume = voiceBlock?.volume ?? options.voice?.volume;
   const speakerName =
     String(voiceBlock?.speaker?.name ?? "") ||
     String(voiceBlock?.speaker?.name_pinyin ?? "") ||
@@ -258,6 +265,8 @@ export function buildProductManual(
     const display = config?.lvgl?.lvglserver === "enable" ? config.lvgl.lvglData : null;
     if (display?.displayConfig?.["display-screen"] === "gc9d01_0_71_160x160")
       lines.push("| 圆屏 | GC9D01 160×160 四线 SPI 单屏初始化，不支持平台实时字幕 |");
+    if (display?.displayConfig?.["display-screen"] === "st7789_2_0_square_320x240")
+      lines.push(`| 显示屏 | ST7789 320×240，流式语音对话界面${display.voiceChat?.enabled ? "已开启" : "已关闭"} |`);
     if (display?.touch?.enabled)
       lines.push(`| 屏幕触控 | GST820，${display.lvgl_act_items?.length ? "请核对控件绑定" : "尚未绑定控件动作"}，不含机身触摸贴片 |`);
     if (config?.lte?.enable === "enable")
@@ -283,9 +292,11 @@ export function buildProductManual(
   lines.push("| 项 | 值 |");
   lines.push("| --- | --- |");
   lines.push(`| 唤醒词 | ${esc(wakeWordText)} |`);
+  lines.push(`| 唤醒灵敏度 | ${sensitivityLabels[sensitivity] ?? "—"} |`);
   lines.push(`| 唤醒回复 | ${esc(wakeReplyText)} |`);
   lines.push(`| 开机播报 | ${esc(welcomeText)} |`);
   lines.push(`| 发音人 | ${esc(speakerName)} |`);
+  if (Number.isInteger(volume)) lines.push(`| 播报音量 | ${volume}% |`);
   lines.push(`| 退出词 | ${esc(exitCmds || "—")} |`);
   lines.push(`| 退出回复 | ${esc(exitReplies || "—")} |`);
   lines.push(`| 超时退出 | ${exitTime > 0 ? `${exitTime} 秒` : "—"} |`);
@@ -323,12 +334,25 @@ export function buildProductManual(
   } else {
     lines.push("## 4. 串口指令（模组 → 主控）");
     lines.push("");
-    lines.push("本配置没有向主控发送串口帧的行为，属于纯语音播报场景；如后续需要串口控制，在需求里写明即可重新生成。");
+    lines.push(options.toy || options.pinPlan?.pins.length ? "模组直接控制外设，不向主控发送串口帧。" : "本配置没有向主控发送串口帧的行为，属于纯语音播报场景；如后续需要串口控制，在需求里写明即可重新生成。");
     lines.push("");
   }
 
   lines.push("## 5. 引脚配置");
   lines.push("");
+  if (options.toy) {
+    lines.push("### 机械小狗共用接线表", "",
+      "JL-17T1 请按焊盘号接线，平台编号仅用于配置。焊盘 9 需核实为 PC5。五路舵机 PWM 50 Hz，默认中位 7.5%，动作范围 5%–10%，安装连杆前先校准。",
+      describeDog(options.toy)+(options.toy.touchKey===false?"":"触摸键"+(options.toy.activeLow?"低":"高")+"电平有效。")+"上电站立。UART0 预留调试，日志路由需实测。",
+      "", "| 用途 | 端口 | 焊盘 | 平台编号 | 功能 |","| --- | --- | --- | --- | --- |");
+    for(const [,label,pin,port,pad,fn] of assignedDogPins(options.toy)) lines.push("| "+[label,port,pad,pin,fn].join(" | ")+" |");
+    lines.push("", "### 平台完整配置", "");
+  } else if (options.pinPlan?.pins.length) {
+    lines.push("### 产品接线表", "", "| 用途 | 端口 | 焊盘 | 平台编号 | 功能 | 频率 |", "| --- | --- | --- | --- | --- | --- |");
+    for (const p of options.pinPlan.pins)
+      lines.push(`| ${esc(p.label)} | ${p.port} | ${p.pad} | ${p.pin} | ${p.fn} | ${p.frequency ? p.frequency + " Hz" : "—"} |`);
+    lines.push("", "### 平台完整配置", "");
+  }
   if (pinList.length) {
     lines.push("| 平台引脚 | 功能 | 模式 | 参数 |");
     lines.push("| --- | --- | --- | --- |");

@@ -1,3 +1,5 @@
+import { verifyDog } from "./mechanicalDog";
+import { verifyPinPlan } from "./pinPlan";
 import { configureJl, prepareJlSpec } from "./jlFeatures";
 // spec → 产品版本 JSON：编译、三层校验、摘要与落盘。
 //
@@ -13,6 +15,7 @@ import { getProductJsonSettings, type ProductJsonSettings } from "./config";
 import { loadProductJsonLib } from "./lib";
 import { analyzeVoiceBudget, collectVoiceTexts, voiceBudgetItems } from "./voiceBudget";
 import { englishVoiceSpec } from "./englishVoice";
+import { checkEditorActions, syncDeviceVolume } from "./platformVoice";
 
 export interface ReportItem {
   severity: string;
@@ -43,6 +46,8 @@ export interface ProductJsonSummary {
   commands: number;
   pins: number;
   wakeupWords: string[];
+  wakeupSensitive: "low" | "middle" | "high";
+  wakeReplies: string[];
   /** 去重后的播报词条数（平台按词条合成音频） */
   voiceEntries: number;
   /** 播报音频估算占用（KB） */
@@ -237,6 +242,22 @@ export async function validateProductJsonDoc(
         suggestion: item?.suggestion ? String(item.suggestion) : undefined,
       }))
     : [];
+  if (doc?._p_system_==="jl_ac791n") {
+    const online=doc._ver_list?.some((v:any)=>{
+      const cmd=safeJsonParse(v?.cmd);
+      return cmd?.iot?.iotserver==="enable" || cmd?.agent?.agentserver==="enable" || cmd?.mcp?.is_publish===true;
+    });
+    if (Number(doc.module_id)!==52 || (Number(doc.scene_id)!==2 && (online || Number(doc.scene_id)!==1)))
+      items.push({severity:"error",layer:"业务",code:"JL_SCENE",path:"$.scene_id",message:"JL-17T 联网产品需要大模型场景（2），请检查模组与场景"});
+  }
+  if (Array.isArray(doc?._ver_list)) doc._ver_list.forEach((version: any, index: number) => {
+    try {
+      checkEditorActions(version);
+    } catch (err) {
+      items.push({ severity: "error", layer: "业务", code: "EDITOR_ACTIONS",
+        path: `$._ver_list[${index}].action_config`, message: (err as Error).message });
+    }
+  });
   checkEnglishVoice(doc, items);
   const errors = items.filter((item) => item.severity === "error").map(formatReportItem);
   const warnings = items.filter((item) => item.severity !== "error").map(formatReportItem);
@@ -263,9 +284,11 @@ export function summarizeProductJson(doc: any): ProductJsonSummary {
     version: String(version.version ?? ""),
     versions: Array.isArray(doc?._ver_list) ? doc._ver_list.length : 0,
     actions: actions.length,
-    commands: commands.length,
+    commands: commands.filter((x:any)=>x.isCMD!==false).length,
     pins: pins.length,
     wakeupWords,
+    wakeupSensitive: wakeup?.wakeupSensitive ?? "middle",
+    wakeReplies: Array.isArray(wakeup?.wakeReply) ? wakeup.wakeReply : [],
     voiceEntries: 0,
     voiceEstimatedKb: 0,
     voiceBudgetKb: 0,
@@ -290,10 +313,19 @@ export async function compileProductJson(spec: any): Promise<CompiledProductJson
   let doc: any;
   try {
     doc = lib.build(spec.product?.module === "JL-17T" ? prepareJlSpec(spec) : englishVoiceSpec(spec));
-    if (doc._p_system_ === "jl_ac791n" && spec.jl) configureJl(doc,spec.jl);
+    if (doc._p_system_ === "jl_ac791n" && spec.jl) configureJl(doc,spec.jl,spec.dog);
+    if (spec.voice?.volume !== undefined) syncDeviceVolume(doc);
+    if (spec.dog) verifyDog(doc, spec.dog, spec.jl.voiceChat);
+    if (spec.pinPlan) verifyPinPlan(doc, spec.pinPlan);
   } catch (err) {
     throw new ProductJsonCompileError(err instanceof Error ? err.message : String(err));
   }
+  return assessProductJson(doc);
+}
+
+/** 导入的模板已包含平台动作与触发条件，直接验证最终文档，避免转换为简化 spec 时丢失控制逻辑。 */
+export async function assessProductJson(doc: any): Promise<CompiledProductJson> {
+  const lib = await loadProductJsonLib();
   const report = await validateProductJsonDoc(doc);
   const items: ReportItem[] = [...report.items];
   let budget: ReturnType<typeof analyzeVoiceBudget> = null;
@@ -388,6 +420,14 @@ export async function saveProductJsonArtifacts(input: {
     `${JSON.stringify(input.report, null, 2)}\n`,
     "utf8",
   );
+  const pinPlan = input.spec.dog?.pinPlan ?? input.spec.pinPlan;
+  if (pinPlan) {
+    verifyPinPlan(input.doc, pinPlan);
+    await fs.writeFile(path.join(dir,"pin-plan.json"), JSON.stringify({
+      ...pinPlan, taskId:input.taskId,
+      activeLow:input.spec.dog?.activeLow, productHash:createHash("sha256").update(buffer).digest("hex"),
+    },null,2),"utf8");
+  }
   const summary = input.summary ?? summarizeProductJson(input.doc);
   return {
     dirName: path.basename(dir),

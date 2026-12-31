@@ -6,18 +6,22 @@ import {
   generateTemplateDraft,
   updateProductTemplate,
   uploadTemplateImage,
+  type FirmwareTemplateOption,
   type ProductTemplateInput,
   type TemplateCheck,
 } from "@/api/productTemplates";
 import { errMsg } from "@/api/client";
 import { templateCategoryLabel } from "@/utils/templateLabels";
 import { prepareImageUpload } from "@/utils/imageUpload";
+import { templateHardwareSpec } from "@/utils/productTemplate";
+import FirmwareTemplateSelect from "./FirmwareTemplateSelect.vue";
 import type { ProductTemplate } from "@/types";
 
 const props = defineProps<{
   modelValue: boolean;
   initial?: ProductTemplate | null;
   prefill?: ProductTemplateInput | null;
+  firmwareOptions: FirmwareTemplateOption[];
 }>();
 
 const emit = defineEmits<{
@@ -244,7 +248,7 @@ function resetForm(): void {
     form.demoProductId = source.demo_product_id ?? null;
     form.tagsText = toStringArray(source.tags_json).join(", ");
     form.constraintsText = stringifyObject(source.constraints_json);
-    form.hardwareSpecText = stringifyObject(source.hardware_spec_json);
+    form.hardwareSpecText = stringifyObject(templateHardwareSpec(source.hardware_spec_json));
     form.version = source.version || 1;
     form.status = source.status || "published";
     form.statusTouched = true;
@@ -344,7 +348,9 @@ function applyDraft(draft: ProductTemplateInput): void {
     form.constraintsText = stringifyObject(draft.constraints);
   }
   if (draft.hardwareSpec !== undefined) {
-    form.hardwareSpecText = stringifyObject(draft.hardwareSpec);
+    // AI 草稿和从产品提炼的硬件参数只补充提供的字段，保留原模板的固件关联。
+    const current = templateHardwareSpec(form.hardwareSpecText);
+    if (current) form.hardwareSpecText = stringifyObject({ ...current, ...draft.hardwareSpec });
   }
   form.status = "published";
   form.statusTouched = false;
@@ -881,6 +887,7 @@ watch(
               <el-input v-model="form.productFamily" placeholder="sensor_node / motor_driver / ai_toy" />
               <span class="tw-hint">用于匹配硬件参考设计</span>
             </el-form-item>
+            <FirmwareTemplateSelect v-model="form.hardwareSpecText" :options="firmwareOptions" />
             <el-form-item label="参考模式">
               <el-radio-group v-model="form.referenceMode">
                 <el-radio-button value="ai">AI 生成 KiCad</el-radio-button>

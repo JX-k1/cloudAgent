@@ -2,6 +2,7 @@ import { Router, json, type Response } from "express";
 import { readFile } from "node:fs/promises";
 import rateLimit from "express-rate-limit";
 import { requireAdmin } from "../middleware";
+import { publishedOptions } from "../../software/firmwareTemplates/registry";
 import {
   buildProductTemplateSnapshot,
   createProductTemplate,
@@ -93,10 +94,9 @@ function pickInput(body: unknown): ProductTemplateInput {
         : {};
   }
   if ("hardwareSpec" in raw) {
-    input.hardwareSpec =
-      raw.hardwareSpec && typeof raw.hardwareSpec === "object" && !Array.isArray(raw.hardwareSpec)
-        ? (raw.hardwareSpec as Record<string, unknown>)
-        : {};
+    if (raw.hardwareSpec != null && (typeof raw.hardwareSpec !== "object" || Array.isArray(raw.hardwareSpec)))
+      throw new Error("硬件 spec 必须是 JSON 对象");
+    input.hardwareSpec = asObject(raw.hardwareSpec);
   }
   if ("deliverables" in raw) {
     input.deliverables = Array.isArray(raw.deliverables)
@@ -367,6 +367,11 @@ router.get("/all", requireAdmin, async (_req, res) => {
   }
 });
 
+router.get("/firmware-options", requireAdmin, async (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json(await publishedOptions());
+});
+
 /** 模板示例软件产物下载：按模板绑定的示例产品实时校验归属后代理下载 */
 router.get(
   "/:id/demo/software/:kind/:taskId",
@@ -492,7 +497,7 @@ router.get("/:id/export", requireAdmin, async (req, res) => {
         capabilities: asArray(item.capabilities_json),
         constraints: asObject(item.constraints_json),
         brief: asObject(item.brief_json),
-        hardwareSpec: asObject(item.hardware_spec_json),
+        hardwareSpec: buildProductTemplateSnapshot(item).hardwareSpec,
         deliverables: asArray(item.deliverables_json),
         questions: asArray(item.questions_json),
         difficulty: item.difficulty,
@@ -577,6 +582,8 @@ router.post("/generate", requireAdmin, async (req, res) => {
   try {
     const idea = String(req.body?.idea ?? "");
     const draft = await generateTemplateDraft({ idea });
+    // 草稿模型不能替管理员决定专用固件关联。
+    if (draft.input.hardwareSpec) delete draft.input.hardwareSpec.firmwareTemplate;
     const duplicateName = await findDuplicateName(draft.input.name);
     res.json({
       draft: draft.input,
@@ -643,6 +650,7 @@ router.post("/from-product/:id", requireAdmin, async (req, res) => {
       }
       await updateProductTemplate(existing.id, {
         ...draft.input,
+        hardwareSpec: { ...buildProductTemplateSnapshot(existing).hardwareSpec, ...draft.input.hardwareSpec },
         name: existing.name,
         status: existing.status,
         enabled: existing.enabled === 1,

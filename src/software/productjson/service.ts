@@ -1,8 +1,13 @@
 import { getConversation } from "../../db/conversations";
+import { isDeepStrictEqual } from "node:util";
 import { bindingGuide } from "./cloudAgentBinding";
-import { needsToyPeripheralSetup, JL_TOY_SCOPE, softwareIntentText } from "./defaultModule";
+import { JL_TOY_SCOPE } from "./defaultModule";
+import { pinPlanText, verifyPinPlan } from "./pinPlan";
 import { openRevision, tagRevision, type Revision } from "./revision";
-import { compileProductJson } from "./compile";
+import { compileProductJson, assessProductJson } from "./compile";
+import { isFirmwareRef } from "../firmwareTemplates/reference";
+import { frozenVersion } from "../firmwareTemplates/registry";
+import { compileVersion, materializeVersion } from "../firmwareTemplates/generate";
 // 产品版本 JSON / 固件分支的编排：spec → 编译校验 → 落盘 → （可选）平台在线构建固件。
 //
 // 永不抛异常：失败以 {ok:false, error} 返回，由调用方（对话流程）落任务终态。
@@ -29,10 +34,13 @@ import {
   type ProductJsonSettings,
 } from "./config";
 import { saveProductJsonArtifacts, saveSpecAttempt, type ProductJsonSummary } from "./compile";
-import { runProductJsonLive, type LiveFirmwareResult } from "./live";
+import { assignedDogPins, describeDog, dogTemplate, usesDogTemplate } from "./mechanicalDog";
+import { checkJlProduct, runProductJsonLive, type LiveFirmwareResult } from "./live";
 import type { ProductJsonModule } from "./lib";
 import { buildProductJsonSpec } from "./spec";
-import type { VoicePreference } from "./voiceOptions";
+import { describeVoicePreference, type VoicePreference } from "./voiceOptions";
+import { verifySelectedVoice, verifyVersionVoice } from "./platformVoice";
+import { loadWakeRevisionBase } from "./wakeRevision";
 
 const logger = createChildLogger("productjson");
 
@@ -43,7 +51,7 @@ export interface ProductJsonPipelineInput {
   brief: RequirementBrief;
   /** 只含软件范围的需求文本 */
   requirement: string;
-  /** 用户在生成前选定的唤醒词/音色/开机播报 */
+  /** 用户在生成前选定的语音配置 */
   voice?: VoicePreference;
   taskId: string;
   /** 产物归属（软件固件列表按会话 → 产品聚合） */
@@ -139,16 +147,29 @@ export async function runProductJsonPipeline(
     input.signal?.throwIfAborted();
     phase("配置", "spec", "解析需求，生成产品版本配置（spec）");
     const jl = input.module.pSystem === "jl_ac791n";
+    const plan = input.brief.pinPlan;
+    const uploaded = isFirmwareRef(plan?.template) ? await frozenVersion(plan.template) : undefined;
+    if (uploaded && input.module.name !== uploaded.summary.module) throw Error("已关联的模板与生成模组不一致");
     if (jl && shouldRunProductJsonLive(input.settings) && isProductJsonLiveConfigured(input.settings)) {
       journal = await openRevision({...input,requirement:input.brief.softwareRequirement || input.requirement});
     }
+    const scene = uploaded?.summary.sceneId ?? (/纯离线|完全离线|禁止联网|不要联网/.test(input.brief.softwareRequirement || input.requirement) ? 1 : 2);
+    const toy = jl && usesDogTemplate(input.brief);
     const pending = journal?.state.pending;
-    const parent = journal?.state.previous;
+    if (pending && input.brief.pinPlan && !isDeepStrictEqual(pending.spec.dog?.pinPlan ?? pending.spec.pinPlan, input.brief.pinPlan))
+      throw Error("未完成版本与当前引脚表不一致，已停止恢复，避免复用旧接线。");
+    if (pending && (Number(pending.doc.scene_id)!==scene || (toy && pending.spec.dog?.template !== dogTemplate))) {
+      await journal!.save({...pending,stage:"failed"});
+      throw Error("旧任务场景或外设配置不完整，已终止旧版本。请重试生成新产品。");
+    }
+    const previous = journal?.state.previous;
+    const parent = previous?.spec?.firmwareTemplate === (uploaded ? plan?.template : undefined) ? previous : undefined;
 
     const spec = pending ? {
-      spec:pending.spec, compiled:{...await compileProductJson(pending.spec), doc:pending.doc},
-    } : await buildProductJsonSpec({
+      spec: pending.spec, compiled: await assessProductJson(pending.doc),
+    } : uploaded && plan ? await compileVersion(uploaded,plan,{...input,briefId:input.brief.id}) : await buildProductJsonSpec({
       previous:parent?.spec,
+      wakeRevision: !jl && input.voice ? await loadWakeRevisionBase(input) : undefined,
       config: input.config,
       module: input.module,
       brief: input.brief,
@@ -166,14 +187,29 @@ export async function runProductJsonPipeline(
       onLog: (line) => log(line),
       onUsage: input.onUsage,
     });
+    if (pending) {
+      // 已提交的 SDK 不能在本地覆盖，恢复前核对旧文档与本次选择及编译结果。
+      const expected = uploaded && plan
+        ? await materializeVersion(uploaded, plan, input.voice)
+        : (await compileProductJson(pending.spec)).doc;
+      try {
+        verifyVersionVoice(expected._ver_list[0], pending.doc._ver_list[0], "未完成版本");
+        if (input.voice) verifySelectedVoice(pending.doc, input.voice);
+      } catch (err) {
+        await journal!.save({ ...pending, stage: "failed" });
+        throw Error(`${message(err)}。已停止恢复，请重新生成。`);
+      }
+    } else if (input.voice) verifySelectedVoice(spec.compiled.doc, input.voice);
     if (!spec.compiled.ok) throw Error(spec.compiled.errors.join("；"));
     if (journal && !pending) tagRevision(spec.compiled.doc,input.taskId);
     summary = spec.compiled.summary;
-    const toy = input.module.pSystem === "jl_ac791n" &&
-      needsToyPeripheralSetup(softwareIntentText(input.brief));
+    if (jl) checkJlProduct(spec.compiled.doc, scene, spec.spec.dog, undefined, spec.spec.jl?.voiceChat);
+    if (input.brief.pinPlan) verifyPinPlan(spec.compiled.doc, input.brief.pinPlan);
+    if (toy && !spec.spec.dog) throw Error("缺少玩具动作与引脚表，已停止提交");
     if (toy) spec.compiled.warnings.push(JL_TOY_SCOPE);
     const voiceText = input.voice
-      ? `唤醒词「${summary.wakeupWords[0] || input.voice.wakeupWord}」 · 音色 ${input.voice.speakerName || input.voice.speaker} · 开机播报「${input.voice.welcome}」`
+      ? describeVoicePreference({ ...input.voice, wakeupWords: summary.wakeupWords,
+          wakeupSensitive: summary.wakeupSensitive, wakeReplies: summary.wakeReplies })
       : "";
     log(`产品版本 JSON：${summarize(summary)}`);
     if (voiceText) log(`用户选定语音：${voiceText}`);
@@ -229,12 +265,15 @@ export async function runProductJsonPipeline(
       "在 cloudAgent 的「产品 → 软件固件」中找到本版本，选择「配置智能体」。可直接获取体验码，也可登录自己的 SmartPi 账号创建或选择智能体。",
       ...bindingGuide(features.binding,features.mcp),
     ] : [];
-    const coverage = features ? [
+    const coverage = uploaded && plan ? `使用固件模板「${uploaded.name}」v${uploaded.version}。${uploaded.summary.mcp ? "此版本包含 MCP 工具发布配置。" : ""}\n${pinPlanText(plan)}` : features ? [
       toy ? JL_TOY_SCOPE : "",
+      spec.spec.dog ? "机械小狗模板 · 五路 50Hz 舵机，"+spec.spec.dog.images.length+" 张表情图。"+describeDog(spec.spec.dog)+"UART0 已预留，日志输出需实测。\n" +
+        assignedDogPins(spec.spec.dog).map(([,label,,port,pad])=>label+" "+port+"（焊盘 "+pad+"）").join("、") : "",
       features.agent ? "已启用固件内置智能体" : "",
-      guide.length ? `云端智能体待扫码绑定。请在${setupPath}中选择本版本的「配置智能体」，获取体验码或创建个人智能体。` : "",
+      guide.length ? `云端智能体待扫码绑定。点击下方「配置智能体」获取绑定码，也可在${setupPath}中配置。` : "",
       features.mcp ? "已配置 MCP 工具发布，调用需设备授权" : "",
-      features.display === "st7789" ? "ST7789 字幕屏 320×240，SDA PC10、SCL PC09、CS PC08、DC PC07" : "",
+      spec.spec.pinPlan?.pins.length ? pinPlanText(spec.spec.pinPlan) : "",
+      features.display === "st7789" ? "ST7789 320×240，流式语音对话界面" + (features.voiceChat ? "已开启" : "已关闭") : "",
       features.display === "gc9d01" ? "GC9D01 单屏 160×160 已配置初始化和空白页，未配置字幕或双眼动画" : "",
       features.touch ? "GST820 屏幕触控已占用 PA07、PA08、PC05，需绑定控件动作" : "",
       features.lte ? "4G 模组使用 UART0（PA05/PA06，921600），需外接模块" : "",
@@ -254,6 +293,8 @@ export async function runProductJsonPipeline(
       try {
         const manual = buildProductManual(spec.compiled.doc, {
           bindingGuide:guide,
+          toy:spec.spec.dog,
+          pinPlan:spec.spec.pinPlan,
           voice: input.voice,
           taskId: input.taskId,
           productJsonFileName: artifacts.filename,
@@ -338,12 +379,12 @@ export async function runProductJsonPipeline(
     }
 
     phase("平台", "login", "登录平台并导入产品");
-    const revision: Revision | undefined = pending ?? (journal ? {
-      key:journal.key, spec:spec.spec, doc:spec.compiled.doc, taskId:input.taskId, stage:"ready",
+    const revision: Revision | undefined = pending ?? (journal || uploaded ? {
+      key:journal?.key ?? input.taskId, spec:spec.spec, doc:spec.compiled.doc, taskId:input.taskId, stage:"ready",
     } : undefined);
     input.signal?.throwIfAborted();
     const live: LiveFirmwareResult = await runProductJsonLive({
-      revision, parent, save:journal?.save,
+      revision, parent:Number(parent?.doc?.scene_id)===scene ? parent : undefined, save:journal?.save,
       settings: input.settings,
       doc: spec.compiled.doc,
       signal: input.signal,

@@ -1,6 +1,7 @@
 import { defaultMicSocket } from "../audioRequirements";
+import { hardwarePortName } from "../portNames";
 import { capabilityPrompt } from "./capabilities";
-import { checkDedicated, checkPowerPathEvidence, dedicated, sharedRules, powerPaths, pathsPrompt, ph2Ports, ph2Prompt, inputSource, discrepancies, modelKey, optionalField, type Inventory } from "./inventory";
+import { checkDedicated, checkPowerPathEvidence, dedicated, sharedRules, powerPaths, pathsPrompt, ph2Ports, ph2Prompt, inputSource, discrepancies, modelKey, optionalField, spiHeaderFlags, type Inventory } from "./inventory";
 import { z } from "zod";
 import type { InterfaceRequirements } from "../interfaceRequirements";
 import type { DesignDomain } from "../designDomain";
@@ -12,7 +13,7 @@ import { controllerModel, controllerOptions, groundedModel, resolveControllerRef
 const quote = z.string().trim().min(1).max(500);
 const positive = z.number().finite().positive();
 const pin = z.string().trim().regex(/^[A-Za-z0-9_]{1,20}$/);
-const port = pin.transform(s => s.toUpperCase().replace(/^(P[A-Z])0+(\d+)$/, "$1$2"));
+const port = pin.transform(hardwarePortName);
 const mic = z.enum(["external2P", "onboardECM", "digital"]);
 const portsShape = {
   SDA: optionalField(port), SCL: optionalField(port), DC: optionalField(port), CS: optionalField(port),
@@ -45,9 +46,21 @@ const portCountShape = {
   quantity: positive.int().max(256),
 };
 const programmingShape = { tx: pin, rx: pin, evidence: quote };
+const headerPinCount = z.preprocess(value => {
+  const match = typeof value === "string" && /^(\d{1,2})\s*[Pp]?$/.exec(value.trim());
+  return match ? Number(match[1]) : value;
+}, positive.int().max(99));
+// Older plans used size for the pin count. Do not advertise it to the model:
+// screen diagonals and resolutions are not connector specifications.
+const legacyDisplaySize = z.preprocess(value => {
+  if (typeof value === "string" && /^(?:\d+\.\d+|\d+(?:\.\d+)?\s*(?:英?寸|in(?:ch(?:es)?)?|["″])|\d+\s*[x×]\s*\d+)$/i.test(value.trim()))
+    return undefined;
+  return value;
+}, optionalField(headerPinCount));
 const displayShape = {
-  headerPins: optionalField(positive.int().max(99)), size: optionalField(positive.int().max(99)), pitch: optionalField(positive), spi: z.boolean(),
-  evidence: optionalField(quote), ports: z.preprocess(value => value == null ? {} : value, ports),
+  headerPins: optionalField(headerPinCount), pitch: optionalField(positive), spi: z.boolean(),
+  evidence: optionalField(z.union([quote, z.array(quote).min(1).max(6)])),
+  ports: z.preprocess(value => value == null ? {} : value, ports),
   supply: z.enum(["module3V3", "3V3", "unspecified"]),
 };
 
@@ -90,8 +103,8 @@ const factsShape = {
   speaker2P: z.boolean(),
   uart4P: z.boolean(),
   programming: z.object(programmingShape).strip().nullable(),
-  display: z.object(displayShape).strip().refine(d => (d.headerPins ?? d.size) !== undefined &&
-    (d.headerPins === undefined || d.size === undefined || d.size === d.headerPins), "请填写排母针数 headerPins")
+  display: z.object({ ...displayShape, size: legacyDisplaySize }).strip().refine(d => (d.headerPins ?? d.size) !== undefined &&
+    (d.headerPins === undefined || d.size === undefined || d.size === d.headerPins), "请核对排母针数，只用 headerPins 填写针数，不填屏幕尺寸")
     .transform(({headerPins, ...display}) => ({...display, size:headerPins ?? display.size!})).nullable(),
   conflicts: z.array(quote).max(8),
 };
@@ -138,7 +151,8 @@ export const FACTS_PROMPT = [
   "facts." + sharedRules,
   "facts." + pathsPrompt,
   "facts." + ph2Prompt,
-  'speaker2P 仅独立 SPK± 二针喇叭座。uart4P 仅明确 TX/RX/GND 加空脚。指定主控烧录口脚号时 programming={"tx":"18","rx":"19","evidence":"@1"}，否则 null。明确针数的屏幕排针或排母才填 display={"headerPins":8,"pitch":2.54,"spi":true,"ports":{"SDA":"PA1"},"supply":"unspecified"}，headerPins 是排母针数（如 2.0 寸屏的 8P 排母填 8），pitch 是针距 mm 可省，ports 仅填原文明示的 SDA/SCL/CS/DC 脚号，未指定的信号省略（不得填 null），全部未指定时 ports 填 {}，supply=module3V3/3V3/unspecified。',
+  'speaker2P 仅独立 SPK± 二针喇叭座。uart4P 仅明确 TX/RX/GND 加空脚。指定主控烧录口脚号时 programming={"tx":"18","rx":"19","evidence":"@1"}，否则 null。',
+  '明确针数的屏幕排针或排母才填 display={"headerPins":8,"pitch":2.54,"spi":true,"evidence":"@1","ports":{"SDA":"PA1"},"supply":"unspecified"}。headerPins 只填排母针数整数（如 2.0 寸屏的 8P 排母填 8），不填屏幕尺寸或分辨率。display.evidence 只填标明针数的单个原文编号字符串，不填数组。pitch 是针距 mm 可省，ports 仅填原文明示的 SDA/SCL/CS/DC 脚号，未指定的信号省略（不得填 null），全部未指定时 ports 填 {}，supply=module3V3/3V3/unspecified。',
 ].join("\n");
 
 type ReviewCode = "MISSING_PARAMETER" | "UNSUPPORTED_FEATURE" | "EXTRACTION_MISMATCH" | "ELECTRICAL_CONFLICT";
@@ -180,11 +194,16 @@ export function resolveRequirement(raw: unknown, source: string, profile?: Modul
   }
   const { power, microphone: m, controller, display, programming } = facts;
   power.evidence = power.evidence.map(cite);
-  for (const item of [...(facts.powerPaths ?? []), ...(power.inputs ?? []), m, display, programming, facts.controlOutput])
+  if (display?.evidence) {
+    // Validate every reference before retaining the primary quote in the IR.
+    display.evidence = Array.isArray(display.evidence) ? display.evidence.map(cite)[0] : cite(display.evidence);
+  }
+  for (const item of [...(facts.powerPaths ?? []), ...(power.inputs ?? []), m, programming, facts.controlOutput])
     if (item?.evidence) item.evidence = cite(item.evidence);
   checkPowerPathEvidence(facts.powerPaths);
   if (facts.conflicts.length) throw new RequirementConflict("需求冲突：" + facts.conflicts.join("；"));
   const domain = resolveDomain(power);
+  if (display) facts.dedicated = spiHeaderFlags(source, facts.dedicated, display.spi);
   checkDedicated(source, facts.dedicated);
   // Avoid selecting a board-mounted capsule based solely on the planner's preference.
   if (m && m.allowed.includes("onboardECM") && !m.allowed.includes("digital") && defaultMicSocket(source)) {
@@ -229,7 +248,11 @@ export function resolveRequirement(raw: unknown, source: string, profile?: Modul
     channel: m?.channel, speaker2P: facts.speaker2P, uart4P: facts.uart4P, display: header,
   };
   const directBattery = /(?:^|[，。；：\n\s])电池正极直连(?:模组|主控)\s*VCC\b/i.test(source);
-  const batteryProtection = /(?:电池经(?:过)?(?:电池|电芯)?保护电路|(?:需包含|必须包含|板载|需设计|需增加)(?:充电管理[与和、])?(?:电池|电芯)保护电路)/.test(source);
+  const batteryProtection = source.split(/[，,。；;\n]/).some(clause => {
+    const text = clause.replace(/\s/g,"");
+    if (/(?:不需要?|不要|不配|不经|不设|不得|禁止|取消|可选|自带|外置|板外|无需)[^。；]{0,32}(?:保护|DW01)/i.test(text)) return false;
+    return /电池经(?:过)?(?:电池|电芯)?保护电路|(?:需包含|必须包含|板载|需设计|需增加|配|经)(?:充电管理(?:电路)?(?:[（(][^）)]{1,32}[）)])?[与和、及])?(?:电池|电芯)保护电路/.test(text);
+  });
   const noIndicators = /(?:不配置|不使用|不放|不要|不设|不需要|无需|禁止|不得|不加|不装)(?:用户未要求的)?(?:屏幕|按键|显示屏|实体按键|、|和|及|\s)*(?:充电|状态|电源|LED)?指示灯/i.test(source);
   return freezeSnapshot({ version: 1 as const, facts, domain, interfaces, ...(directBattery ? {directBattery} : {}),
     ...(requiresPumpSwitch(source) ? {pumpSwitch:true} : {}),
@@ -280,7 +303,7 @@ export function decisionPrompt(ir: RequirementIR): string {
   const d = ir.facts.dedicated;
   return (ir.noIndicators ? "禁止添加指示灯、充电 LED 和对应限流支路，MCP73831 的 STAT 标 nc。\n" : "") +
     (ir.pumpSwitch ? "水泵外接两针端子，一脚接 +5V，另一脚接 N 沟道 MOSFET 漏极，源极接 GND。栅极经电阻接独立 GPIO 并下拉到 GND。续流二极管 K 接 +5V、A 接漏极。可用 Transistor_FET:AO3400A 和 Diode:SS14 做诊断，额定电流和温升必须另核。\n" : "") +
-    (ir.batteryProtection ? "单节电池板载保护采用 DW01A 和 DMG9926UDM。电池座正极与 MCP73831 脚3 同网，负极 BAT_NEG 仅接 DW01A 脚6、滤波电容负端和 MOS 脚3。MOS 脚1 接系统 GND，2/5 共漏同网，4 接 DW 脚1 OD，6 接 DW 脚3 OC。DW 脚2 经 1k 接系统 GND，脚5 经 100Ω 接电池正极并以 100nF 接 BAT_NEG，脚4 悬空。禁止短接 BAT_NEG 与系统地。\n" : "") +
+    (ir.batteryProtection ? "单节电池板载保护须预留 DW01A、双 MOS、两颗电阻及去耦电容。电池座正极接实选充电芯片的 BAT 输出（TP4056-42-ESOP8 脚5，MCP73831-2-OT 脚3）。负极 BAT_NEG 仅接 DW01A 脚6、滤波电容负端和放电 MOS 源极。按实选管脚表核对共漏端及充放电方向。若选 DMG9926UDM，脚3 接 BAT_NEG，脚1 接系统 GND，2/5 共漏同网，4 接 DW 脚1 OD，6 接 DW 脚3 OC。DW 脚2 经 1k 接系统 GND，脚5 经 100Ω 接电池正极并以 100nF 接 BAT_NEG，脚4 悬空。禁止短接 BAT_NEG 与系统地。\n" : "") +
     (ir.directBattery ? "电池正极与主控 VCC 必须同网，不能串联二极管。未要求 USB 直供主控时，USB 仅供充电管理，禁止另加 USB 到主控的供电支路。\n" : "") +
     (ir.interfaces.speakerOutput ? "原文允许喇叭或 2P 喇叭插座，选用独立 Connector_Generic:Conn_01x02 喇叭座，1 接 SPK+、2 接 SPK-，不得悬空。喇叭外接，不另检索或导入喇叭本体。\n" : "") +
     (d?.swd4P ? "独立 4P SWD 座接主控 SWDIO、SWCLK、3V3、GND。\n" : "") +

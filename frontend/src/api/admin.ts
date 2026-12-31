@@ -2,6 +2,7 @@ import { http } from "./client";
 import type { ChatAttachment, RequirementBrief } from "@/types";
 import type { PlatformScope } from "@/utils/platformScope";
 import type { HomeStarterIdea } from "@/utils/homeStarterIdeas";
+import type { ProductInspiration } from "../../../src/productInspirations";
 
 export interface PageResult<T> {
   list: T[];
@@ -314,6 +315,7 @@ export interface AdminPlatformSettings {
   logoUrl: string | null;
   scope: PlatformScope;
   homeStarterIdeas: HomeStarterIdea[];
+  productInspirations: ProductInspiration[];
   updatedAt?: string;
 }
 
@@ -985,6 +987,10 @@ export const adminApi = {
   updateHomeStarterIdeas: (ideas: HomeStarterIdea[]) =>
     http
       .put<AdminPlatformSettings>("/admin/platform/starter-ideas", { ideas })
+      .then((r) => r.data),
+  updateProductInspirations: (items: ProductInspiration[]) =>
+    http
+      .put<AdminPlatformSettings>("/admin/platform/product-inspirations", { items })
       .then((r) => r.data),
   uploadPlatformLogo: (dataUrl: string) =>
     http

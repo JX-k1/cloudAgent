@@ -37,7 +37,7 @@ function mock() {
     operateAgent(scope, body, settings, async () => client) as Promise<any>;
   return { call, calls };
 }
-test("京东体验版只取码，二维码内容保持原样", async () => {
+test("体验版只取码，二维码内容保持原样", async () => {
   const { call, calls } = mock();
   const response = await call("1:t", { action: "trial" });
   assert.equal(decode(response.qr), qrContent);

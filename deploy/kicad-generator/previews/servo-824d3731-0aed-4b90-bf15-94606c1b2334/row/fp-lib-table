@@ -1,0 +1,4 @@
+(fp_lib_table
+  (version 7)
+  (lib (name "ci03t")(type "KiCad")(uri "${KIPRJMOD}/libs/ci03t.pretty")(options "")(descr ""))
+)

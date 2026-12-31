@@ -4301,7 +4301,7 @@
       },
       "default_env": {
         "goods_id": 1,
-        "scene_id": 1,
+        "scene_id": 2,
         "module_id": 52
       },
       "default_voice": {

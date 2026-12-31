@@ -1,5 +1,18 @@
 import { http } from "./client";
+import { isManagedFirmwareId } from "@/utils/productTemplate";
 import type { ProductTemplate } from "@/types";
+
+export interface FirmwareTemplateOption {
+  id: string;
+  label: string;
+  wiring: string;
+}
+
+export async function listFirmwareTemplateOptions(): Promise<FirmwareTemplateOption[]> {
+  const { data } = await http.get<FirmwareTemplateOption[]>("/product-templates/firmware-options");
+  // 兼容尚未重启的旧服务，选择器只接受管理库中可关联的模板 ID。
+  return data.filter((item) => isManagedFirmwareId(item.id));
+}
 
 export interface ProductTemplateInput {
   name?: string;

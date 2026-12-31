@@ -1,0 +1,5 @@
+** Found 1 DRC violations **
+[silk_over_copper]: Silkscreen clipped by solder mask; warning
+    @{'x': 130.762, 'y': 119.704}: C1 的参考字段
+    @{'x': 132.5, 'y': 120.0}: F.Cu 上 U1 的焊盘 1 [+5V]
+** Found 0 unconnected pads **

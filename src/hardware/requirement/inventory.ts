@@ -45,6 +45,16 @@ const dedicatedShape = {
 };
 export const dedicated = z.object(dedicatedShape).strip();
 const DEDICATED_KEYS = Object.keys(dedicatedShape).join("、");
+// Both extractors can independently ground a missing flag in an explicit SPI
+// display header. A negative flag or incompatible interface is still a conflict.
+export function spiHeaderFlags(source: string, flags: z.infer<typeof dedicated> | undefined, spi: boolean) {
+  const explicit = source.split(/[。；;\n]/).some(clause =>
+    !/禁止|取消|不(?:要|需|用|接|引出|设计)|无需|可选|I2C|另行|额外/i.test(clause) &&
+    /(?:显示|屏幕|屏接口|TFT|OLED|ST7789)[^，,]{0,36}\bSPI\b|\bSPI\s*(?:显示|屏|TFT|OLED|ST7789)/i.test(clause) && /排[针母]/.test(clause));
+  if (!explicit) return flags;
+  if (!spi || flags?.spiDisplay === false) throw new Error("请核对原文明示的 SPI 屏排针或排母，补齐 dedicated.spiDisplay");
+  return { ...flags, spiDisplay: true };
+}
 // Catch silent omissions of explicitly named connections in either extraction.
 export function checkDedicated(source: string, ports?: z.infer<typeof dedicated>) {
   const clauses = source.split(/[。；;\n]/).filter(s => !/禁止|取消|不(?:要|需|用|接|引出|设计)|无需|可选/.test(s));
@@ -63,6 +73,10 @@ export const sharedRules = [
   "区分用户约束、待选型事项与实际矛盾。输入输出指标已给出、未限定稳压器型号或拓扑（LDO 或开关型），由设计阶段按电流及温升选型。通用外接屏已明确接口、针数与针序而未指定针距，可在选型时决定，pitch 省略。不得把这些设计选择列为冲突或缺参。已指定的尺寸、型号、额定值和真实电气矛盾不得忽略。",
   "型号或系列同时出现简称和全称时，取原文明示的最具体型号或系列，不添加后缀。仅指定系列时按 family 匹配。接口 owner 使用同一名称。探头供电电压不代表其模拟输出电压。",
   "外接模拟探头接主控 ADC 算一路 ADC 输入。引出 TX/RX 用于烧录或调试但未指定脚号时，按 UART 计数，不填写专用烧录口。板内 MOS 栅极驱动不算独立 GPIO 接口。明确针数的屏幕排针或排母均计为屏幕接口，屏幕专用 I2C 不重复计数。",
+  "固件锁定引脚表约束实际接线和复用，表中焊盘、GPIO 默认功能及内部驱动不自动增加对外端子。按原文要求独立引出的接口计数，舵机 3P 座含信号、电源、地，每路计一个 PWM 且 ground=true。升压后分给多个负载的同一稳压轨只计一次。供电路径 evidence 必须引用提到该输入源的句子，不能只引用下游负载或稳压轨。",
+  "powerPaths 按起点到最终负载记录，路径可以经过变换器。若原文明示整机由电池供电、电池升压产生的轨给模组 VCC 供电，USB 仅给电池充电，分别列出 battery→controller 与 usb→battery。前者引用明确电池供电的原句，不代表电池直连。仅列出电池规格或升压输出电压不足以确定取电路径，来源不明或存在冲突时仍须提出。",
+  "锁定表中只有 GPIO_端口名且没有指定用途的脚保留原功能，不要求用户补充外接用途。要求烧录且锁定表中 UART 的 TX、RX 均有明确焊盘时，按焊盘号填写 programming，不能再计作一个独立 UART。明确 SPI 显示排母要填 dedicated.spiDisplay=true。单个 2P 咪头座允许 M1±/M2± 二选一时，保留为单个接口，由设计选一对，禁止混接。",
+  "端口名按相同字母组和十进制编号比较，前导零不改变端口（如 PC05 与 PC5）。对照器件库时核对同一焊盘上以斜杠分隔的完整名称，锁定表明确选中的端口不再追问。不同编号、不同字母组、错误焊盘或 no_connect 仍须报告冲突。",
   "speaker2P 仅表示要求独立双针喇叭座。若允许喇叭直连或使用 2P 插座，插座非强制，填 false。",
   'dedicated 只允许 ' + DEDICATED_KEYS + ' 这些布尔键，按需填 true，无则 {}；不得新增其他键，例如 I2C 屏不得写 i2cDisplay。I2C/SPI 屏幕接口用 peripherals.displayHeader 与 displayPins 表示，专用信号不重复计入 interfaces。4P SWD 调试座不计入 TX/RX programming。继电器 COM/NO 负载端子不计入信号端口或控制板供电。其他调试或触点规格不可擅自等同。',
   'SPI 屏不论使用排母、排针或 FPC，专用 SPI、CS、DC、RST、背光均随屏验收，不计入独立端口和 controlOutput。另行引出的 SPI/GPIO/PWM 必须照计。只有明确排针或排母针数才填屏幕排母字段。开发板底板缺实际引脚图、排针规格、取电轨或屏幕连接器及针序时逐项提出补充问题，禁止猜测。',
@@ -79,7 +93,7 @@ const interfaceShape = {
 };
 const powerDomainShape = {
   role: z.enum(["input","output","battery","regulated"]), voltage: voltage.nullable(),
-  source: optionalField(inputSource), minCurrentMa: optionalField(voltage), evidence,
+  source: optionalField(inputSource), minCurrentMa: optionalField(voltage), peakCurrentMa: optionalField(voltage), evidence,
 };
 const peripheralsShape = {
   microphone: z.enum(["none","external2P","onboardECM","either","digital"]),
@@ -130,7 +144,9 @@ export const INVENTORY_PROMPT = [
   "kind=digital/battery/motor/dc_conversion/mains_conversion(市电变换供电)/mains_switch(触点通断)/mains_measurement(采集)/mains_control(调功)/mains_mixed(兼有多种板载市电功能)/unknown。input=dc/usb/battery/ac_mains/unknown 仅为其中一个输入的兼容摘要，多路供电任取一路，无优先级。仅控制外部功率板不算板载市电，板载触点承载市电则 onboardMains 和 switchesMains 均为 true。不确定填 null。",
   "顶层 " + sharedRules,
   '顶层 evidence 填板载供电或市电归属句的编号。controllers 列所有指定的 MCU、主控芯片或模组，如 {"model":"STM32F103C8T6","quantity":1,"match":"exact","evidence":"@1"}，仅指定系列填 family，不能因不是语音模组而漏掉。',
-  'interfaces 只计必须独立引出的信号接口，每种合并数量。如 {"type":"PWM","quantity":4,"independent":true,"ground":true,"direction":"out","owner":"主控型号","evidence":"@1"}。type=PWM/GPIO/PWM_OR_GPIO(二选一)/UART/I2C/SPI/ADC/CAN/DAC。并列要求分列。独立通道为 true，ground 仅明确同座参考地时 true，owner、direction(in/out/bidirectional)、voltage(主控侧逻辑电平数字)只在明确时填。单个接口数量为1。UART 按 TX/RX 对计。已填 programming 的烧录口、屏幕专用信号和音频单列在 peripherals，不重复统计。仅描述与5V对端兼容不算要求接口电压。',
+  'interfaces 只计必须独立引出的信号接口，每种合并数量。如 {"type":"PWM","quantity":4,"independent":true,"ground":true,"direction":"out","owner":"主控型号","evidence":"@1"}。type=PWM/GPIO/PWM_OR_GPIO(二选一)/UART/I2C/SPI/ADC/CAN/DAC。并列要求分列。每项必填 type、quantity、independent、ground、evidence。independent 和 ground 必须是布尔值，独立通道 independent=true，明确同座参考地时 ground=true，否则填 false，不能省略。owner、direction(in/out/bidirectional)、voltage(主控侧逻辑电平数字)只在明确时填。单个接口数量为1。UART 按 TX/RX 对计。已填 programming 的烧录口、屏幕专用信号和音频单列在 peripherals，不重复统计。仅描述与5V对端兼容不算要求接口电压。',
+  'powerDomains 的 source 只用于 input 或 battery。regulated 和 output 必须省略 source，即使已知上游电源也不填。例如电池升压到 5V 的内部轨填 {"role":"regulated","voltage":5,"evidence":"@2"}。',
+  '同一输出轨的连续下限用 minCurrentMa，另有明确峰值要求用 peakCurrentMa，单位均为 mA。原文明确要求多路峰值叠加预留时，记录指定各路的合计预算并引用原句，不把峰值当持续值。不自行假设其他负载同时动作或推断器件额定值。已表达的指标无需在 unresolved 重复解释字段，有冲突、超限或无法确定的额定值仍须列出。',
   'powerDomains 至少一项。逐项列出本板全部外部供电域和明确要求由本板稳压产生的内部电源轨。每个外部供电输入必须单独列出，含供电兼充电、备用电源等。USB 与电池共用系统电源也分两项，例如 {"role":"input","source":"usb","voltage":5,"evidence":"@1"} 和 {"role":"battery","source":"battery","voltage":3.7,"evidence":"@1"}。输入必须有 source=usb/dc/ac_mains/battery，电池统一用 role=battery，其余输入 role=input。role=input/output/battery/regulated(板上独立稳压产生的内部轨)，例如外供 5V 再稳压到 3.3V 给 MCU 应列 input 5 和 regulated 3.3。标称电压未知填 null。minCurrentMa 仅记录原文明示的板上稳压轨（regulated）或对外输出（output）必须具备的输出能力，单位 mA。不得把输入电流或外部负载电流填入。模组内部供电、电平、外部功率板不计作本板电源端口。',
   "peripherals.microphone=none/external2P/onboardECM/either(外接或板载驻极体)/digital。speaker2P 指独立双针喇叭，programming 仅明确指定 TX/RX 脚号的烧录口，displayHeader 指指定针数的屏幕排针或排母，为 true 时 peripherals 必须另填 displayPins 表示排母针数（如 2.0 寸屏用 8P 排母填 8），button=required/forbidden/unspecified 指本板实体键。board 仅填写明确的 layers/maxWidthMm/maxHeightMm 数字。无法确定的关键要求、相互矛盾及无法表达的必要接口写入 unresolved，正常为空。",
 ].join("\n");
@@ -138,6 +154,7 @@ export const INVENTORY_PROMPT = [
 export function parseInventory(raw: string, source: string): Inventory {
   const decoded = inventorySchema.parse(JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)));
   const text = cleanSource(source);
+  if (decoded.peripherals.displayHeader) decoded.dedicated = spiHeaderFlags(text, decoded.dedicated, true);
   if (!decoded.unresolved.length) checkDedicated(text, decoded.dedicated);
   if (defaultMicSocket(text) && ["either","onboardECM"].includes(decoded.peripherals.microphone))
     decoded.peripherals.microphone = "external2P";
@@ -165,17 +182,26 @@ export function parseInventory(raw: string, source: string): Inventory {
   if (decoded.peripherals.displayHeader !== (decoded.peripherals.displayPins !== undefined))
     throw new Error("指定屏幕排母必须同时填写 displayPins 针数");
   const inputs = decoded.powerDomains.filter(p => p.role === "input" || p.role === "battery");
-  for (const p of decoded.powerDomains) {
+  for (const p of inputs) {
+    if (p.peakCurrentMa !== undefined) throw new Error("peakCurrentMa 仅用于稳压轨或输出，不能由输入或电池容量推算");
     if (p.role === "battery") p.source ??= "battery";
     if (p.role === "input" && inputs.length === 1) p.source ??= decoded.input;
-    if (p.role !== "input" && p.role !== "battery") {
-      if (p.source) throw new Error("输出和内部稳压轨不能填输入来源");
-      continue;
-    }
     if (!p.source || p.source === "unknown" || (p.role === "battery") !== (p.source === "battery"))
       throw new Error("请逐路填写与 role 对应的输入 source，电池必须使用 battery");
   }
   if (!inputs.some(p => p.source === decoded.input)) throw new Error("复核摘要 input 必须对应实际输入之一");
+  // A reviewer may repeat a declared upstream input on a converted rail.
+  // Never turn this label into an input or infer a power path from it.
+  for (const p of decoded.powerDomains) {
+    if (p.peakCurrentMa !== undefined && p.minCurrentMa !== undefined && p.peakCurrentMa < p.minCurrentMa)
+      throw new Error("电源峰值电流小于连续下限，请核对 peakCurrentMa 与 minCurrentMa");
+    if (p.role === "input" || p.role === "battery" || !p.source) continue;
+    const redundant = decoded.onboardMains === false && decoded.switchesMains === false &&
+      inputs.every(input => input.source !== "ac_mains" && input.voltage !== null && input.voltage <= 60) &&
+      (p.source === "unknown" || inputs.some(input => input.source === p.source));
+    if (!redundant) throw new Error("输出和内部稳压轨不能填输入来源，请独立列出各路输入并核对 source");
+    delete p.source;
+  }
   for (const path of decoded.powerPaths ?? []) {
     if (!inputs.some(p=>p.source===path.source) ||
       (path.to==="battery" ? !inputs.some(p=>p.source==="battery") : !decoded.controllers.length))

@@ -1047,6 +1047,15 @@ export class Builder {
     // JL-17T 的版本页是独立实现：这几个字段它会在 `assignCmd()`/`freshCmdWords()`
     // 里无条件读取，缺失会让页面打不开（yzs/qytl 页面没有这个要求，别扩散到其它模组）。
     if (pyStr(pyGet(this.cap, "p_system")) === JL_P_SYSTEM) {
+      // JL 固件脚本直接读取 params.goto_args，即使无参跳转也需要空数组。
+      for (const act of acts) {
+        for (const ctrl of act.ctrl_items) {
+          ctrl.params.goto_args = [];
+          ctrl.is_break = "1";
+          ctrl.cond_value = {};
+          ctrl.cond_right = [{}];
+        }
+      }
       for (const [key, value] of Object.entries(JL_CMD_DEFAULT)) {
         if (cmd_obj[key] === undefined) cmd_obj[key] = deepClone(value);
       }

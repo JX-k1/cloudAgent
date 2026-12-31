@@ -2,6 +2,7 @@ import { defineStore } from "pinia";
 import { reactive, ref } from "vue";
 import { getMessages } from "@/api/conversations";
 import { readSse } from "@/api/sse";
+import type { FirmwareVoicePreference as VoicePreference } from "@/api/software";
 import { deleteFeedback, getFeedbackBatch, putFeedback } from "@/api/feedback";
 import { useTasksStore } from "./tasks";
 import { normalizeBrief } from "@/utils/brief";
@@ -14,7 +15,6 @@ import type {
   TaskPhase,
   TaskStatus,
   ThinkingEntry,
-  VoicePreference,
 } from "@/types";
 
 export interface ChatMessageItem {
@@ -44,6 +44,8 @@ export interface ChatTaskItem {
 export interface ChatBriefItem {
   kind: "brief";
   brief: RequirementBrief;
+  /** 用任务 ID 关联已确认版本，不能靠卡片顺序猜测固件归属。 */
+  softwareTaskId?: string;
   recovery?: { status: string; projectId: number | null };
   /** 本版简报更新时对应的最新消息 ID，用于在历史里定位到正确的时间线位置 */
   contextMessageId?: number;
@@ -247,6 +249,7 @@ export const useChatStore = defineStore("chat", () => {
               item: {
                 kind: "brief",
                 brief: normalizeBrief(data.brief),
+                softwareTaskId: data.softwareTaskId,
                 recovery: data.recovery,
                 contextMessageId,
               },
@@ -757,6 +760,7 @@ export const useChatStore = defineStore("chat", () => {
                 item.kind === "brief" && item.brief.id === briefId,
             );
             if (briefItem) {
+              briefItem.softwareTaskId = frame.task.taskId;
               briefItem.brief = {
                 ...briefItem.brief,
                 status: "confirmed",
@@ -849,6 +853,8 @@ export const useChatStore = defineStore("chat", () => {
         },
         {
           method: "POST",
+          headers: options?.voice?.templateImages && Object.keys(options.voice.templateImages).length
+            ? { "x-firmware-images": "1" } : undefined,
           body: { action: options?.retry ? "retry" : "confirm", briefId, mode, voice: options?.voice },
           signal: controller.signal,
         },

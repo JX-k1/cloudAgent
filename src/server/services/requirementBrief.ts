@@ -1,4 +1,7 @@
 import { randomUUID } from "crypto";
+import { applyBriefPinPlan, briefPinGuidance } from "./briefPins";
+import { checkPinPlan, type ProductPinPlan } from "../../software/productjson/pinPlan";
+import type { FirmwareVersionRow } from "../../software/firmwareTemplates/types";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import type { ChatOpenAI } from "@langchain/openai";
 import type { BaseMessage } from "@langchain/core/messages";
@@ -94,6 +97,7 @@ export interface BriefCapabilityGap {
 export type RequirementVoiceMode = "offline" | "online" | "hybrid" | "not_voice";
 
 export interface RequirementBrief {
+  pinPlan?: ProductPinPlan;
   hardwareConfirmedFirst?: boolean;
   id: string;
   status: RequirementBriefStatus;
@@ -123,6 +127,10 @@ export interface RequirementBrief {
 }
 
 export interface BuildRequirementBriefInput {
+  firmwareTemplate?: ProductPinPlan["template"];
+  uploadedVersion?: FirmwareVersionRow;
+  productBrief?: string;
+  confirmedPins?: ProductPinPlan;
   signal?: AbortSignal;
   model: ChatOpenAI;
   input: string;
@@ -221,6 +229,8 @@ const BRIEF_SYSTEM_PROMPT_BASE = `你是一个软硬件产品需求分析师。�
    - 使用开发板底板时确认具体版本、排针图、排距和取电轨。屏幕需明确连接器、针序、背光供电，若有经核实的具体模块资料则直接沿用，缺关键参数时在 questions 中集中询问，禁止猜测。
 17. softwareRequirement 只写交给软件执行器的内容：要实现的功能与业务流程、界面/页面与交互、数据与存储、对外接口与协议、固件行为（驱动什么外设、用什么引脚与通信协议）、部署与运行环境。禁止写电路设计、PCB、原理图、器件选型、BOM、板框、层数、供电/电源设计、封装、结构件、打样与制造文件；产品没有软件内容时给空字符串。如果产品范围是「仅软件」，softwareRequirement 就是完整需求，按上面的范围写全。这段文字会直接作为软件任务的输入，硬件内容写进来会让执行器跑偏。
    - 每次生成和更新都填写 pwmBrightnessMemory。仅当用户明确要求模组直接通过 PWM 恢复上次亮度时填 "required"。固定档位、普通调光、明确排除记忆、接受改用固定档位、由外部控制器记忆或无关需求均填 "not_required"。依据用户最新确认的意图判断，能力限制说明不代表用户要求该功能。
+   - 按【当前产品接线】生成一致的软硬件需求。模组能力仅限定可选端口，平台编号和封装焊盘不同。产品模板只提供默认值，用户指定的可用接线优先。无关联时按模组能力自主分配，不能因产品名称相似或目录推荐而套用其他模板。JL-17T 自定义产品在 JSON 根字段 pinAssignments 返回使用的数字信号数组，每项包含 label、port、function，PWM 另加 frequency（整数 Hz）。只针对真实的端口占用、复用能力或电气冲突提问。禁止把配置支持说成平台已构建或真机已验证。
+   - 大模型语音对话与屏幕显示独立。用户未明确要求流式语音对话界面时不要添加该界面或对话字幕。用户明确要求开启时在 softwareRequirement 写明“开启流式语音对话界面”。用户指定图片数量和名称时原样记入软件需求。
    - 离线语音模组使用产品版本 JSON 时，PWM 占空比只能设固定整数或按固定步长增减。用户仅要求开关和调光时，开灯用固定档位，关灯输出 0，未指定的档位和步长列入 assumptions。不要自行添加恢复上次亮度、掉电记忆等功能，更新旧简报时也要核对用户原话。用户明确要求记忆时保留原需求，说明直接 PWM 配置无法绑定变量，在 questions 中确认是否接受固定开灯档位，不得擅自替换或承诺支持。
 18. hardwareRequirement 只能写用户**说过**的东西：用户没提按键/按钮/复位键，就不要写「按键」「轻触按键」「复位/强制关断按键」；没提指示灯，就不要写「电源指示灯/状态 LED」；没提喇叭、蜂鸣器、传感器、屏幕同理。允许的补全只有参数级细化（电压、电流、尺寸、板框、封装、工艺、器件等级），不能新增功能块或交互件。写完逐条自查：这句话在用户输入里有没有原话依据？没有就删掉。`;
 
@@ -886,6 +896,7 @@ export async function buildRequirementBrief(
       ? `【产品上下文】\n${input.productContext.slice(0, 3000)}`
       : "【产品上下文】\n暂无",
     chipContextLine(input.chipName, guidanceQuery),
+    briefPinGuidance(input),
     hardwareProfile
       ? `【硬件事实约束（已核实，必须服从；与用户要求冲突时必须先提问，不要照抄进可执行需求）】\n${renderModuleGuidance(hardwareProfile).join("\n")}`
       : "",
@@ -954,6 +965,7 @@ export async function buildRequirementBrief(
     };
 
     guardOnlineVoiceRecommendations(brief, guidanceQuery);
+    applyBriefPinPlan(brief, input, json.pinAssignments, json.firmwareCommands);
     if (!brief.plan.length) {
       brief.plan = ["确认需求范围", "实现核心功能", "验证并交付"];
     }
@@ -977,6 +989,7 @@ export function normalizeBrief(raw: any): RequirementBrief {
       : "clarifying";
   const brief: RequirementBrief = {
     id: String(raw?.id || ""),
+    ...(raw?.pinPlan ? { pinPlan: checkPinPlan(raw.pinPlan) } : {}),
     hardwareConfirmedFirst: raw?.hardwareConfirmedFirst === true,
     status,
     summary: cleanText(raw?.summary, 300),

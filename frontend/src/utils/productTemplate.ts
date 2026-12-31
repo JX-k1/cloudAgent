@@ -7,9 +7,42 @@ export interface ProductTemplateSnapshot {
   scope?: ProductScope;
   referenceMode?: "ai" | "kicad_project";
   productFamily?: string | null;
+  hardwareSpec?: Record<string, unknown>;
+  firmwareTemplate?: string | null;
   capabilities?: string[];
   deliverables?: unknown[];
   [key: string]: unknown;
+}
+
+/** 选择器和高级 JSON 编辑器使用同一份数据，避免保存时互相覆盖。 */
+export function templateHardwareSpec(raw: unknown): Record<string, unknown> | null {
+  if (typeof raw === "string") {
+    if (!raw.trim()) return {};
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  return raw && typeof raw === "object" && !Array.isArray(raw)
+    ? raw as Record<string, unknown>
+    : null;
+}
+
+export function withFirmwareTemplate(spec: Record<string, unknown>, id: string) {
+  const next = { ...spec };
+  if (id) next.firmwareTemplate = id;
+  else delete next.firmwareTemplate;
+  return next;
+}
+
+export function isManagedFirmwareId(id: unknown): id is string {
+  return typeof id === "string" && /^uploaded:[1-9]\d{0,9}$/.test(id);
+}
+
+export function copyTemplateHardwareSpec(raw: unknown) {
+  const spec = templateHardwareSpec(raw) ?? {};
+  return withFirmwareTemplate(spec, isManagedFirmwareId(spec.firmwareTemplate) ? spec.firmwareTemplate : "");
 }
 
 export function productTemplateSnapshot(product: {
@@ -17,8 +50,9 @@ export function productTemplateSnapshot(product: {
 } | null | undefined): ProductTemplateSnapshot | null {
   if (!product?.template_snapshot_json) return null;
   try {
-    const parsed = JSON.parse(product.template_snapshot_json);
-    return parsed && typeof parsed === "object" ? parsed : null;
+    const raw = product.template_snapshot_json;
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
   }

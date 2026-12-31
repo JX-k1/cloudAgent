@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { needsFirmwarePins } from "@/utils/firmwarePins";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useAuthStore } from "@/stores/auth";
@@ -24,6 +25,7 @@ import ChatFeedbackDialog from "@/components/chat/ChatFeedbackDialog.vue";
 import { MAX_ATTACHMENTS, useChatAttachments } from "@/composables/useChatAttachments";
 import { useChatScroll } from "@/composables/useChatScroll";
 import { previousBriefIntros } from "@/utils/brief";
+import { firmwareReplies, hardwareNextStep } from "@/utils/firmwareReplies";
 import type { BriefHardwareState } from "@/utils/hardwareJob";
 import { useVoicePreference } from "@/composables/useVoicePreference";
 import { stopConversation } from "@/api/conversations";
@@ -194,7 +196,7 @@ function handleSoftwareFailure(
     .reverse()
     .find((item) => item.kind === "brief" && item.brief.id === brief.id);
   const currentBrief = latest?.kind === "brief" ? latest.brief : brief;
-  const hasHardware = currentBrief.feasibility?.softwareOnly === false;
+  const hasHardware = !needsFirmwarePins(currentBrief) && currentBrief.feasibility?.softwareOnly === false;
   const hardwareStarted = hardwareProjectId != null;
   const hardwareDone =
     hardwareProjectId != null && completedHardwareProjects.has(hardwareProjectId);
@@ -207,7 +209,7 @@ function handleSoftwareFailure(
     hardwareProjectId: hardwareProjectId ?? undefined,
     hardwareStarted,
     hardwareFailed,
-    message: hardwareDone
+    message: needsFirmwarePins(currentBrief) ? "请先重试软件生成，完成后硬件设计才能读取本版引脚表。" : hardwareDone
       ? "硬件设计已完成，现在可以重试软件生成了。"
       : hardwareFailed
         ? "软件部分没有成功，硬件设计也失败了。你可以重试软件，或到硬件工作台重新生成。"
@@ -439,22 +441,20 @@ const streamingHint = computed(() => {
 });
 const outdatedBriefMessages = computed(() => previousBriefIntros(chat.items));
 
-/**
- * 把任务产出的固件挂到紧随其后的助手回复上。
- * 下载入口因此出现在正文底部，而不是“思考”面板里。 */
-const firmwareByMessage = computed(() => {
-  const map = new Map<number, { link: string; taskId: string }>();
-  let pending: { link: string; taskId: string } | undefined;
-  chat.items.forEach((item, idx) => {
-    if (item.kind === "task") {
-      pending = item.firmwareLink ? { link: item.firmwareLink, taskId: item.taskId } : undefined;
-    } else if (item.kind === "message" && item.role === "assistant" && pending) {
-      map.set(idx, pending);
-      pending = undefined;
-    }
-  });
-  return map;
+const firmwareByMessage = computed(() => firmwareReplies(chat.items));
+const nextHardware = computed(() => {
+  if (!canUseHardware.value || !product.value || product.value.id !== activeProductId.value ||
+      readOnly.value || softwareRecovery.value || chat.streaming || hasRunningTask.value) return null;
+  const next = hardwareNextStep(chat.items);
+  return next && !hardwareByBrief.value.has(next.brief.id) ? next : null;
 });
+
+async function startNextHardware() {
+  const next = nextHardware.value;
+  if (!next) return;
+  stickToBottom.value = true;
+  if (await startHardwareInChat(next.brief)) scrollToBottom(true);
+}
 
 function showToast(msg: string) {
   if (disposed) return;
@@ -1000,15 +1000,14 @@ onBeforeUnmount(() => {
                 :attachments="item.attachments"
                 :thinking="item.thinking"
                 :thinking-active="item.thinkingActive"
-                :firmware-link="firmwareByMessage.get(idx)?.link"
-                :firmware-task-id="firmwareByMessage.get(idx)?.taskId"
+                v-bind="firmwareByMessage.get(idx) || {}"
                 @rate="(r) => onRate(item, r)"
               />
               <RequirementBriefCard
                 :hardware-status="hardwareByBrief.get(item.brief.id)?.status"
                 v-else-if="item.kind === 'brief'"
                 :brief="item.brief"
-                :hardware-enabled="conversationHardwareEnabled"
+                :hardware-enabled="canUseHardware"
                 :busy="chat.streaming || hasRunningTask || cancellingBrief || readOnly"
                 :locked="lockedBriefIds.has(item.brief.id)"
                 :hardware-busy="startingHardware || cancellingBrief || readOnly || (lockedBriefIds.has(item.brief.id) && item.brief.hardwareConfirmedFirst)"
@@ -1041,6 +1040,24 @@ onBeforeUnmount(() => {
               />
             </template>
 
+            <section v-if="nextHardware" class="software-recovery is-done" aria-label="下一步硬件设计">
+              <div class="software-recovery-main">
+                <span class="software-recovery-kicker">软件已完成 · 下一步</span>
+                <strong>{{ nextHardware.brief.taskName || "硬件设计" }}</strong>
+                <p>{{ needsFirmwarePins(nextHardware.brief)
+                  ? "沿用本版固件的引脚表，生成原理图和 PCB。"
+                  : "沿用已确认的硬件需求，生成原理图和 PCB。" }}</p>
+                <p v-if="nextHardware.hasDraft">仅使用原简报，后续草稿中的改动不会合并。</p>
+              </div>
+              <div class="software-recovery-actions">
+                <button class="software-recovery-btn primary" type="button"
+                  :disabled="startingHardware || isStopping || cancellingBrief || !!voiceDialog"
+                  @click="startNextHardware">
+                  {{ startingHardware ? "正在开始硬件设计…" : nextHardware.hasDraft ? "按原简报开始硬件设计" : "开始硬件设计" }}
+                </button>
+              </div>
+            </section>
+
             <section
               v-if="softwareRecovery"
               class="software-recovery"
@@ -1063,6 +1080,7 @@ onBeforeUnmount(() => {
               <div class="software-recovery-actions">
                 <button
                   v-if="
+                    !needsFirmwarePins(softwareRecovery.brief) &&
                     !softwareRecovery.hardwareStarted &&
                     canUseHardware &&
                     softwareRecovery.brief.feasibility?.softwareOnly === false

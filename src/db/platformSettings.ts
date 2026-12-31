@@ -11,6 +11,11 @@ import {
   normalizeHomeStarterIdeas,
   type HomeStarterIdea,
 } from "../homeStarterIdeas";
+import {
+  normalizeProductInspirations,
+  readProductInspirations,
+  type ProductInspiration,
+} from "../productInspirations";
 
 export interface PlatformSettingsRow {
   id: number;
@@ -23,6 +28,7 @@ export interface PlatformSettingsRow {
   scope_can: string | null;
   scope_cannot: string | null;
   home_starter_ideas: unknown;
+  product_inspirations: unknown;
   updated_at: string;
 }
 
@@ -32,6 +38,7 @@ export interface PlatformSettingsPublic {
   logoUrl: string | null;
   scope: PlatformScope;
   homeStarterIdeas: HomeStarterIdea[];
+  productInspirations: ProductInspiration[];
   updatedAt?: string;
 }
 
@@ -73,13 +80,14 @@ function starterIdeasFromRow(row: PlatformSettingsRow): HomeStarterIdea[] {
   }
 }
 
-function toPublic(row: PlatformSettingsRow): PlatformSettingsPublic {
+function toSettings(row: PlatformSettingsRow): PlatformSettingsPublic {
   return {
     name: row.name || DEFAULT_PLATFORM_NAME,
     versionLabel: row.version_label || DEFAULT_VERSION_LABEL,
     logoUrl: row.logo_data || null,
     scope: scopeFromRow(row),
     homeStarterIdeas: starterIdeasFromRow(row),
+    productInspirations: readProductInspirations(row.product_inspirations),
     updatedAt: row.updated_at,
   };
 }
@@ -104,8 +112,16 @@ export async function getPlatformSettings(): Promise<PlatformSettingsRow> {
   return row;
 }
 
+export async function getAdminPlatformSettings(): Promise<PlatformSettingsPublic> {
+  return toSettings(await getPlatformSettings());
+}
+
 export async function getPublicPlatformSettings(): Promise<PlatformSettingsPublic> {
-  return toPublic(await getPlatformSettings());
+  const settings = await getAdminPlatformSettings();
+  return {
+    ...settings,
+    productInspirations: settings.productInspirations.filter((item) => item.enabled),
+  };
 }
 
 export async function updatePlatformIdentity(
@@ -119,7 +135,7 @@ export async function updatePlatformIdentity(
       WHERE id = 1`,
     [name, versionLabel],
   );
-  return toPublic(await getPlatformSettings());
+  return getAdminPlatformSettings();
 }
 
 export async function updatePlatformScope(
@@ -138,7 +154,7 @@ export async function updatePlatformScope(
       scope.cannot.join("\n"),
     ],
   );
-  return toPublic(await getPlatformSettings());
+  return getAdminPlatformSettings();
 }
 
 export async function updatePlatformStarterIdeas(
@@ -150,7 +166,19 @@ export async function updatePlatformStarterIdeas(
     `UPDATE platform_settings SET home_starter_ideas = ? WHERE id = 1`,
     [JSON.stringify(ideas)],
   );
-  return toPublic(await getPlatformSettings());
+  return getAdminPlatformSettings();
+}
+
+export async function updateProductInspirations(
+  input: unknown,
+): Promise<PlatformSettingsPublic> {
+  const items = normalizeProductInspirations(input);
+  await ensurePlatformSettings();
+  await getPool().execute(
+    `UPDATE platform_settings SET product_inspirations = ? WHERE id = 1`,
+    [JSON.stringify(items)],
+  );
+  return getAdminPlatformSettings();
 }
 
 export async function updatePlatformLogo(
@@ -164,5 +192,5 @@ export async function updatePlatformLogo(
       WHERE id = 1`,
     [logoData, logoMime],
   );
-  return toPublic(await getPlatformSettings());
+  return getAdminPlatformSettings();
 }

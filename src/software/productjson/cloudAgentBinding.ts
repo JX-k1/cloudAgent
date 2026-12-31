@@ -39,7 +39,7 @@ export function agentIntent(text: string, previous?: AgentBinding) {
     const provider = /^(?:使用|选用|选择|切换到|改用|用|绑定|接入)?\s*(?:百度|京东|体验版)$/i.test(cloud.trim());
     if (
       info ||
-      (!provider && !/智能体|大模型|联网聊天|AI\s*(?:聊天|对话)|联网问答|JoyInside|扫码绑定|京东体验版/i.test(cloud))
+      (!provider && !/智能体|大模型|联网聊天|AI\s*(?:聊天|对话)|联网问答|JoyInside|扫码绑定|体验版/i.test(cloud))
     )
       continue;
     if (negative) {

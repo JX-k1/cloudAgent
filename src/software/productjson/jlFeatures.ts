@@ -1,3 +1,6 @@
+import { configureDog, prepareDog } from "./mechanicalDog";
+import { checkPinPlan, type ProductPinPlan } from "./pinPlan";
+import { assignJlPin } from "./jlPins";
 import { agentIntent, type AgentBinding } from "./cloudAgentBinding";
 import { SEQ_05B } from "./st7789";
 import { SEQ_13 } from "./gc9d01";
@@ -10,20 +13,33 @@ export interface JlFeatures {
   ota?: boolean;
   flash16?: boolean;
   display?: "st7789" | "gc9d01";
+  voiceChat?: boolean;
   touch?: boolean;
   lte?: boolean;
   translate?: boolean;
 }
-export function jlFeatures(text: string, previous: JlFeatures = {}, toy = isHybridVoiceToy(text)): JlFeatures {
+const displaySignals = ["SPI_SDA", "SPI_SCL", "LCD_CS", "LCD_DC"];
+const legacyDisplay = ["PC10", "PC09", "PC08", "PC07"].map((port, i) =>
+  assignJlPin(displaySignals[i], displaySignals[i], port, displaySignals[i]));
+
+export function jlFeatures(text: string, previous: JlFeatures = {}, toy = isHybridVoiceToy(text), plan?: ProductPinPlan): JlFeatures {
   // Agent activation is scoped to this request, independent of IoT and previous versions.
   const out = { ...previous, ...agentIntent(text, previous.binding) };
   // 简报常列出多个可选平台，不能把最后一个选项当成用户选定的体验版。
   if (toy && out.binding && /百度/.test(text) && /京东|JoyInside/i.test(text))
     out.binding = previous.binding ?? "choose";
+  if (!toy && /双屏|独立片选/.test(text)) throw Error("通用 LVGL 模板仅支持单屏");
   const clauses = text.split(/[，。；、,;\n]/);
   for (const clause of clauses) {
     const off = /不要|不用|关闭|禁用|取消|不需要|不启用|移除|无需|不使用/.test(clause);
     const optional = /预留|可选|是否|以后|仅说明|暂不|能否/.test(clause);
+    // 云端语音和 LVGL 对话界面是两个独立开关。旧玩具简报常自行附加“和对话字幕”。
+    const chatUi = /流式\s*(?:语音)?对话\s*(?:界面|页面|UI)|字幕|实时文字/i.test(clause);
+    if (chatUi) {
+      if (off || /不显示|不开启|不打开|不做|没有要求|未要求|没有说|未提|不支持|暂不/.test(clause)) out.voiceChat = false;
+      else if (!optional && (!toy || /流式\s*(?:语音)?对话\s*(?:界面|页面|UI)|(?:开启|启用|打开|显示|需要|添加)\s*(?:实时|语音|对话)*字幕/i.test(clause)))
+        out.voiceChat = true;
+    }
     if (/MCP/i.test(clause)) {
       if (off) out.mcp = false;
       else if (/发布\s*MCP|MCP\s*发布/i.test(clause)) out.mcp = true;
@@ -46,30 +62,28 @@ export function jlFeatures(text: string, previous: JlFeatures = {}, toy = isHybr
       out.touch = !off;
       if (off) continue;
     }
-    if (off && /屏幕|显示屏|LVGL|GC9D01/i.test(clause)) {
+    if (off && !chatUi && /屏幕|显示屏|LVGL|GC9D01/i.test(clause)) {
       delete out.display;
       delete out.touch;
+      delete out.voiceChat;
     }
     if (!off && !optional && !(toy && /双眼|左右眼|双屏|两块|独立片选/.test(text)) &&
         /屏幕|显示屏|LVGL|表情显示|ST7789|GC9D01/i.test(clause)) {
       if (
         ((/ST7789/i.test(text) && /320\s*[xX×*]\s*240/.test(text)) ||
          (/GC9D01/i.test(text) && /160\s*[xX×*]\s*160/.test(text))) &&
-        /CS\s*[:=：]?\s*PC0?8/i.test(text) &&
-        /DC\s*[:=：]?\s*PC0?7/i.test(text) &&
-        /SDA\s*[:=：]?\s*PC10/i.test(text) &&
-        /SCL\s*[:=：]?\s*PC0?9/i.test(text)
+        (toy || (plan ? displaySignals.every((fn) => plan.pins.some((p) => p.fn === fn)) :
+          legacyDisplay.every((p) => new RegExp(p.fn.split("_")[1] + "\\s*[:=：]?\\s*" + p.port.replace(/^PC0/, "PC0?") + "(?!\\d)", "i").test(text))))
       )
         out.display = /GC9D01/i.test(text) ? "gc9d01" : "st7789";
       else if (!out.display || (/GC9D01/i.test(text) && out.display !== "gc9d01") ||
           (/ST7789/i.test(text) && out.display !== "st7789"))
         throw Error(
-          "请确认 ST7789 320×240 或 GC9D01 160×160 的四线 SPI 接线：SDA PC10、SCL PC09、CS PC08、DC PC07",
+          "请确认 LVGL 屏幕型号、分辨率和 SDA、SCL、CS、DC 四线 SPI 接线",
         );
     }
   }
-  if (out.display === "gc9d01" && clauses.some(c => /字幕|实时文字/.test(c) &&
-      !/不支持|不要|无需|关闭|不需要|禁用/.test(c))) throw Error("GC9D01 160×160 不支持平台实时字幕");
+  if (out.display === "gc9d01" && out.voiceChat) throw Error("GC9D01 160×160 不支持平台实时字幕");
   if (out.touch && !out.display) throw Error("GST820 需要先配置 LVGL 屏幕");
   if ((out.lte || out.translate) && /纯离线|完全离线|禁止联网|不要联网/.test(text))
     throw Error("4G 或在线翻译与纯离线要求冲突");
@@ -79,7 +93,7 @@ export function jlFeatures(text: string, previous: JlFeatures = {}, toy = isHybr
   return out;
 }
 
-export function configureJl(doc: any, features: JlFeatures) {
+export function configureJl(doc: any, features: JlFeatures, dog?: any) {
   const v = doc._ver_list[0];
   const cmd = JSON.parse(v.cmd);
   const actions: any[] = JSON.parse(v.action_config);
@@ -110,35 +124,6 @@ export function configureJl(doc: any, features: JlFeatures) {
           },
         })),
     };
-  }
-  if (features.mcp) {
-    if (cmd.iot?.iotserver !== "enable") throw Error("MCP 控制需要开启小程序物模型");
-    const tools = cmd.iot.iot_act_items.flatMap((x: any) => {
-      if (x.accessMode !== "rw" || !["bool", "enum"].includes(x.dataType?.type)) return [];
-      const actions = Object.entries(x.dataType.specs)
-        .filter(([value]) =>
-          x.act_items?.some(
-            (a: any) => String(a.inputValue) === value && usable.some((u) => u.action === a.doAction),
-          ),
-        )
-        .map(([value, desc]) => ({ name: x.identifier, value, desc }));
-      return actions.length
-        ? [
-            {
-              enable: true,
-              identifier: x.identifier,
-              name: x.identifier + "_control",
-              desc: "控制" + x.name,
-              type: "number",
-              actType: "control",
-              nameTips: "",
-              actions,
-            },
-          ]
-        : [];
-    });
-    if (!tools.length) throw Error("MCP 未找到绑定实际控制动作的开关或枚举控件");
-    cmd.mcp = { is_publish: true, mcp_name: cmd.iot.iot_profile.name, mcp_items: tools };
   }
   if (features.ota) {
     if (!features.flash16) throw Error("OTA 需要 16MB Flash");
@@ -175,15 +160,48 @@ export function configureJl(doc: any, features: JlFeatures) {
       "display-drive-mode": "4-Wire-SPI",
       "display-screen": round ? "gc9d01_0_71_160x160" : "st7789_2_0_square_320x240",
     };
-    d.voiceChat = { enabled: !round, scheme: "subtitle" };
+    d.voiceChat = !round && features.voiceChat === true
+      ? { enabled: true, scheme: "subtitle" }
+      : { enabled: false, scheme: "bubble" };
     d.touch = { enabled: !!features.touch };
     d.lvgl_act_items = [];
     cmd.lvgl.lvglserver = "enable";
+  }
+  if (dog) configureDog(v,cmd,actions,dog);
+  if (features.mcp) {
+    if (cmd.iot?.iotserver !== "enable") throw Error("MCP 控制需要开启小程序物模型");
+    const tools = cmd.iot.iot_act_items.flatMap((x: any) => {
+      if (x.accessMode !== "rw" || !["bool", "enum"].includes(x.dataType?.type)) return [];
+      const actions = Object.entries(x.dataType.specs)
+        .filter(([value]) =>
+          x.act_items?.some(
+            (a: any) => String(a.inputValue) === value && usable.some((u) => u.action === a.doAction),
+          ),
+        )
+        .map(([value, desc]) => ({ name: x.identifier, value, desc }));
+      return actions.length
+        ? [
+            {
+              enable: true,
+              identifier: x.identifier,
+              name: x.identifier + "_control",
+              desc: "控制" + x.name,
+              type: "number",
+              actType: "control",
+              nameTips: "",
+              actions,
+            },
+          ]
+        : [];
+    });
+    if (!tools.length) throw Error("MCP 未找到绑定实际控制动作的开关或枚举控件");
+    cmd.mcp = { is_publish: true, mcp_name: cmd.iot.iot_profile.name, mcp_items: tools };
   }
   v.cmd = JSON.stringify(cmd);
 }
 
 export function prepareJlSpec(spec: any) {
+  spec = prepareDog(spec);
   const jl: JlFeatures = spec.jl ?? {};
   const behaviors = [...(spec.behaviors ?? [])];
   if (jl.translate) {
@@ -202,25 +220,52 @@ export function prepareJlSpec(spec: any) {
     (b.trigger?.includes("uart_in") && (!b.port || /^UART0/.test(b.port))) ||
     b.controls?.some((c: any) => /^UART0/.test(c.function) || (!c.function && /^uart_/.test(c.type)))))
     throw Error("4G 占用 UART0，应用串口需明确选择其他端口");
-  const pins = [...(spec.pins ?? [])];
+  const pins: any[] = (spec.pins ?? []).map((p: any) => ({ ...p }));
+  const plan: ProductPinPlan | undefined = spec.dog?.pinPlan ?? spec.pinPlan;
   const reserved: string[][] = [];
-  if (jl.display) reserved.push(
-    ["29", "SPI_SDA", "PC10"],
-    ["30", "SPI_SCL", "PC09"],
-    ["31", "LCD_CS", "PC08"],
-    ["32", "LCD_DC", "PC07"],
-  );
+  if (plan) {
+    checkPinPlan(plan);
+    if (!spec.dog) {
+      const permitted = new Set(plan.pins.map((p) => p.fn));
+      const seen = new Set<string>();
+      for (const p of pins) {
+        if (seen.has(String(p.pin))) throw Error(`引脚冲突：平台编号 ${p.pin} 被重复分配`);
+        seen.add(String(p.pin));
+        if (!permitted.has(p.function)) throw Error(`${p.function} 不在简报确认的引脚表内`);
+      }
+      for (const b of behaviors) {
+        const functions = (b.controls || []).map((c: any) => c.function);
+        if (b.port) functions.push(b.port);
+        for (const fn of functions) if (fn && /^(?:GPIO_|PWM_|UART\d)/.test(fn) && !permitted.has(fn))
+          throw Error(`${b.action} 引用了未确认的端口 ${fn}`);
+      }
+    }
+    if (jl.display && !displaySignals.every((fn) => plan.pins.some((p) => p.fn === fn)))
+      throw Error("已确认引脚表缺少四线 SPI 屏幕信号");
+    for (const { pin, fn, port, frequency } of plan.pins) {
+      const current = pins.find((p) => String(p.pin) === pin);
+      if (current && frequency && current.params?.frequency != null && Number(current.params.frequency) !== frequency)
+        throw Error(`${port} 与简报确认的 PWM 频率不一致`);
+      if (!current) pins.push({ pin, function: fn, params: frequency ? { frequency } : {} });
+      else if (frequency) current.params = { ...current.params, frequency };
+      reserved.push([pin, fn, port]);
+    }
+  } else if (jl.display) {
+    for (const p of legacyDisplay) reserved.push([p.pin, p.fn, p.port]);
+  }
   if (jl.touch) reserved.push(["5","IIC_SCL","PA07"], ["4","IIC_SDA","PA08"], ["34","LCD_TOUCH_INT","PC05"]);
   if (jl.lte) reserved.push(["7","UART0_TX","PA05"], ["6","UART0_RX","PA06"]);
   for (const [pin, fn, port] of reserved) {
+    if (plan && !plan.pins.some((p) => p.fn === fn && p.pin === pin))
+      throw Error(`${port} 的 ${fn} 必须先加入产品引脚表`);
     const current = pins.find((p) => String(p.pin) === pin);
     if (
       (current && current.function !== fn) ||
       pins.some((p) => p.function === fn && String(p.pin) !== pin) ||
-      spec.behaviors?.some((b: any) => b.controls?.some((c: any) => c.function === "GPIO_" + port))
+      (fn !== "GPIO_" + port && spec.behaviors?.some((b: any) => b.controls?.some((c: any) => c.function === "GPIO_" + port)))
     )
       throw Error("JL-17T 引脚冲突：" + port + " 已分配给其他功能");
-    if (fn === "UART0_TX") {
+    if (jl.lte && fn === "UART0_TX") {
       if (current?.params?.baud_rate && Number(current.params.baud_rate) !== 921600)
         throw Error("4G 占用 UART0，波特率固定为 921600");
       if (current) pins.splice(pins.indexOf(current), 1);
@@ -229,7 +274,7 @@ export function prepareJlSpec(spec: any) {
     }
     if (!current) pins.push({ pin, function: fn });
   }
-  return { ...spec, pins, behaviors };
+  return { ...spec, pins, behaviors, env: {scene_id:spec.offline === true ? 1 : 2} };
 }
 
 // Narrow edits are applied to the last verified spec without regenerating unrelated actions.

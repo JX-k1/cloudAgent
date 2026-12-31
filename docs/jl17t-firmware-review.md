@@ -117,9 +117,9 @@ SdkYzs.php:147–299 要求 base_id 指向成功版本，比较 mode、signal、
 
 ## 七、配置智能体与绑定码交付
 
-在「产品 → 软件固件」选择含 JL-17T 产品 JSON 的版本，点击「配置智能体」。在对话里指定百度、京东或体验版可预选对应页签。未指定服务商时展示京东体验版。已生成的旧版产品 JSON 也可直接打开，前提是 cloudAgent 中保留了相应任务及文件。设备必须完成 WiFi 配网并在小程序中添加。
+在「产品 → 软件固件」选择含 JL-17T 产品 JSON 的版本，点击「配置智能体」。在对话里指定百度、京东或体验版可预选对应页签。未指定服务商时展示体验版。已生成的旧版产品 JSON 也可直接打开，前提是 cloudAgent 中保留了相应任务及文件。设备必须完成 WiFi 配网并在小程序中添加。
 
-- 京东体验版使用平台配置的账号访问 /agent/experienceQrcode，根据维护者的京东体验版要求选择 is_experience=1 的通用接口。原 SmartPi 的 JL-17T 体验按钮调用另一个接口。未修改原平台行为。
+- 体验版使用平台配置的账号访问 /agent/experienceQrcode，根据维护者的体验版要求选择 is_experience=1 的通用接口。原 SmartPi 的 JL-17T 体验按钮调用另一个接口。未修改原平台行为。
 - 百度支持预置模型。个人登录后从平台加载可选发音人，可以修改名称、角色提示词、音色、语速和音量。新任务从对话生成 cloudRole 草稿，旧任务按产品类型给出可编辑的初始文案。仅点击创建时提交。
 - 京东使用用户自己的 JoyInside 企业、产品与密钥，角色、提示词和音色在 JoyInside 产品中维护。凭据提交给 SmartPi，cloudAgent 不将其写入产品配置或说明书。
 - 个人账号下可选已有百度或京东角色。刷新二维码不会新建角色。设备绑定状态以小程序为准，平台取码成功只表示二维码已生成。二维码是绑定凭据，请不要发到共享群聊、工单或源码库。
@@ -128,4 +128,4 @@ SdkYzs.php:147–299 要求 base_id 指向成功版本，比较 mode、signal、
 
 安装根项目锁文件依赖，更新 cloudAgent 后端与 frontend 前端，使用 HTTPS 或本地安全上下文。核对后台 SmartPi 环境及体验账号。个人账号登录在服务端仅保留十分钟的内存会话，按 cloudAgent 用户和任务隔离，关闭窗口时请求释放。多实例部署需要会话粘滞或共享会话实现。
 
-使用正式平台测试账号创建百度预置模型角色“小智语音灯410628”（ID 2561），读取百度音色列表、查询角色并重新取码。京东体验版和百度二维码均在本地解码验证。未用个人京东密钥新建 JoyInside 产品，也未操作真实设备扫码。浏览器使用模拟接口检查了 390 和 1100 像素窗口。测试命令包括 node --import tsx --test tests/smartpi-agents.test.ts tests/jl17t-revision.test.ts tests/productjson*.test.ts tests/hardware-domain.test.ts、tsc --noEmit 和 npm --prefix frontend run typecheck。
+使用正式平台测试账号创建百度预置模型角色“小智语音灯410628”（ID 2561），读取百度音色列表、查询角色并重新取码。体验版和百度二维码均在本地解码验证。未用个人京东密钥新建 JoyInside 产品，也未操作真实设备扫码。浏览器使用模拟接口检查了 390 和 1100 像素窗口。测试命令包括 node --import tsx --test tests/smartpi-agents.test.ts tests/jl17t-revision.test.ts tests/productjson*.test.ts tests/hardware-domain.test.ts、tsc --noEmit 和 npm --prefix frontend run typecheck。

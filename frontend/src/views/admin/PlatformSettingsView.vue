@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 平台设置：平台信息（名称/版本/Logo）、首页范围说明、首页「试试」与短信验证。
+// 平台设置：平台信息（名称/版本/Logo）、首页范围说明、首页「试试」、产品灵感与短信验证。
 // 短信配置原先是一个独立菜单页，现合并到本页，按「会影响哪些功能」分组，一次保存只改一块。
 import { computed, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -22,6 +22,8 @@ import {
   normalizeHomeStarterIdeas,
   type HomeStarterIdea,
 } from "@/utils/homeStarterIdeas";
+import ProductInspirationsEditor from "./ProductInspirationsEditor.vue";
+import { readProductInspirations, type ProductInspiration } from "../../../../src/productInspirations";
 
 const branding = useBrandingStore();
 
@@ -34,6 +36,8 @@ const loading = ref(false);
 const saving = ref(false);
 const savingScope = ref(false);
 const savingStarters = ref(false);
+const savingInspirations = ref(false);
+const inspirations = ref<ProductInspiration[]>([]);
 const savingSms = ref(false);
 const uploading = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
@@ -65,7 +69,7 @@ const initials = computed(() => {
   return chars.slice(0, 2).join("").toUpperCase() || "CA";
 });
 
-/** 四块配置各自独立保存：只有改动过才允许点保存，避免误触发 */
+/** 各块配置独立保存，只有改动过才允许点保存 */
 const infoDirty = computed(() => {
   const current = settings.value;
   if (!current) return false;
@@ -108,11 +112,17 @@ const startersDirty = computed(() => {
   return JSON.stringify(starters.value) !== JSON.stringify(current.homeStarterIdeas);
 });
 
+const inspirationsDirty = computed(() =>
+  settings.value != null &&
+  JSON.stringify(inspirations.value) !== JSON.stringify(settings.value.productInspirations),
+);
+
 function withNormalizedSettings(next: AdminPlatformSettings): AdminPlatformSettings {
   return {
     ...next,
     scope: normalizePlatformScope(next.scope),
     homeStarterIdeas: normalizeHomeStarterIdeas(next.homeStarterIdeas),
+    productInspirations: readProductInspirations(next.productInspirations),
   };
 }
 
@@ -148,6 +158,7 @@ function applyStarters(next: AdminPlatformSettings) {
 
 function applySettings(next: AdminPlatformSettings) {
   applyIdentity(next);
+  inspirations.value = readProductInspirations(next.productInspirations);
   applyScopeFields(next.scope);
   starters.value = normalizeHomeStarterIdeas(next.homeStarterIdeas).map((item) => ({
     ...item,
@@ -343,6 +354,21 @@ async function saveStarters() {
   }
 }
 
+async function saveInspirations() {
+  savingInspirations.value = true;
+  try {
+    const next = await adminApi.updateProductInspirations(inspirations.value);
+    settings.value = withNormalizedSettings(next);
+    inspirations.value = readProductInspirations(next.productInspirations);
+    await branding.load(true);
+    ElMessage.success("首页产品灵感已更新");
+  } catch (e) {
+    ElMessage.error(errMsg(e));
+  } finally {
+    savingInspirations.value = false;
+  }
+}
+
 async function saveSms() {
   savingSms.value = true;
   try {
@@ -397,7 +423,7 @@ async function onLogoChange(event: Event) {
   uploading.value = true;
   try {
     const next = await adminApi.uploadPlatformLogo(dataUrl);
-    settings.value = next;
+    settings.value = withNormalizedSettings(next);
     logoPreview.value = next.logoUrl;
     await branding.load(true);
     ElMessage.success("Logo 已更新");
@@ -422,7 +448,7 @@ async function removeLogo() {
   uploading.value = true;
   try {
     const next = await adminApi.removePlatformLogo();
-    settings.value = next;
+    settings.value = withNormalizedSettings(next);
     logoPreview.value = next.logoUrl;
     await branding.load(true);
     ElMessage.success("Logo 已移除");
@@ -446,7 +472,7 @@ defineExpose({ refresh: load });
     <div class="toolbar">
       <div>
         <h2 class="page-h2">平台设置</h2>
-        <div class="page-sub">平台身份、首页文案与短信验证，都在这一页维护。</div>
+        <div class="page-sub">在这里维护平台信息、首页文案、产品灵感和短信验证。</div>
       </div>
     </div>
 
@@ -657,6 +683,34 @@ defineExpose({ refresh: load });
       </div>
     </el-card>
 
+    <el-card id="product-inspirations" shadow="never" class="platform-card">
+      <template #header>
+        <div class="card-head">
+          <strong>首页「产品灵感」</strong>
+          <el-tag type="info" effect="plain" size="small">
+            已启用 {{ inspirations.filter(item => item.enabled).length }} / {{ inspirations.length }} 条
+          </el-tag>
+          <span class="card-head-hint">点击卡片后，需求描述会填入首页输入框，用户可继续修改。</span>
+        </div>
+      </template>
+      <ProductInspirationsEditor
+        v-if="settings"
+        v-model="inspirations"
+        :saving="savingInspirations"
+      />
+      <div class="card-foot">
+        <span class="muted small">{{ inspirationsDirty ? "有未保存的修改" : "保存后刷新首页即可查看" }}</span>
+        <el-button
+          type="primary"
+          :loading="savingInspirations"
+          :disabled="!inspirationsDirty"
+          @click="saveInspirations"
+        >
+          保存产品灵感
+        </el-button>
+      </div>
+    </el-card>
+
     <!-- 短信验证：原「短信配置」独立页，合并到这里 -->
     <el-card shadow="never" class="platform-card">
       <template #header>
@@ -763,7 +817,7 @@ defineExpose({ refresh: load });
     </el-card>
 
     <div class="page-foot muted">
-      四块配置各自独立保存，保存后立即生效（新请求即用），无需重启服务。
+      各块配置独立保存，保存后立即生效（新请求即用），无需重启服务。
     </div>
 
     <el-dialog

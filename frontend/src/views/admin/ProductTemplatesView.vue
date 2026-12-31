@@ -8,13 +8,17 @@ import {
   getProductTemplateTrend,
   importProductTemplate,
   listAllProductTemplates,
+  listFirmwareTemplateOptions,
   listProductTemplateVersions,
   previewTemplateFromProduct,
   updateProductTemplate,
+  type FirmwareTemplateOption,
   type ProductTemplateInput,
 } from "@/api/productTemplates";
 import { errMsg } from "@/api/client";
 import TemplateWizard from "@/components/TemplateWizard.vue";
+import FirmwareTemplateSelect from "@/components/FirmwareTemplateSelect.vue";
+import { copyTemplateHardwareSpec, templateHardwareSpec } from "@/utils/productTemplate";
 import type { ProductTemplate } from "@/types";
 
 interface TemplateForm {
@@ -42,6 +46,11 @@ interface TemplateForm {
 }
 
 const list = ref<ProductTemplate[]>([]);
+const firmwareOptions = ref<FirmwareTemplateOption[]>([]);
+function firmwareLabel(spec: unknown) {
+  const id = templateHardwareSpec(spec)?.firmwareTemplate;
+  return firmwareOptions.value.find((item) => item.id === id)?.label || (id ? "原关联不在已发布列表中" : "");
+}
 const loading = ref(false);
 const dialogVisible = ref(false);
 const editingId = ref<number | null>(null);
@@ -218,7 +227,17 @@ async function load() {
   }
 }
 
+async function refreshFirmwareOptions() {
+  try {
+    firmwareOptions.value = await listFirmwareTemplateOptions();
+  } catch (e) {
+    firmwareOptions.value = [];
+    ElMessage.warning(errMsg(e));
+  }
+}
+
 function openCreate() {
+  void refreshFirmwareOptions();
   editingId.value = null;
   form.value = emptyForm();
   dialogVisible.value = true;
@@ -232,6 +251,7 @@ function nextSortOrder(): number {
 }
 
 function openWizardCreate() {
+  void refreshFirmwareOptions();
   wizardInitial.value = null;
   wizardPrefill.value = { sortOrder: nextSortOrder() } as ProductTemplateInput;
   wizardVisible.value = true;
@@ -242,6 +262,7 @@ function onWizardSaved() {
 }
 
 function openWizardEdit(item: ProductTemplate) {
+  void refreshFirmwareOptions();
   wizardInitial.value = item;
   wizardPrefill.value = null;
   wizardVisible.value = true;
@@ -265,7 +286,7 @@ function toTemplateInput(item: ProductTemplate): ProductTemplateInput {
     capabilities: toStringList(item.capabilities_json),
     constraints: item.constraints_json ?? {},
     brief: item.brief_json ?? {},
-    hardwareSpec: item.hardware_spec_json ?? {},
+    hardwareSpec: copyTemplateHardwareSpec(item.hardware_spec_json),
     deliverables: item.deliverables_json ?? [],
     questions: item.questions_json ?? [],
     difficulty: item.difficulty,
@@ -363,10 +384,11 @@ function compareWithCurrent(version: { version: number; snapshot_json: string })
   if (!current) return;
   let snapshot: Record<string, any> = {};
   try {
-    snapshot = JSON.parse(String(version.snapshot_json || "{}"));
+    snapshot = typeof version.snapshot_json === "string" ? JSON.parse(version.snapshot_json) : version.snapshot_json ?? {};
   } catch {
     snapshot = {};
   }
+  snapshot = { ...snapshot, firmwareTemplate: firmwareLabel(snapshot.hardwareSpec) };
   const fields: Array<{ label: string; oldKey: string; current: unknown }> = [
     { label: "名称", oldKey: "name", current: current.name },
     { label: "描述", oldKey: "description", current: current.description },
@@ -377,6 +399,7 @@ function compareWithCurrent(version: { version: number; snapshot_json: string })
     { label: "分类", oldKey: "category", current: current.category },
     { label: "分类中文", oldKey: "categoryLabel", current: current.category_label },
     { label: "产品族", oldKey: "productFamily", current: current.product_family },
+    { label: "固件模板", oldKey: "firmwareTemplate", current: firmwareLabel(current.hardware_spec_json) },
     { label: "参考模式", oldKey: "referenceMode", current: current.reference_mode },
     { label: "能力", oldKey: "capabilities", current: current.capabilities_json },
     { label: "交付物", oldKey: "deliverables", current: current.deliverables_json },
@@ -617,7 +640,10 @@ async function openVersions(item: ProductTemplate) {
   }
 }
 
-onMounted(load);
+onMounted(() => {
+  void load();
+  void refreshFirmwareOptions();
+});
 </script>
 
 <template>
@@ -647,8 +673,14 @@ onMounted(load);
       :closable="false"
       show-icon
       style="margin-bottom: 14px"
-      title="首页展示「已发布」「启用」且勾选「首页精选」的模板，支持多个精选；未精选的启用模板会出现在「更多产品灵感」中。排序值越小越靠前。"
-    />
+    >
+      <template #title>
+        已发布且启用的模板按排序值从小到大展示。勾选「首页精选」可置于顶部，其他模板会排在灵感卡片之前。
+        <router-link :to="{ name: 'admin-platform-settings', hash: '#product-inspirations' }">
+          配置产品灵感
+        </router-link>
+      </template>
+    </el-alert>
 
     <div class="template-stats">
       <div class="template-stat">
@@ -734,6 +766,7 @@ onMounted(load);
                 </el-tag>
               </strong>
               <span>{{ row.description || "暂无描述" }}</span>
+              <span v-if="firmwareLabel(row.hardware_spec_json)">固件模板 · {{ firmwareLabel(row.hardware_spec_json) }}</span>
             </div>
           </div>
         </template>
@@ -909,6 +942,8 @@ onMounted(load);
           />
           <span class="form-hint">用于匹配硬件参考设计</span>
         </el-form-item>
+
+        <FirmwareTemplateSelect v-model="form.hardwareSpecText" :options="firmwareOptions" />
 
         <el-form-item label="参考模式">
           <el-select v-model="form.referenceMode" style="width: 260px">
@@ -1147,6 +1182,7 @@ onMounted(load);
       v-model="wizardVisible"
       :initial="wizardInitial"
       :prefill="wizardPrefill"
+      :firmware-options="firmwareOptions"
       @saved="onWizardSaved"
     />
   </div>

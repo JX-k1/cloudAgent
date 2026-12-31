@@ -5,6 +5,7 @@ import { RequirementConflict, type RequirementIR } from "./requirement/ir";
 // 对话卡片走异步任务：入队后由这里轮询领取，用 KiCad 引擎（design.yaml →
 // Traceforge 编译 → kicad-cli ERC/DRC → 自动修复）生成，成功即落成正式版本。
 
+import { enforceFirmwarePins } from "./firmwarePins";
 import { promptHash } from "./promptSnapshot";
 import type { AppConfig } from "../types";
 import { logger } from "../logger";
@@ -234,6 +235,7 @@ async function processJob(config: AppConfig, job: HardwareJobRow, lease: AbortSi
       if (prompt.startsWith("NEED_INPUT")) throw new Error(prompt.slice(10).trim() || "请补充修改要求");
       if (!prompt || prompt.length > 19000) throw new Error("无法整理完整设计需求，请重试");
     }
+    prompt = await enforceFirmwarePins(prompt,project.source_brief_id,project.user_id);
     result = await autoGenerateKicad(config, prompt, undefined, {
       onRequirement: ir => { requirementIR = ir; },
       onAcceptance: report => {
@@ -271,6 +273,8 @@ async function processJob(config: AppConfig, job: HardwareJobRow, lease: AbortSi
       },
       onTokenUsage: (call) => meter.add(call),
     });
+    if (prompt.includes("【固件锁定引脚"))
+      await enforceFirmwarePins(prompt,project.source_brief_id,project.user_id);
     if (lease.aborted) throw new Error("硬件执行租约续期失败");
   } catch (err) {
     if (lease.aborted) {

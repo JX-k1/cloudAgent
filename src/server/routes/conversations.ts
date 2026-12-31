@@ -1,6 +1,6 @@
 import { briefOutcome } from "../services/briefOutcome";
 import { briefStage } from "../services/briefProgress";
-import { getBriefRecovery } from "../../db/requirementBriefs";
+import { getConversationBriefState } from "../../db/requirementBriefs";
 import { Router } from "express";
 import { requireAuth, saveSession } from "../middleware";
 import type { Session } from "../middleware";
@@ -177,18 +177,24 @@ router.get("/:id/messages", async (req, res) => {
         await cacheMessages(session.userId, id, msgs);
       }
     }
-    const [messages, recovery] = await Promise.all([
+    const [messages, briefState] = await Promise.all([
       hydrateTaskMessages(msgs),
       msgs.some(m => m.role === "system" && m.content.includes("requirement_brief"))
-        ? getBriefRecovery(id, session.userId) : null,
+        ? getConversationBriefState(id, session.userId) : null,
     ]);
-    if (recovery) {
+    const confirmed = briefState?.confirmed;
+    if (confirmed) {
       for (const message of messages) {
         if (message.role !== "system" || !message.content.includes("requirement_brief")) continue;
         try {
           const data = JSON.parse(message.content);
-          if (data.type === "requirement_brief" && data.brief?.id === recovery.id) {
-            message.content = JSON.stringify({ ...data, recovery });
+          if (data.type === "requirement_brief" && data.brief?.id === confirmed.id) {
+            if (briefState.recovery) data.recovery = briefState.recovery;
+            if (confirmed.productId === conv.product_id && !confirmed.projectId &&
+                (confirmed.executionStatus === "completed" || confirmed.executionStatus === "running")) {
+              data.softwareTaskId = confirmed.taskId;
+            }
+            message.content = JSON.stringify(data);
           }
         } catch { /* 旧的纯文本系统消息 */ }
       }

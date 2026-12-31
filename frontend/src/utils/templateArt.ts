@@ -13,6 +13,7 @@ export function templateArtVariant(
   if (/桌宠|宠物|机器|狗|猫/.test(text)) return "robot";
   if (/植物|盆栽|浇水|养护/.test(text)) return "garden";
   if (/健康|药盒|服药|提醒盒/.test(text)) return "health";
+  if (/夜灯/.test(text)) return "nightlight";
   if (/中控|家居|灯|窗帘|空调/.test(text)) return "home";
   if (/气象|户外|雨量|风速/.test(text)) return "outdoor";
   if (/音箱|音频|音乐/.test(text)) return "audio";

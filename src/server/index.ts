@@ -50,6 +50,7 @@ import productCoverMediaRoutes from "./routes/productCoverMedia";
 import adminProductCoversRoutes from "./routes/adminProductCovers";
 import productTemplateMediaRoutes from "./routes/productTemplateMedia";
 import productTemplateRoutes from "./routes/productTemplates";
+import firmwareTemplateRoutes from "./routes/firmwareTemplates";
 import modelConfigsRoutes from "./routes/modelConfigs";
 import modelPreferencesRoutes from "./routes/modelPreferences";
 import {
@@ -169,9 +170,10 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
     }
     await linkOrphanHardwareProjects();
     await backfillRequirementBriefsFromMessages();
+    await ensureHardwareJobsTable();
     const refreshedPrompts = await refreshHardwareProjectPromptsFromBriefs();
     if (refreshedPrompts > 0) {
-      logger.info({ count: refreshedPrompts }, "硬件项目提示词已精简为用户需求");
+      logger.info({ count: refreshedPrompts }, "已从关联简报更新硬件项目需求");
     }
     const scopedPrompts = await migrateHardwarePromptsToHardwareScope();
     if (scopedPrompts > 0) {
@@ -184,7 +186,6 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
     await ensureEdaChatTable();
     await ensureEdaPlanTable();
     await ensureEdaSettingsTable();
-    await ensureHardwareJobsTable();
     await ensureHardwareSpecPartsTable();
     await refreshSpecPartsCache();
     await startHardwareJobWorker(config);
@@ -248,6 +249,9 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
       req.path.startsWith("/api/products/") ||
       req.path === "/api/product-templates" ||
       req.path.startsWith("/api/product-templates/") ||
+      req.path === "/api/admin/firmware-templates" ||
+      req.path.startsWith("/api/admin/firmware-templates/") ||
+      (req.path === "/api/chat" && req.headers["x-firmware-images"] === "1") ||
       req.path === "/api/admin/product-covers" ||
       req.path.startsWith("/api/admin/product-covers/") ||
       req.path === "/api/admin/platform" ||
@@ -308,6 +312,7 @@ export async function startServer(): Promise<{ app: express.Express; httpServer:
   app.use("/api/admin/product-covers", adminProductCoversRoutes);
   // SF 管理接口必须挂在 /api/admin 之前，否则会被 adminRoutes 先吃前缀
   app.use("/api/admin/sf", sfAdminRoutes);
+  app.use("/api/admin/firmware-templates", firmwareTemplateRoutes);
   app.use("/api/admin", adminRoutes);
   app.use("/api/recommended-questions", recommendedQuestionsRoutes);
   app.use("/api/version-updates", versionUpdateRouter);

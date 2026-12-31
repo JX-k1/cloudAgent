@@ -1,0 +1,240 @@
+{
+    "$schema": "https://schemas.kicad.org/drc.v1.json",
+    "coordinate_units": "mm",
+    "date": "2026-12-21T11:48:47",
+    "ignored_checks": [
+        {
+            "description": "Footprint has no courtyard defined",
+            "key": "missing_courtyard"
+        },
+        {
+            "description": "Track endpoint not centered on via",
+            "key": "track_not_centered_on_via"
+        },
+        {
+            "description": "Tuning profile track geometries",
+            "key": "tuning_profile_track_geometries"
+        },
+        {
+            "description": "Footprint doesn't match symbol's footprint filters",
+            "key": "footprint_filters_mismatch"
+        },
+        {
+            "description": "Footprint component type doesn't match footprint pads",
+            "key": "footprint_type_mismatch"
+        }
+    ],
+    "included_severities": [
+        "error"
+    ],
+    "kicad_version": "10.0.8",
+    "schematic_parity": [],
+    "source": "footprint-regression.kicad_pcb",
+    "unconnected_items": [
+        {
+            "description": "Missing connection between items",
+            "items": [
+                {
+                    "description": "U1 的PTH 焊盘 19 [GND]",
+                    "pos": {
+                        "x": 127.11,
+                        "y": 122.1
+                    },
+                    "uuid": "7100cd00-5299-503d-8743-580fe3ab06dc"
+                },
+                {
+                    "description": "F.Cu 上 U1 的焊盘 9 [GND]",
+                    "pos": {
+                        "x": 118.5,
+                        "y": 127.35
+                    },
+                    "uuid": "0bb4bece-ac29-5a73-8dc1-695faa375265"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        }
+    ],
+    "violations": [
+        {
+            "description": "孔径超出范围 (电路板配置约束 最小孔径 0.3000 mm; 实际 0.2000 mm)",
+            "items": [
+                {
+                    "description": "U1 的PTH 焊盘 19 [GND]",
+                    "pos": {
+                        "x": 127.11,
+                        "y": 121.0
+                    },
+                    "uuid": "7746b4a9-a8dd-570f-b0a7-1131dd4e0e83"
+                }
+            ],
+            "severity": "error",
+            "type": "drill_out_of_range"
+        },
+        {
+            "description": "孔径超出范围 (电路板配置约束 最小孔径 0.3000 mm; 实际 0.2000 mm)",
+            "items": [
+                {
+                    "description": "U1 的PTH 焊盘 19 [GND]",
+                    "pos": {
+                        "x": 127.11,
+                        "y": 122.1
+                    },
+                    "uuid": "7100cd00-5299-503d-8743-580fe3ab06dc"
+                }
+            ],
+            "severity": "error",
+            "type": "drill_out_of_range"
+        },
+        {
+            "description": "孔径超出范围 (电路板配置约束 最小孔径 0.3000 mm; 实际 0.2000 mm)",
+            "items": [
+                {
+                    "description": "U1 的PTH 焊盘 19 [GND]",
+                    "pos": {
+                        "x": 127.66,
+                        "y": 120.45
+                    },
+                    "uuid": "d41040a6-fa2b-5d28-9249-3c96a440472b"
+                }
+            ],
+            "severity": "error",
+            "type": "drill_out_of_range"
+        },
+        {
+            "description": "孔径超出范围 (电路板配置约束 最小孔径 0.3000 mm; 实际 0.2000 mm)",
+            "items": [
+                {
+                    "description": "U1 的PTH 焊盘 19 [GND]",
+                    "pos": {
+                        "x": 127.66,
+                        "y": 121.55
+                    },
+                    "uuid": "27b3bec3-674b-5ec3-a9e9-272d1664dc9f"
+                }
+            ],
+            "severity": "error",
+            "type": "drill_out_of_range"
+        },
+        {
+            "description": "孔径超出范围 (电路板配置约束 最小孔径 0.3000 mm; 实际 0.2000 mm)",
+            "items": [
+                {
+                    "description": "U1 的PTH 焊盘 19 [GND]",
+                    "pos": {
+                        "x": 127.66,
+                        "y": 122.65
+                    },
+                    "uuid": "b5894971-7eb2-589d-8c67-321697222973"
+                }
+            ],
+            "severity": "error",
+            "type": "drill_out_of_range"
+        },
+        {
+            "description": "孔径超出范围 (电路板配置约束 最小孔径 0.3000 mm; 实际 0.2000 mm)",
+            "items": [
+                {
+                    "description": "U1 的PTH 焊盘 19 [GND]",
+                    "pos": {
+                        "x": 128.21,
+                        "y": 121.0
+                    },
+                    "uuid": "7f9c33fe-f3fc-5ba7-9379-27d9e20d5697"
+                }
+            ],
+            "severity": "error",
+            "type": "drill_out_of_range"
+        },
+        {
+            "description": "孔径超出范围 (电路板配置约束 最小孔径 0.3000 mm; 实际 0.2000 mm)",
+            "items": [
+                {
+                    "description": "U1 的PTH 焊盘 19 [GND]",
+                    "pos": {
+                        "x": 128.21,
+                        "y": 122.1
+                    },
+                    "uuid": "a2d7117d-5f68-5948-b35e-f28764eb46fa"
+                }
+            ],
+            "severity": "error",
+            "type": "drill_out_of_range"
+        },
+        {
+            "description": "孔径超出范围 (电路板配置约束 最小孔径 0.3000 mm; 实际 0.2000 mm)",
+            "items": [
+                {
+                    "description": "U1 的PTH 焊盘 19 [GND]",
+                    "pos": {
+                        "x": 128.76,
+                        "y": 120.45
+                    },
+                    "uuid": "7dafd885-94c5-5fb6-a53a-ea270bd4275d"
+                }
+            ],
+            "severity": "error",
+            "type": "drill_out_of_range"
+        },
+        {
+            "description": "孔径超出范围 (电路板配置约束 最小孔径 0.3000 mm; 实际 0.2000 mm)",
+            "items": [
+                {
+                    "description": "U1 的PTH 焊盘 19 [GND]",
+                    "pos": {
+                        "x": 128.76,
+                        "y": 121.55
+                    },
+                    "uuid": "ec953b71-b358-537d-b3b7-75dcea51a0e8"
+                }
+            ],
+            "severity": "error",
+            "type": "drill_out_of_range"
+        },
+        {
+            "description": "孔径超出范围 (电路板配置约束 最小孔径 0.3000 mm; 实际 0.2000 mm)",
+            "items": [
+                {
+                    "description": "U1 的PTH 焊盘 19 [GND]",
+                    "pos": {
+                        "x": 128.76,
+                        "y": 122.65
+                    },
+                    "uuid": "aa9370b5-d41e-564b-b8df-8a74b469dde4"
+                }
+            ],
+            "severity": "error",
+            "type": "drill_out_of_range"
+        },
+        {
+            "description": "孔径超出范围 (电路板配置约束 最小孔径 0.3000 mm; 实际 0.2000 mm)",
+            "items": [
+                {
+                    "description": "U1 的PTH 焊盘 19 [GND]",
+                    "pos": {
+                        "x": 129.31,
+                        "y": 121.0
+                    },
+                    "uuid": "0267d86d-0ec6-5510-93da-dcee9f89fe41"
+                }
+            ],
+            "severity": "error",
+            "type": "drill_out_of_range"
+        },
+        {
+            "description": "孔径超出范围 (电路板配置约束 最小孔径 0.3000 mm; 实际 0.2000 mm)",
+            "items": [
+                {
+                    "description": "U1 的PTH 焊盘 19 [GND]",
+                    "pos": {
+                        "x": 129.31,
+                        "y": 122.1
+                    },
+                    "uuid": "b8a9afb9-7677-5b80-b5f2-a7677ef8ebba"
+                }
+            ],
+            "severity": "error",
+            "type": "drill_out_of_range"
+        }
+    ]
+}

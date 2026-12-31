@@ -1,0 +1,17 @@
+name: footprint-regression
+fab: jlcpcb
+board:
+  width: 100
+  height: 80
+  layers: 2
+parts:
+  - ref: U1
+    symbol: RF_Module:ESP32-C3-WROOM-02
+    footprint: RF_Module:ESP32-C3-WROOM-02
+    value: ESP32-C3-WROOM-02
+    pins: {1: +3V3, 9: GND, 19: GND}
+  - ref: U4
+    symbol: Display_Character:EA_T123X-I2C
+    footprint: Display:EA_T123X-I2C
+    value: EA_T123X-I2C
+    pins: {1: GND}

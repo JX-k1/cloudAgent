@@ -1,0 +1,114 @@
+{
+    "$schema": "https://schemas.kicad.org/drc.v1.json",
+    "coordinate_units": "mm",
+    "date": "2026-12-21T11:44:21",
+    "ignored_checks": [
+        {
+            "description": "Footprint has no courtyard defined",
+            "key": "missing_courtyard"
+        },
+        {
+            "description": "Track endpoint not centered on via",
+            "key": "track_not_centered_on_via"
+        },
+        {
+            "description": "Tuning profile track geometries",
+            "key": "tuning_profile_track_geometries"
+        },
+        {
+            "description": "Footprint doesn't match symbol's footprint filters",
+            "key": "footprint_filters_mismatch"
+        },
+        {
+            "description": "Footprint component type doesn't match footprint pads",
+            "key": "footprint_type_mismatch"
+        }
+    ],
+    "included_severities": [
+        "error",
+        "warning"
+    ],
+    "kicad_version": "10.0.8",
+    "schematic_parity": [],
+    "source": "footprint-regression.kicad_pcb",
+    "unconnected_items": [
+        {
+            "description": "Missing connection between items",
+            "items": [
+                {
+                    "description": "F.Cu 上 U1 的焊盘 9 [GND]",
+                    "pos": {
+                        "x": 141.25,
+                        "y": 151.6
+                    },
+                    "uuid": "0bb4bece-ac29-5a73-8dc1-695faa375265"
+                },
+                {
+                    "description": "U1 的PTH 焊盘 19 [GND]",
+                    "pos": {
+                        "x": 149.86,
+                        "y": 146.35
+                    },
+                    "uuid": "7100cd00-5299-503d-8743-580fe3ab06dc"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        },
+        {
+            "description": "Missing connection between items",
+            "items": [
+                {
+                    "description": "U4 的PTH 焊盘 1 [GND]",
+                    "pos": {
+                        "x": 166.0,
+                        "y": 136.0
+                    },
+                    "uuid": "2f1d8418-ab64-5edf-8507-428ef0f9364f"
+                },
+                {
+                    "description": "U1 的PTH 焊盘 19 [GND]",
+                    "pos": {
+                        "x": 152.06,
+                        "y": 145.25
+                    },
+                    "uuid": "0267d86d-0ec6-5510-93da-dcee9f89fe41"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        }
+    ],
+    "violations": [
+        {
+            "description": "封装 'ESP32-C3-WROOM-02' 与库 'RF_Module' 中的副本不匹配",
+            "items": [
+                {
+                    "description": "封装 U1",
+                    "pos": {
+                        "x": 150.0,
+                        "y": 145.6
+                    },
+                    "uuid": "ac0b5b39-50a6-525d-a816-0a3e92cd5267"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_mismatch"
+        },
+        {
+            "description": "封装 'EA_T123X-I2C' 与库 'Display' 中的副本不匹配",
+            "items": [
+                {
+                    "description": "封装 U4",
+                    "pos": {
+                        "x": 166.0,
+                        "y": 136.0
+                    },
+                    "uuid": "50d6a88e-4e31-5de8-86be-c6f9835edcb6"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_mismatch"
+        }
+    ]
+}

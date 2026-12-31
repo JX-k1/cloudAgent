@@ -1,0 +1,13 @@
+name: footprint-regression
+fab: jlcpcb
+board:
+  width: 55
+  height: 35
+  mounting_holes: 3.2
+  layers: 2
+parts:
+  - ref: U1
+    symbol: RF_Module:ESP32-C3-WROOM-02
+    footprint: RF_Module:ESP32-C3-WROOM-02
+    value: ESP32-C3-WROOM-02
+    pins: {1: +3V3, 9: GND, 19: GND}

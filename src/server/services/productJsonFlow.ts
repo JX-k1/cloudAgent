@@ -8,6 +8,7 @@
 
 import { STOP_REASON, type ChatRun } from "./chatRuns";
 import { briefOutcome } from "./briefOutcome";
+import { hardwareCompletionHint } from "./hardwareContinuation";
 import { randomUUID } from "node:crypto";
 
 import {
@@ -32,7 +33,7 @@ import type { AppConfig, TaskPhaseEmit } from "../../types";
 import type { ProductJsonModule } from "../../software/productjson/lib";
 import { getProductJsonSettings } from "../../software/productjson/config";
 import { runProductJsonPipeline } from "../../software/productjson/service";
-import type { VoicePreference } from "../../software/productjson/voiceOptions";
+import { describeVoicePreference, type VoicePreference } from "../../software/productjson/voiceOptions";
 
 import type { RequirementBrief } from "./requirementBrief";
 import { addTaskPlaceholder, taskProgressContent } from "./taskPlaceholder";
@@ -52,12 +53,13 @@ export interface ProductJsonFlowParams {
   end: () => void;
   userId: number;
   conversationId: number;
+  productId: number | null;
   briefId: string;
   brief: RequirementBrief;
   /** 只含软件范围的需求文本 */
   taskContent: string;
   module: ProductJsonModule;
-  /** 用户在生成前选定的唤醒词/音色/开机播报 */
+  /** 用户在生成前选定的语音配置 */
   voice?: VoicePreference;
   config: AppConfig;
   /** 任务总超时（与远端任务一致，默认 1 小时） */
@@ -148,9 +150,7 @@ export async function runProductJsonFirmwareFlow(
     pushPhaseToStream(taskId, {
       phase_name: "语音",
       step: "voice_config",
-      detail:
-        `唤醒词「${params.voice.wakeupWord}」 · 音色 ${params.voice.speakerName || params.voice.speaker}` +
-        ` · 开机播报「${params.voice.welcome}」`,
+      detail: describeVoicePreference(params.voice),
     });
   }
 
@@ -229,6 +229,7 @@ export async function runProductJsonFirmwareFlow(
   }
 
   const text = briefOutcome(finalStatus, task?.result) +
+    (finalStatus === "completed" ? await hardwareCompletionHint(params.userId, params.productId, params.brief) : "") +
     (submittedToPlatform && task?.result === STOP_REASON
       ? " 外部固件平台不提供取消接口，已提交的训练或构建可能继续运行。" : "");
   write(`data: ${JSON.stringify({ text })}\n\n`);

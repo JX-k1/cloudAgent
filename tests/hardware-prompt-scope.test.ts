@@ -6,7 +6,7 @@ import {
   stripSoftwareDeliverables,
 } from "../src/hardware/requirementScope";
 import { normalizeBrief } from "../src/server/services/requirementBrief";
-import { hardwarePromptFromBrief } from "../src/hardware/chatFlow";
+import { hardwarePromptFromBrief, refreshGeneratedPrompt } from "../src/hardware/chatFlow";
 
 const CHIP_LINE = "目标芯片/模组：ESP32S3（芯片）";
 
@@ -154,4 +154,41 @@ test("历史板框仅从同一简报的唯一完整约束恢复", () => {
   assert.match(hardwarePromptFromBrief(brief),/^2 层 PCB，板框不超过 100×100mm/);
   brief.constraints.push("板框不超过 100×80mm");
   assert.match(hardwarePromptFromBrief(brief),/100×\n/);
+});
+
+test("#101 从同一简报补齐供电架构和硬件烧录通路，不带入软件功能或未决假设", () => {
+  const brief = normalizeBrief({ status: "confirmed", hardwareRequirement: "JL-17T1 载板，模组 VCC 从 5V 轨取电。",
+    goals: ["按单节 3.7V 锂电、充电管理与电池保护、5V 升压供舵机的架构完成供电设计", "显示动态表情"],
+    assumptions: ["改用 12V 适配器"],
+    softwareRequirement: "实现语音交互并启用云端对话；下载脚 DL_L（引脚 20）与 UART0（PA05/PA06）由硬件提供烧录调试通路。串口记录启动日志。" });
+  const prompt = hardwarePromptFromBrief(brief);
+  assert.match(prompt, /3\.7V 锂电.*5V 升压供舵机/);
+  assert.match(prompt, /DL_L.*UART0.*PA05\/PA06.*烧录调试通路/);
+  assert.doesNotMatch(prompt, /云端|语音交互|动态表情|12V|启动日志/);
+  assert.equal(hardwarePromptFromBrief({ ...brief, hardwareRequirement: prompt }), prompt);
+});
+
+test("#103 只升级同一简报生成的旧草稿，保留供电原句、调试通路和已核实的引脚表", () => {
+  const power = "由单节 3.7V 2000mAh 锂电池供电，配充电管理与电池保护，并用 5V 升压为舵机供电";
+  const goal = "单节 3.7V 锂电、充电管理与电池保护、5V 升压供舵机";
+  const debug = "下载脚 DL_L 与 UART0 由硬件提供烧录调试通路";
+  const brief = normalizeBrief({status:"confirmed", hardwareRequirement:"模组 VCC 由 5V 轨经滤波供给。",
+    summary:`支持云端语音；${power}。`, goals:[goal], softwareRequirement:debug,
+    assumptions:["改用 12V 适配器"], constraints:["板框不超过 100×100mm"]});
+  const base = brief.hardwareRequirement + "\n硬件约束：板框不超过 100×100mm";
+  const goals = base + "\n硬件约束：" + goal + "\n硬件约束：" + debug;
+  const table = ["【固件锁定引脚 pj1】JL-17T1", "右前腿 PC05 / 焊盘 9 / PWM_4L / 50 Hz",
+    "端口编号忽略前导零：PC05=PC5。", "【引脚表结束】"].join("\n");
+  const old = table.replace("端口编号忽略前导零：PC05=PC5。", "核对焊盘 9 为 PC5 版本。");
+  const next = goals + "\n硬件约束：" + power + "\n" + table;
+  assert.equal(hardwarePromptFromBrief(brief) + "\n" + table, next);
+  for (const body of [base, goals]) {
+    assert.equal(refreshGeneratedPrompt(brief, body + "\n" + old, table), next);
+    assert.equal(refreshGeneratedPrompt(brief, body + "\n" + table, table), next);
+  }
+  for (const current of [next, base, base + "\n手动修改\n" + old, base + "\n" + old.replace("pj1", "pj2"),
+    base + "\n" + old.replace("PC05", "PC02"), base + "\n" + old + "\n追加要求"])
+    assert.equal(refreshGeneratedPrompt(brief, current, table), undefined);
+  assert.equal(refreshGeneratedPrompt({...brief, status:"awaiting_confirmation"}, base + "\n" + old, table), undefined);
+  assert.equal(hardwarePromptFromBrief({...brief, hardwareRequirement:next.split("\n【")[0]}) + "\n" + table, next);
 });

@@ -9,6 +9,7 @@
 // 并明确标注「V2 未在固件实现」，不把没实现的东西写成已支持。
 
 import { readFileSync } from "node:fs";
+import { sensitivityLabels } from "../productjson/voiceOptions";
 
 export interface ProtocolDocStats {
   productName: string;
@@ -324,7 +325,11 @@ export function buildProtocolDoc(
   lines.push(`| 发送串口帧的命令数 | ${cmdCount} | pin_out/send 控制项 ${cmdCount} |`);
   lines.push(`| 引脚配置数 | ${pinList.length} | pin_config 项 ${pinList.length} |`);
   lines.push(`| 播报词条数 | ${uniqueVoice.length} | 去重后 ${uniqueVoice.length} |`);
-  lines.push(`| 唤醒词 | ${wakeWord || "—"} | wakeup.wakeupWord |`);
+  const sensitivity: keyof typeof sensitivityLabels = wakeup.wakeupSensitive ?? "middle";
+  const wakeReplies = Array.isArray(wakeup.wakeReply) ? wakeup.wakeReply.join(" / ") : "";
+  lines.push(`| 唤醒词 | ${escInline(wakeWord) || "—"} | wakeup.wakeupWord |`);
+  lines.push(`| 唤醒灵敏度 | ${sensitivityLabels[sensitivity] ?? "—"} | wakeup.wakeupSensitive |`);
+  lines.push(`| 唤醒回复 | ${escInline(wakeReplies) || "不回复"} | wakeup.wakeReply |`);
   lines.push("");
   lines.push(`## ${consistencyNo + 1}. 待确认清单`);
   lines.push("");

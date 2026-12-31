@@ -50,27 +50,31 @@ async function fetchPage(targetPage: number, append = false): Promise<void> {
   loading.value = true;
   error.value = "";
   try {
-    const data = await listProductPage({
-      page: targetPage,
-      pageSize,
+    // 加载更多只追加一页，归档等操作后则从头刷新已展开的全部页。
+    const limit = targetPage * pageSize;
+    const query = {
+      pageSize: append ? pageSize : Math.min(limit, 100),
       keyword: keyword.value.trim(),
       status: scope.value,
-    });
-    if (currentRequest !== requestId) return;
-    products.value = append ? [...products.value, ...data.items] : data.items;
+    };
+    const items = append ? [...products.value] : [];
+    let nextPage = append ? targetPage : 1;
+    let data;
+    // 接口每页最多返回 100 条，超过上限时分批取齐后再更新列表。
+    do {
+      data = await listProductPage({ ...query, page: nextPage++ });
+      if (currentRequest !== requestId) return;
+      items.push(...data.items);
+    } while (data.items.length > 0 && items.length < Math.min(limit, data.total));
+    products.value = items.slice(0, limit);
     total.value = data.total;
     counts.value = data.counts;
-    page.value = data.page;
+    page.value = Math.max(1, Math.ceil(products.value.length / pageSize));
   } catch (e) {
     if (currentRequest === requestId) error.value = errMsg(e);
   } finally {
     if (currentRequest === requestId) loading.value = false;
   }
-}
-
-function reloadAfterChange(): Promise<void> {
-  if (products.value.length <= 1 && page.value > 1) page.value -= 1;
-  return fetchPage(page.value, false);
 }
 
 function onSearch(): void {
@@ -117,12 +121,10 @@ async function confirmAction(): Promise<void> {
   try {
     if (actionType.value === "delete") {
       await deleteProduct(target.id);
-      if (products.value.length === 1 && page.value > 1) page.value -= 1;
-      await fetchPage(page.value, false);
     } else {
       await archiveProduct(target.id);
-      await reloadAfterChange();
     }
+    await fetchPage(page.value);
   } catch (e) {
     error.value = errMsg(e);
   } finally {
@@ -134,7 +136,7 @@ async function confirmAction(): Promise<void> {
 async function restoreCard(product: ProductSummary): Promise<void> {
   try {
     await restoreProduct(product.id);
-    await reloadAfterChange();
+    await fetchPage(page.value);
   } catch (e) {
     error.value = errMsg(e);
   }

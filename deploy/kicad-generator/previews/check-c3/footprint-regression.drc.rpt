@@ -1,0 +1,4 @@
+** Found 1 DRC violations **
+[lib_footprint_mismatch]: 封装 'ESP32-C3-WROOM-02' 与库 'RF_Module' 中的副本不匹配; warning
+    @{'x': 127.25, 'y': 121.35}: 封装 U1
+** Found 0 unconnected pads **

@@ -131,4 +131,7 @@ test("#81 UART0、ADC1、稳压轨和水泵开关按实际封装与接线验收"
   const excessive=structuredClone(ir);
   excessive.inventory!.powerDomains[1].minCurrentMa=1001;
   assert.throws(()=>validateElectrical(yaml,source,excessive),/1001mA/);
+  const peak=structuredClone(ir);
+  peak.inventory!.powerDomains[1].peakCurrentMa=1200;
+  assert.throws(()=>validateElectrical(yaml,source,peak),/连续 500mA、峰值 1200mA/);
 });

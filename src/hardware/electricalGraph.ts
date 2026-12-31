@@ -16,6 +16,12 @@ export const DW = "Battery_Management:DW01A";
 export const MIC_LIMITS = { pin: "5", minV: 1.65, maxV: 3.63,
   source: "https://product.tdk.com/system/files/dam/doc/product/sw_piezo/mic/mems-mic/data_sheet/ds-000069-ics-43434-v1.2.pdf#page=10" };
 export const CHARGER = "Battery_Management:MCP73831-2-OT";
+export const TP4056 = "Battery_Management:TP4056-42-ESOP8";
+export const TPS61022 = "Converter_DCDC:TPS61022";
+export function chargerPins(id: string) {
+  if (id === CHARGER) return {input:"4", ground:"2", output:"3", prog:"5"};
+  if (id === TP4056) return {input:"4", ground:"3", output:"5", prog:"2"};
+}
 export const TSR_2433 = "Converter_DCDC:TSR_1-2433";
 export const TSR_2433_LIMITS = { pin: "1", minV: 4.75, maxV: 36, maxMa: 1000,
   source: "https://www.tracopower.com/products/tsr1.pdf#page=1" };
@@ -69,7 +75,7 @@ export function dcRails(parts: readonly RailPart[], includeInductors = false) {
 /** 输入、使能、反馈接在某条电源网上，不代表稳压器在驱动该网络。 */
 export function regulatorDrives(parts: readonly RailPart[], net: string): boolean {
   const domain = dcRails(parts)(net);
-  return parts.some(part => (/^Regulator_/.test(part.libId) || part.libId === TSR_2433) && part.pins?.some(pin =>
+  return parts.some(part => (/^Regulator_/.test(part.libId) || part.libId === TSR_2433 || part.libId === TPS61022) && part.pins?.some(pin =>
     domain.has(pin.net) && (pin.type === "power_out" ||
       /^(?:V?OUT|VREG|VO|OUTPUT)\d*$/i.test(pin.name?.trim() ?? "") ||
       (part.libId === "Regulator_Linear:AP2112K-3.3" && pin.number === "5"))));
@@ -93,7 +99,8 @@ export function analyzeElectricalGraph(design: Pick<BuiltDesign, "parts">): Grap
     if (p.libId.startsWith("Connector:USB_C_Receptacle")) {
       for (const pin of p.pins) if (/^[AB][49]$/.test(pin.number)) usb.add(pin.net);
     }
-    if (p.libId === CHARGER && p.net.has("3")) cells.add(p.net.get("3")!);
+    const charger = chargerPins(p.libId);
+    if (charger && p.net.has(charger.output)) cells.add(p.net.get(charger.output)!);
     if (p.libId === DW && v) sense.add(v);
     if (p.libId === "Regulator_Linear:AP2112K-3.3") {
       if (a) inputs.add(a);

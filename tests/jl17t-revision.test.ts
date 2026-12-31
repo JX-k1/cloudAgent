@@ -93,6 +93,26 @@ test("断开后按账号与会话恢复，成功版本保留为下一轮基础",
     await rm(artifactDir, { recursive: true, force: true });
   }
 });
+test("旧版 JL-17T 任务仅在音量与已编译配置一致时恢复", async () => {
+  const artifactDir = await mkdtemp(path.join(os.tmpdir(), "jlrev-"));
+  const settings = { ...getProductJsonSettings(), artifactDir, user: "test" };
+  const voice = { language: "cn", wakeupWord: "你好小美", speaker: "lingling", welcome: "已开机" };
+  const input = { settings, userId: 7, conversationId: 2, requirement: "灯", voice };
+  try {
+    const { doc } = await compileProductJson({ ...spec, voice: { volume: 0 } });
+    const original = await openRevision(input);
+    await original.save({ key: original.key, taskId: "old", spec, doc, stage: "training" });
+    await original.close();
+    await assert.rejects(openRevision({ ...input, voice: { ...voice, volume: 50 } }), /尚未结束/);
+    await assert.rejects(openRevision({ ...input, requirement: "风扇", voice: { ...voice, volume: 0 } }), /尚未结束/);
+    const resumed = await openRevision({ ...input, voice: { ...voice, volume: 0 } });
+    assert.equal(resumed.key, original.key);
+    await resumed.close();
+  } finally {
+    await rm(artifactDir, { recursive: true, force: true });
+  }
+});
+
 test("继承只新建版本，拒绝覆盖已变化的父版本", async () => {
   const { doc } = await compileProductJson(spec);
   const parent: Revision = { productId: 4, sdkId: 8, key: "k", stage: "verified", taskId: "x", doc, spec };
@@ -114,7 +134,7 @@ test("继承只新建版本，拒绝覆盖已变化的父版本", async () => {
 });
 test("包内多版本按 SDK 定位，校验 OTA 文件头与内容", async () => {
   const { doc } = await compileProductJson({ ...spec, jl: { ota: true, flash16: true } });
-  async function archive(bad: boolean) {
+  async function archive(bad: boolean, changes: Record<string, string> = {}) {
     const p = pack(),
       data: Buffer[] = [];
     const read = (async () => {
@@ -132,7 +152,7 @@ test("包内多版本按 SDK 定位，校验 OTA 文件头与内容", async () =
     p.entry({ name: "./jx_firm/jx_jl_ac791n.fw.ota" }, Buffer.concat([h, update]));
     p.entry(
       { name: "./jx_firm/test_345.json" },
-      JSON.stringify({ ...doc, _ver_list: [{ id: 2 }, { ...doc._ver_list[0], id: 3, version: "345" }] }),
+      JSON.stringify({ ...doc, _ver_list: [{ id: 2 }, { ...doc._ver_list[0], ...changes, id: 3, version: "345" }] }),
     );
     p.finalize();
     await read;
@@ -140,8 +160,16 @@ test("包内多版本按 SDK 定位，校验 OTA 文件头与内容", async () =
   }
   const bytes = await archive(false);
   assert.match(await inspectFirmware(bytes, 345, 3, doc), /^[a-f0-9]{64}$/);
+  const voice = JSON.parse(doc._ver_list[0].custom_voice);
+  const custom_voice = JSON.stringify({ ...voice, volume: voice.volume === 50 ? 80 : 50 });
+  await assert.rejects(inspectFirmware(await archive(false, { custom_voice }), 345, 3, doc), /固件包的音量/);
   await assert.rejects(inspectFirmware(bytes, 345, 4, doc), /不匹配/);
   await assert.rejects(inspectFirmware(await archive(true), 345, 3, doc), /OTA/);
+  const cmd = JSON.parse(doc._ver_list[0].cmd);
+  cmd.lvgl.lvglData.voiceChat = { enabled: true };
+  await assert.rejects(inspectFirmware(await archive(false, { cmd: JSON.stringify(cmd) }), 345, 3, doc), /不一致/);
+  const pin_config = JSON.stringify([{ pin: "4", function: "PWM_1L", params: { frequency: 50 } }]);
+  await assert.rejects(inspectFirmware(await archive(false, { pin_config }), 345, 3, doc), /PWM/);
   await assert.rejects(inspectFirmware(Buffer.from("<html>"), 345, 3, doc));
 });
 
@@ -163,6 +191,10 @@ test("LVGL 只接受已确认的接线，屏幕与控制引脚互斥", async () 
   assert.ok(ok);
   const v = doc._ver_list[0];
   assert.equal(JSON.parse(v.cmd).lvgl.lvglData.displayConfig.sequence.length, 22);
+  assert.equal(JSON.parse(v.cmd).lvgl.lvglData.voiceChat.enabled, true);
+  const plain = jlFeatures("ST7789 320×240 显示屏，SDA PC10，SCL PC09，CS PC08，DC PC07，云端语音对话");
+  const plainDoc = (await compileProductJson({ ...spec, jl: plain })).doc;
+  assert.equal(JSON.parse(plainDoc._ver_list[0].cmd).lvgl.lvglData.voiceChat.enabled, false);
   assert.equal(JSON.parse(v.pin_config).find((p: any) => p.pin === "31").function, "LCD_CS");
   await assert.rejects(
     compileProductJson({ ...spec, jl, pins: [{ pin: "31", function: "GPIO_PC08" }] }),
@@ -259,7 +291,7 @@ test("云端对话走扫码绑定，平台偏好只影响交付说明", async ()
     ["需要联网聊天", "choose", "扫码"],
     ["配置百度智能体", "baidu", "百度"],
     ["使用京东智能体", "jd", "JoyInside"],
-    ["关闭内置智能体，使用京东体验版智能体", "trial", "体验版"],
+    ["关闭内置智能体，使用体验版智能体", "trial", "体验版"],
     ["开启智能体", "choose", "扫码"],
   ] as const) {
     const jl = jlFeatures(text, { agent: true });

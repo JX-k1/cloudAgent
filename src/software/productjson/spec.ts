@@ -1,6 +1,8 @@
 import { jlFeatures, patchJlSpec } from "./jlFeatures";
 import { englishVoiceSpec } from "./englishVoice";
-import { needsToyPeripheralSetup, JL_TOY_SCOPE, softwareIntentText } from "./defaultModule";
+import { dogTemplate, planDog, resolveDogWiring, toyText, usesDogTemplate } from "./mechanicalDog";
+import { pinPlanText } from "./pinPlan";
+import { JL_TOY_SCOPE } from "./defaultModule";
 // 需求 → spec（产品版本配置意图）。
 //
 // 一次模型调用产出 spec，随后立刻用上游 build()+validate() 做确定性校验；
@@ -23,7 +25,8 @@ import {
   type ProductJsonModule,
 } from "./lib";
 import { optimizeSpecBroadcast, recommendedVoiceChars } from "./voiceBudget";
-import { applyVoicePreference, requiredVoiceLanguage, type VoicePreference } from "./voiceOptions";
+import { applyVoicePreference, maxWakeupWords, normalizedWakeupWords, requiredVoiceLanguage, type VoicePreference } from "./voiceOptions";
+import { verifyWakeRevision, type WakeRevisionBase } from "./wakeRevision";
 
 // CI-03T 的默认模型仅识别普通话。英文使用同级的通用 Pro 模型，给播报留出空间。
 function voiceModule(module: ProductJsonModule, language?: string): ProductJsonModule {
@@ -166,6 +169,7 @@ export function specSystemPrompt(
     "",
     "硬性规则：",
     "- action 必须匹配 ^[a-zA-Z$_][a-zA-Z\\d_]*$，长度 2–15，全局唯一；",
+    "- boot 是系统控制类型，不能写进 trigger。不要擅自添加上电关机等行为。每个非定时器行为必须有有效的主触发，condition 只能作附加条件。",
     "- 命令词使用产品语言，多条写在 words 数组里；开启自然说时每个行为只写一条命令词。",
     "- 英文产品的唤醒、命令、防误识别、退出词只用常见英语单词，不用拼音、数字或标点。CI 全大写并用短横线分词，SU 用空格分词。避免 TURN-ON 与 TURN-OFF 这样的相似组合，可用 START-HEATING 和 POWER-DOWN。",
     "- 英文产品所有应答和播报（含 play.texts、定时器、退出回复）使用普通英文句子，只用英文字母、空格和英文逗号、句号、问号，数字拼写为英文。中文示例仅供参考结构。",
@@ -176,13 +180,13 @@ export function specSystemPrompt(
       "词条要带标点（中间用「，」、最后一条用「。」），同一词条只会合成一次音频；",
     `- 播报文本去重后合计控制在 ${voiceChars ?? (module.flashLimitKb >= 2048 ? 240 : 120)} 字、60 条以内；` +
       "能用一条短词条复用的（比如每条播报都以「已开机」开头），不要另写近义长句；",
-    "- 中文唤醒词建议 4–6 个汉字。英文建议 2–4 个单词、4–6 个音节，避免 HI、HELLO、叠词和相似音节。唤醒词加免唤醒命令最多十条。",
+    `- 中文唤醒词建议 4–6 个汉字。英文建议 2–4 个单词、4–6 个音节，避免 HI、HELLO、叠词和相似音节。唤醒词加免唤醒命令最多 ${maxWakeupWords(module)} 条。唤醒回复最多 5 条，空数组表示不回复。`,
     '- controls 的 function 必须来自能力字典。需求指定引脚或同一功能有多个可用引脚时，必须在 pins 中显式指定 pin 和 function，优先遵守已确认的接线。唯一且未指定的功能可自动分配。',
     '- 需求指定 PWM 频率或范围时，必须把符合要求的整数 Hz 写到对应 pins[].params.frequency，不能只写在版本描述中。',
     ...(module.name === "CI-03T" ? ['- CI-03T 示例：要求 PWM0 用 16 脚、500 Hz 时写 "pins":[{"pin":"16","function":"PWM0","params":{"frequency":500}}]。'] : []),
     ...(isJl
       ? [
-          "- 4G 使用 UART0 PA05/PA06，GST820 屏幕触控使用 PA07/PA08/PC05，SPI 显示使用 PC10/PC09/PC08/PC07。仅启用对应功能时由服务端保留这些引脚，禁止重复分配。中英翻译由服务端添加「开启翻译」「返回对话」命令，禁止重复生成。",
+          "- 4G、GST820 和显示接口由服务端按已确认的产品接线保留，禁止重复分配。所有控制项使用所确认的复用功能。中英翻译由服务端添加「开启翻译」「返回对话」命令，禁止重复生成。",
           "- 本模组的控制项只能选 GPIO_* / UARTn_TX|RX / PWM_* 这类功能；" +
             "LCD_* / MIC* / USB_* / LOG1_TX / POWER_KEY / MCPWM_* 是显示、麦克风、USB、日志、按键专用，不要当作控制项；" +
             "串口默认 UART0（UART1 复用 USB_DM/DP）；示例里的 GPIO_A0 只是格式示意，本模组请照抄能力字典里的真实功能名；",
@@ -205,7 +209,7 @@ export function specSystemPrompt(
       "定时器名 2–15 字符且在 timers 内唯一，timer_start 不写 time 时自动取同名 time；",
     `- 语音指令总数（含唤醒词/命令词/导航/退出等）不超过 ${cmdLimit} 条；`,
     "- 未指定退出配置时省略 voice.exit。默认超时 15 秒，中文用「退下」「有需要再叫我」，英文用 STOP-LISTENING 和 Goodbye.，超时回复与主动退出回复同语言。",
-    "- 用户已确定的唤醒词、音色、开机播报必须原样使用，不要改写；音色只能取能力字典里的 pinyin；",
+    "- 用户已确定的全部唤醒词、唤醒灵敏度、唤醒回复、音色、音量、开机播报必须原样使用，保持列表顺序。音色只能取能力字典里的 pinyin。",
     ...(isJl
       ? [
           '- 云端对话产品另输出顶层 "cloudRole":{"name":"角色名","prompt":"角色提示词"}，仅作用户可编辑的草稿。依据用户场景说明角色性格、说话风格、目标、边界与示例，名称不超过20字，提示词不超过800字，不要包含账号、密钥或设备标识。不要声称已经绑定或执行设备动作。',
@@ -292,12 +296,12 @@ function todayStamp(): string {
   return `${now.getFullYear()}${month}${day}`;
 }
 
-function uniqueStrings(value: unknown, max: number): string[] {
+function uniqueStrings(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const out: string[] = [];
   for (const item of value) {
     const text = String(item ?? "").trim();
-    if (text && !out.includes(text)) out.push(text.slice(0, max));
+    if (text && !out.includes(text)) out.push(text);
   }
   return out;
 }
@@ -326,12 +330,9 @@ export function normalizeSpec(spec: any, module: ProductJsonModule): any {
   version.date = todayStamp();
   version.describe = String(version.describe ?? "").trim().slice(0, 60) || "AI 生成";
 
-  const words = product.language === "en" ? uniqueStrings(wakeup.words, Infinity)
-    : uniqueStrings(wakeup.words, 8).map((word) => word.replace(/[0-9０-９]/g, "").trim());
-  wakeup.words = words.filter(Boolean).slice(0, 3);
-  if (Array.isArray(wakeup.replies)) {
-    wakeup.replies = uniqueStrings(wakeup.replies, 20).slice(0, 3);
-  }
+  // 数量限制由目标模组校验，不能在这里截断词表或回复。
+  wakeup.words = uniqueStrings(wakeup.words);
+  if (Array.isArray(wakeup.replies)) wakeup.replies = uniqueStrings(wakeup.replies);
 
   // env 交给生成器用能力字典的 default_env：货物/场景 id 由平台字典决定，避免模型乱填
   const { env: _env, ...rest } = source;
@@ -379,10 +380,11 @@ export interface BuildProductJsonSpecInput {
   brief: RequirementBrief;
   /** 只含软件范围的需求文本（composeSoftwareTaskContent 的产物） */
   requirement: string;
-  /** 用户在生成前选定的唤醒词/音色/开机播报；有值时覆盖模型输出 */
+  /** 用户在生成前选定的语音配置，有值时覆盖模型输出 */
   voice?: VoicePreference;
   attempts?: number;
   previous?: any;
+  wakeRevision?: WakeRevisionBase;
   signal?: AbortSignal;
   onLog?: (line: string) => void;
   onAttempt?: (record: SpecAttempt) => Promise<void>;
@@ -415,21 +417,85 @@ export async function buildProductJsonSpec(
     throw new ProductJsonSpecError(PWM_MEMORY_ERROR, [PWM_MEMORY_ERROR]);
   }
   const requirement = input.brief.softwareRequirement || input.requirement;
+  const selectedWords = input.voice && normalizedWakeupWords(input.voice, input.module.family === "qytl");
   const requiredLanguage = requiredVoiceLanguage(requirement);
   if (requiredLanguage && input.voice && input.voice.language !== requiredLanguage) {
     throw new ProductJsonSpecError("语音配置与需求指定的语言不一致，请重新选择语音。");
   }
-  const toy = input.module.pSystem === "jl_ac791n" &&
-    needsToyPeripheralSetup(softwareIntentText(input.brief));
-  const jl = input.module.pSystem === "jl_ac791n" ? jlFeatures(requirement, input.previous?.jl, toy) : undefined;
+  const plan = input.brief.pinPlan;
+  if (plan && input.module.name !== plan.module) throw new ProductJsonSpecError("所选模组与已确认引脚表不一致");
+  if (input.wakeRevision) {
+    const { spec: base, doc } = input.wakeRevision;
+    if (!input.voice || plan || base?.firmwareTemplate || base?.pinPlan || base?.dog ||
+        base?.product?.module !== input.module.name || doc?._module_name_ !== input.module.name ||
+        base.product.language !== input.voice.language || doc.p_language !== input.voice.language ||
+        !Array.isArray(base.behaviors) || !doc._ver_list?.[0]) {
+      throw new ProductJsonSpecError("上次成功的固件与当前模组、语言或模板不匹配，无法仅修改唤醒词。");
+    }
+    input.signal?.throwIfAborted();
+    const spec = applyVoicePreference(structuredClone(base), input.voice);
+    spec.version = { ...spec.version, date: todayStamp(), describe: `修改唤醒词为${spec.wakeup.words.join("、")}`.slice(0, 40) };
+    const compiled = await compileProductJson(spec);
+    if (!compiled.ok) throw new ProductJsonSpecError(compiled.errors.join("；"), compiled.errors);
+    verifyWakeRevision(doc, compiled.doc);
+    log("已沿用上次成功版本，完成语音配置修改并核对原有命令、行为和引脚。");
+    return { spec, compiled, model: "local", attempts: 0 };
+  }
+  const toy = input.module.pSystem === "jl_ac791n" && usesDogTemplate(input.brief);
+  const jl = input.module.pSystem === "jl_ac791n" ? jlFeatures(requirement, input.previous?.jl, toy, plan) : undefined;
   if (toy) log(JL_TOY_SCOPE);
   if (jl && /(?:英语|英文|日语|韩语)(?:离线|语音(?!翻译)|唤醒|命令|识别)/.test(requirement))
     throw new ProductJsonSpecError("JL-17T 当前仅支持中文离线语音识别");
+  const offline = /纯离线|完全离线|禁止联网|不要联网/.test(requirement);
+  if (jl && input.previous?.dog && (!plan || toy) && /^(?:只|仅)?(?:把|将)?唤醒词(?:改为|改成|换成)/.test(requirement.trim())) {
+    const patch = patchJlSpec(input.previous, requirement, []);
+    if (patch) {
+      if (plan) patch.dog.pinPlan = plan;
+      if (selectedWords && !selectedWords.includes(patch.wakeup.words[0]))
+        throw new ProductJsonSpecError("请在语音配置中选择本次要求的新唤醒词。");
+      if (input.voice?.toySlots && input.voice.toyImages) {
+        patch.dog={...patch.dog,slots:input.voice.toySlots,images:input.voice.toyImages,angry:input.voice.toySlots.some(s=>s.label==="生气")};
+      }
+      patch.version={...patch.version,date:todayStamp(),describe:requirement.slice(0,60)};
+      const spec=input.voice ? applyVoicePreference(patch,input.voice) : patch;
+      const compiled=await compileProductJson(spec);
+      if (!compiled.ok) throw new ProductJsonSpecError(compiled.errors.join("；"),compiled.errors);
+      return {spec,compiled,model:dogTemplate,attempts:0};
+    }
+  }
+  if (jl && toy) {
+    const text = toyText(input.brief);
+    if (resolveDogWiring(input.brief, requirement) !== requirement)
+      log("已按机械小狗新版默认接线分配端口，烧录前请核对实物接线。");
+    if (offline || /不要小程序|禁用小程序/.test(requirement)) throw Error("当前机械小狗模板需开启小程序和大模型场景");
+    const dog = planDog(text,input.voice?.toyImages ?? input.previous?.dog?.images,input.voice?.toySlots ?? (!input.voice?.toyImages ? input.previous?.dog?.slots:undefined),plan);
+    const name = requirement.match(/产品名称[为：: ]+[「“]?([\u4e00-\u9fffA-Za-z0-9_-]{1,20})/)?.[1];
+    const base = {
+      product:{name:name || input.previous?.product?.name || "AI桌宠狗",module:"JL-17T",language:"cn"},
+      version:{mode:2,describe:"机械小狗 · 四足一尾、表情与云对话",date:todayStamp()},
+      wakeup:{sensitive:"middle",words:["你好小智"],replies:["我在"]},
+      voice:{speaker:"lingling",welcome:{enable:true,text:"你好主人"}},
+      iot:{enable:true},pins:[],variables:[],timers:[],
+      jl:{...jl,display:"st7789",binding:jl.binding || "choose"},dog,
+      cloudRole:{name:"桌宠小狗",prompt:"你是活泼的桌宠小狗。简短自然地陪伴用户。只在设备授权且有对应工具时调用动作和表情，按工具描述选择用户指定的表情，收到成功结果后再确认执行。"+(dog.angry?"用户要求生气表情或角色表现生气时，调用 Angry，3 秒后恢复日常。":"")},
+      behaviors:[...["up","down"].map((op,i)=>({action:i?"VolumeDown":"VolumeUp",trigger:["cmd"],
+        words:i?["小点声","音量小一点"]:["大点声","音量大一点"],reply:i?"已调小":"已调大",
+        controls:[{type:"sys",sys_type:"play",sys_opr:"user_player_set_volume_"+op}]})),
+        {action:"StopTalk",trigger:["cmd"],words:["别说了","安静"],reply:"好的",
+        controls:[{type:"sys",sys_type:"play",sys_opr:"user_player_stop"}]}],
+    };
+    const spec = input.voice ? applyVoicePreference(base,input.voice) : base;
+    const compiled=await compileProductJson(spec);
+    if (!compiled.ok) throw new ProductJsonSpecError(compiled.errors.join("；"),compiled.errors);
+    return {spec,compiled,model:dogTemplate,attempts:0};
+  }
   const capability = await getModuleCapability(input.module.name);
-  if (jl && input.previous) {
+  if (jl && input.previous && !input.previous.dog) {
     const patch = patchJlSpec(input.previous,requirement,capability.pins);
-    if (patch && (!input.voice || input.voice.wakeupWord === patch.wakeup.words[0])) {
+    if (patch && (!selectedWords || selectedWords.includes(patch.wakeup.words[0]))) {
       patch.jl=jl;
+      if (plan) patch.pinPlan = plan;
+      patch.offline=offline;
       patch.version={...patch.version,date:todayStamp(),describe:requirement.slice(0,60)};
       const spec=input.voice ? applyVoicePreference(patch,input.voice) : patch;
       const compiled=await compileProductJson(spec);
@@ -438,6 +504,8 @@ export async function buildProductJsonSpec(
       return {spec,compiled,model:"local",attempts:0};
     }
   }
+  if (jl && input.previous?.dog && !plan) throw new ProductJsonSpecError("请保留机械小狗的外设需求后重新生成，避免丢失已确认的动作和图片。新产品请使用新会话。");
+  const prior = input.previous?.dog && !toy ? undefined : input.previous;
   const modelName = specModelName();
   if (!modelName) throw new ProductJsonSpecError("没有可用模型，请先在管理后台启用模型");
 
@@ -453,7 +521,8 @@ export async function buildProductJsonSpec(
     new SystemMessage(specSystemPrompt(target, capabilityText, voiceChars)),
     new HumanMessage(
       [
-        ...(input.previous ? ["这是上一成功版本。保留未要求修改的接线、动作标识、触发词和语音参数，输出完整更新后的 spec。",JSON.stringify(input.previous)] : []),
+        ...(prior ? ["这是上一成功版本。保留未要求修改的接线、动作标识、触发词和语音参数，输出完整更新后的 spec。",JSON.stringify(prior)] : []),
+        ...(plan ? ["本版本仅使用以下已确认的引脚及功能，所有行为按此配置，禁止增加未分配的输出。", pinPlanText(plan)] : []),
         ...briefBriefLines(input.brief),
         ...(memory === "not_required"
           ? ["已确认 pwmBrightnessMemory=not_required。无需模组直接通过 PWM 恢复上次亮度，不得返回 pwm_brightness_memory。"]
@@ -461,7 +530,6 @@ export async function buildProductJsonSpec(
         "",
         "仅软件范围的需求：",
         input.requirement.slice(0, 12_000),
-        ...(toy ? [JL_TOY_SCOPE, "本版只配置本地唤醒、语音交互和联网对话。不要新增外设引脚或用 GPIO、PWM、串口、播报模拟屏幕、舵机、触摸。"] : []),
         "",
         `目标模组：${input.module.name}`,
         ...(input.voice
@@ -469,8 +537,11 @@ export async function buildProductJsonSpec(
               "",
               "用户已确定的语音配置（原样使用，不要改写）：",
               `语言：${input.voice.language}`,
-              `唤醒词：${input.voice.wakeupWord}`,
+              `唤醒词（wakeup.words）：${JSON.stringify(selectedWords)}`,
+              ...(input.voice.wakeupSensitive ? [`唤醒灵敏度（wakeup.sensitive）：${input.voice.wakeupSensitive}`] : []),
+              ...(input.voice.wakeReplies !== undefined ? [`唤醒回复（wakeup.replies）：${JSON.stringify(input.voice.wakeReplies)}`] : []),
               `音色（voice.speaker，用 pinyin）：${input.voice.speaker}`,
+              ...(input.voice.volume !== undefined ? [`播报音量（voice.volume）：${input.voice.volume}`] : []),
               `开机播报：${input.voice.welcome}`,
             ]
           : []),
@@ -525,15 +596,13 @@ export async function buildProductJsonSpec(
       continue;
     }
     const normalized = normalizeSpec(parsed.value, input.module);
+    delete normalized.dog;
+    delete normalized.pinPlan;
+    if (plan) normalized.pinPlan = plan;
     if (requiredLanguage) normalized.product.language = requiredLanguage;
     delete normalized.jl;
     if (jl) {
-      if (toy && !input.previous && normalized.pins.length) {
-        lastErrors = ["JL-17T 玩具语音基础版请将 pins 设为空数组，外设接线另行配置。"];
-        await record("capability", lastErrors, normalized);
-        messages.push(repairMessage(normalized, lastErrors));
-        continue;
-      }
+      normalized.offline = offline;
       normalized.jl = jl;
       if (jl.binding) normalized.iot = {...normalized.iot,enable:true};
       if (jl.display) {
@@ -542,10 +611,10 @@ export async function buildProductJsonSpec(
           !["SPI_SDA","SPI_SCL","LCD_CS","LCD_DC"].includes(p.function));
       }
       if (/纯离线|完全离线|不要小程序|禁用小程序|禁止联网|不要联网/.test(requirement)) normalized.iot = {enable:false};
-      if (input.previous) {
-        normalized.product.name = input.previous.product.name;
+      if (prior) {
+        normalized.product.name = prior.product.name;
         if (!/删除|取消|去掉|移除|重做|重新设计/.test(requirement)) {
-          const lost = input.previous.behaviors?.filter((b:any) => !normalized.behaviors?.some((a:any) => a.action===b.action));
+          const lost = prior.behaviors?.filter((b:any) => !normalized.behaviors?.some((a:any) => a.action===b.action));
           if (lost?.length) {
             lastErrors = ["上一版本的动作丢失，请保留原标识：" + lost.map((b:any)=>b.action).join(",")];
             await record("validate",lastErrors,normalized);

@@ -113,6 +113,11 @@ const routes: RouteRecordRaw[] = [
         component: () => import("@/views/admin/ProductTemplatesView.vue"),
       },
       {
+        path: "firmware-templates",
+        name: "admin-firmware-templates",
+        component: () => import("@/views/admin/FirmwareTemplatesView.vue"),
+      },
+      {
         path: "model-settings",
         name: "admin-model-settings",
         component: () => import("@/views/admin/ModelSettingsView.vue"),

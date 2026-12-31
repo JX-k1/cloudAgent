@@ -724,6 +724,28 @@ onBeforeUnmount(() => {
   background: var(--surface-2, transparent);
 }
 
+.hw-chat-card-attachment > strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.hw-chat-card-attachment > ul {
+  margin: 0;
+  padding-inline-start: 1.4em;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.hw-chat-card-attachment li + li {
+  margin-top: 4px;
+}
+
+.hw-chat-card-attachment li::marker {
+  color: var(--text-muted);
+}
+
 .hw-chat-card-attachment p {
   margin: 0;
   color: var(--text-muted);
@@ -928,6 +950,7 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  flex-direction: row-reverse;
 }
 
 .hw-chat-card-btn {
@@ -943,7 +966,7 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
   font-family: inherit;
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1;
   white-space: nowrap;
   text-decoration: none;
@@ -951,23 +974,15 @@ onBeforeUnmount(() => {
   transition: background 0.2s, border-color 0.2s, color 0.2s, transform 0.15s;
 }
 
-.hw-chat-card-btn:hover:not(:disabled) {
-  border-color: var(--accent);
-  color: var(--accent);
-}
 
 .hw-chat-card-btn.is-primary {
-  border-color: transparent;
-  background: var(--accent);
-  color: #fff;
-  box-shadow: 0 4px 12px rgba(79, 70, 229, 0.18);
+  border: 1px solid var(--text);
+  background: var(--text);
+  color: var(--bg);
 }
 
 .hw-chat-card-btn.is-primary:hover:not(:disabled) {
-  border-color: transparent;
-  background: var(--accent-hover);
-  color: #fff;
-  transform: translateY(-1px);
+  opacity: 0.86;
 }
 
 .hw-chat-card-btn.is-ghost {

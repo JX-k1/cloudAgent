@@ -755,10 +755,6 @@
   cursor: pointer;
   transition: border-color 0.15s, background 0.15s, opacity 0.15s;
 }
-.software-recovery-btn:hover:not(:disabled) {
-  border-color: var(--accent);
-  color: var(--accent);
-}
 .software-recovery-btn.primary {
   border-color: transparent;
   background: var(--text);

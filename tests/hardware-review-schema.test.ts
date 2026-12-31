@@ -117,6 +117,105 @@ test("#85 未指定的屏幕引脚与控制字段允许省略或 null，不因�
   assert.equal(parsed.ph2Ports, undefined);
 });
 
+test("#99 屏幕尺寸与多条原文依据不干扰 8P 排母规划，保留指定接线并通过独立复核", async () => {
+  const text = source.replace(source.split("。")[1], "2.0 寸 ST7789 320×240 SPI 模块，板上放 8P 2.54 排母") +
+    "接线 SDA PC10、SCL PC09、CS PH06、DC PB01。";
+  const display = { headerPins: 8, size: "2.0 寸", pitch: 2.54, spi: true, supply: "module3V3",
+    ports: { SDA: "PC10", SCL: "PC09", CS: "PH06", DC: "PB01" }, evidence: ["@2", "@6"] };
+  const planned = { ...facts, display };
+  const reviewed = { ...inventory, dedicated: { ...facts.dedicated, spiDisplay: true }, peripherals: { ...inventory.peripherals, displayPins: 8 } };
+  const calls: string[] = [];
+  const { ir } = await planFunctionalBlocks({} as never, text, undefined, undefined, undefined, undefined, {
+    resolveModel: () => ({ modelName: "mock" }),
+    invoke: async (_, messages, options) => {
+      const label = options!.modelLabel!;
+      calls.push(label);
+      assert.equal(JSON.parse(String(messages[1].content)).formatError, "");
+      return { model: "mock", content: JSON.stringify(label === "kicad_plan" ? { facts: planned, blocks: [] } : reviewed),
+        usage: { label, model: "mock", inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
+    },
+  });
+  assert.deepEqual(calls, ["kicad_plan", "kicad_requirement_review"]);
+  assert.deepEqual(ir.interfaces.display, { size: 8, pitch: 2.54, spi: true, supply: "module3V3",
+    ports: { SDA: "PC10", SCL: "PC9", CS: "PH6", DC: "PB1" } });
+  assert.equal(ir.facts.display?.evidence, text.split("。")[1] + "。");
+  assert.equal(ir.facts.dedicated?.spiDisplay, true);
+  assert.equal(parseInventory(JSON.stringify({ ...reviewed, dedicated: facts.dedicated }), text).dedicated?.spiDisplay, true);
+  assert.throws(() => resolveRequirement({ ...planned, display: { ...display, spi: false } }, text), /spiDisplay/);
+  assert.throws(() => parseInventory(JSON.stringify({ ...reviewed, dedicated: { ...facts.dedicated, spiDisplay: false } }), text), /spiDisplay/);
+  assert.throws(() => reviewedRequirement(ir, { ...ir.inventory!, peripherals: { ...ir.inventory!.peripherals, displayPins: 2 } }), /针数不一致/);
+});
+
+test("#99 兼容旧版针数字段，拒绝缺失、冲突的针数和无效的附加引用", () => {
+  const parse = (fields: object) => resolveRequirement({ ...facts, display: { ...facts.display, ...fields } }, source);
+  for (const size of [4, "4", "4P"]) {
+    const ir = parse({ headerPins: undefined, size, evidence: ["@2"] });
+    assert.equal(ir.interfaces.display?.size, 4);
+    assert.equal(ir.facts.display?.evidence, source.split("。")[1] + "。");
+  }
+  for (const size of ["0.96", "0.96寸", '0.96"', "128×64"]) {
+    assert.equal(parse({ size }).interfaces.display?.size, 4);
+    assert.throws(() => parse({ headerPins: undefined, size }), /headerPins/);
+  }
+  for (const size of [2, "8P", "4P/8P", 0, 100, true]) assert.throws(() => parse({ size }), /针数|display/);
+  for (const evidence of [[], ["@2", "@99"], ["@2", "捏造的依据"], ["@2", 3], [["@2"]]])
+    assert.throws(() => parse({ evidence }), /依据|display.evidence/);
+});
+
+test("#100 独立复核保留低压输入、稳压电流和原文，拒绝凭空引入的电源", () => {
+  const rail = { role: "regulated", source: "battery", voltage: 5, minCurrentMa: 2000, evidence: "@4" };
+  const parse = (changes: object, inputs = inventory.powerDomains) => parseInventory(JSON.stringify({
+    ...inventory, powerDomains: [{ ...rail, ...changes }, ...inputs],
+  }), source);
+  for (const role of ["regulated", "output"]) {
+    const audit = parse({ role });
+    assert.deepEqual(audit.powerDomains[0], { role, voltage: 5, minCurrentMa: 2000,
+      evidence: "USB Type-C 输入 5V，经单节锂电充电管理给 3.7V 电池充电；" });
+    assert.deepEqual(audit.powerDomains.slice(1).map(p => p.source), ["usb", "battery"]);
+    const plan = resolveRequirement({ ...facts, regulatedVoltages: [5] }, source);
+    assert.doesNotThrow(() => reviewedRequirement(plan, audit));
+    assert.throws(() => reviewedRequirement(plan, parse({ role, voltage: 9 })), /内部稳压轨/);
+  }
+  for (const source of ["ac_mains", "dc"]) assert.throws(() => parse({ source }), /不能填输入来源/);
+  assert.throws(() => parse({}, [inventory.powerDomains[0]]), /不能填输入来源/);
+  assert.throws(() => parse({ evidence: "@99" }), /依据/);
+});
+
+test("#100 接口接地声明不可猜测，复核重试应能看到每一项缺失字段", async () => {
+  const ports = ["PWM", "UART", "ADC"].map(type => ({ type, quantity: 1 }));
+  const planned = { ...facts, portCounts: ports, controlOutput: { allowed: ["PWM"], ground: true, evidence: "@2" } };
+  const missing = ports.map(p => ({ ...p, independent: true, evidence: "@2" }));
+  assert.throws(() => parseInventory(JSON.stringify({ ...inventory, interfaces: missing }), source), /ground/);
+  let reviews = 0;
+  const { ir } = await planFunctionalBlocks({} as never, source, undefined, undefined, undefined, undefined, {
+    resolveModel: () => ({ modelName: "mock" }),
+    invoke: async (_, messages, options) => {
+      const label = options!.modelLabel!;
+      const review = label === "kicad_requirement_review";
+      if (review && ++reviews === 2) {
+        const { formatError } = JSON.parse(String(messages[1].content));
+        for (const i of [0, 1, 2]) assert.ok(formatError.includes(`interfaces.${i}.ground 应为 boolean`));
+      }
+      const interfaces = reviews === 1 ? missing : missing.map(p => ({ ...p, ground: p.type === "PWM" }));
+      return { model: "mock", content: JSON.stringify(review ? { ...inventory, interfaces } : { facts: planned, blocks: [] }),
+        usage: { label, model: "mock", inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
+    },
+  });
+  assert.equal(reviews, 2);
+  assert.deepEqual(ir.inventory?.interfaces.map(i => i.ground), [true, false, false]);
+});
+
+test("#102 升压轨连续输出和峰值预算分别保留，不能把输入或电芯容量当作输出指标", () => {
+  const extra = "5V 升压轨连续 ≥2A，峰值按舵机 ≥3.5A 加灯带 ≤1A 叠加预留。";
+  const rail = { role: "regulated", voltage: 5, minCurrentMa: 2000, peakCurrentMa: 4500, evidence: "@6" };
+  const parse = (changes: object) => parseInventory(JSON.stringify({ ...inventory,
+    powerDomains: [...inventory.powerDomains, { ...rail, ...changes }] }), source + extra);
+  assert.deepEqual(parse({}).powerDomains.at(-1), { ...rail, evidence: extra });
+  assert.throws(() => parse({ peakCurrentMa: 1500 }), /峰值电流小于连续/);
+  assert.throws(() => parse({ role: "input", source: "dc" }), /仅用于稳压轨或输出/);
+  assert.throws(() => parse({ role: "battery", source: "battery" }), /仅用于稳压轨或输出/);
+});
+
 test("#87 板载 5V 轨由复核标为对外输出时仍与规划的稳压轨对上，凭空新增仍拦截", () => {
   const railFacts = { ...facts, regulatedVoltages: [3.3, 5] };
   const railInventory = {
@@ -153,7 +252,8 @@ test("提示词字段清单由 schema 字段生成，嵌套对象的多余键按
   assert.match(INVENTORY_PROMPT,
     /interfaces 项只允许 type、quantity、independent、ground、owner、direction、voltage、evidence/);
   assert.match(FACTS_PROMPT,
-    /display 只允许 headerPins、size、pitch、spi、evidence、ports、supply/);
+    /display 只允许 headerPins、pitch、spi、evidence、ports、supply/);
+  assert.match(FACTS_PROMPT, /display\.evidence.*单个.*字符串/);
   const withExtra = {
     ...inventory,
     interfaces: [{
